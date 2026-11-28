@@ -164,7 +164,8 @@ worktree. `Depends on` tells the orchestrator which milestones can run in parall
 | M5 | Web UI | M2 | §3 row 12 |
 | M6 | Packaging, docs, example workflows | M3, M4, M5 | §3 row 13 |
 
-M4 can run beside M2 and M3; M5 beside M3.
+M4 can run beside M2 and M3; M5 beside M3. Each milestone is a GitHub issue: M0 is
+#1 through M6 is #7.
 
 ## 8. Acceptance
 
@@ -193,7 +194,8 @@ These are Keith's to make before M1.
 3. **Trust model.** Command steps run anything, as the user on-cue runs as. v1
    assumes one trusted owner writes every workflow. Is that acceptable, with
    sandboxing left for later?
-4. **Licence.** MIT as scaffolded.
+4. **Licence: MIT, decided by Keith on 2026-11-28.** He does not want to restrict
+   anything he does not have to.
 5. **Visibility.** The repo is private until Keith says to publish it.
 
 ## 10. Process
