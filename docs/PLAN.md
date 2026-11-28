@@ -1,8 +1,8 @@
 # on-cue — Build Plan
 
 Status: **draft**, no code yet (2026-11-28). Written from the idea brief in
-`project-ideas/ideas/workflow-automation/`; no competitor has been studied yet and
-the decisions in §9 are open. Nothing below is settled until Keith approves it.
+`project-ideas/ideas/workflow-automation/` and the research in `docs/RESEARCH.md`,
+which says what was checked and what was not. Some decisions in §9 are still open.
 
 ## 1. Goal
 
@@ -17,14 +17,25 @@ alone and needs no other tool of Keith's. v1 is done when every row marked **v1*
 
 ## 2. Inspirations and what to skip
 
-To be filled by a research pass before M1. Candidates to study: n8n (Keith used it
-for about a year and found it difficult; its licence is believed to be
-source-available rather than open source, unchecked), Zapier, and open-source
-runners such as Huginn, Activepieces and Windmill.
+From `docs/RESEARCH.md`. Keith used n8n for about a year and found it difficult.
+n8n's own licence file confirms it is under the Sustainable Use License, which is
+source-available and not open source. Other licences below are unchecked.
 
 | Source | Copy | Skip |
 |---|---|---|
-| _not yet studied_ | | |
+| n8n | An MCP tool as an ordinary step, with no model involved | The visual canvas as the source of truth; "items" passed between nodes; its licence |
+| Activepieces | The same plain "call tool" step on an MCP server | Visual builder; split open and enterprise code |
+| Kestra | YAML flows with explicit, named step outputs | Nested templating and filters; a JVM and Postgres to run |
+| GitHub Actions | A format people and agents already know how to read | Values that exist in some places and not others; silent type coercion; shell and expression syntax mixed in one string |
+| Home Assistant | Trigger, condition, action as the three ideas | Singular and plural spellings of the same key; templates allowed in some fields only |
+| Huginn, Node-RED, Windmill, Automatisch | Nothing specific yet | Visual-first or code-first; none is file-first |
+
+Rules this gives the format (M1):
+- One expression language, usable in every field that takes a value, with the same
+  names available everywhere.
+- A step's output is referred to by the step's name; nothing is passed implicitly.
+- No silent type changes: comparing text to a number is a validation error.
+- One spelling for each key.
 
 ## 3. Feature matrix
 
@@ -84,9 +95,10 @@ Proposed; versions and fitness are unchecked until M0.
 | Module | Why |
 |---|---|
 | `modernc.org/sqlite` | SQLite without CGO, so one command cross-compiles |
-| `gopkg.in/yaml.v3` | Workflow files (see §9 on the format) |
+| `go.yaml.in/yaml/v4` | Workflow files. `gopkg.in/yaml.v3` was the first choice but its repository is archived |
 | `github.com/modelcontextprotocol/go-sdk` | MCP client for tool steps |
-| `github.com/robfig/cron/v3` | Cron expressions for the schedule trigger |
+| A cron parser, chosen in M3 | `robfig/cron` is the well-known one but has had no commits since 2024; `netresearch/go-cron` is maintained but small. Parsing five fields may not need a dependency at all |
+| `github.com/google/cel-go` | Expressions and conditions. CEL is built to evaluate input it does not trust and always terminates; confirm its current import path in M1 |
 
 HTTP, templates and process execution use the standard library.
 
@@ -171,7 +183,9 @@ These are Keith's to make before M1.
 
 1. **File format.** YAML as drafted, because nested steps read naturally and it is
    what people expect from workflow tools. TOML matches `penciled` but handles
-   nested lists of steps badly.
+   nested lists of steps badly. Research supports YAML with a deliberately small
+   schema; the rules in §2 are what keep it from becoming the thing people
+   complain about in the others.
 2. **Agent step: decided by Keith on 2026-11-28.** on-cue must never force anyone
    to run a local model. v1 has no model in it at all. If an agent step is added
    later it is optional, and it points at whatever the user already has: any
