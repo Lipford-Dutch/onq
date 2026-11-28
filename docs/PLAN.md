@@ -1,0 +1,194 @@
+# on-cue — Build Plan
+
+Status: **draft**, no code yet (2026-11-28). Written from the idea brief in
+`project-ideas/ideas/workflow-automation/`; no competitor has been studied yet and
+the decisions in §9 are open. Nothing below is settled until Keith approves it.
+
+## 1. Goal
+
+One Go binary that runs workflows on your own machine or server. A workflow is a
+file with one trigger and a list of steps; on-cue fires it, runs the steps in order,
+passes values between them, retries what fails and keeps a history of every run.
+It is for a person or small team who wants Zapier's "when this happens, do that"
+without the subscription, and without n8n's learning curve: the file format is
+simple enough that an agent can write a working workflow from a sentence. It stands
+alone and needs no other tool of Keith's. v1 is done when every row marked **v1** in
+§3 works on Linux and macOS and `scripts/accept.sh` passes from a clean clone.
+
+## 2. Inspirations and what to skip
+
+To be filled by a research pass before M1. Candidates to study: n8n (Keith used it
+for about a year and found it difficult; its licence is believed to be
+source-available rather than open source, unchecked), Zapier, and open-source
+runners such as Huginn, Activepieces and Windmill.
+
+| Source | Copy | Skip |
+|---|---|---|
+| _not yet studied_ | | |
+
+## 3. Feature matrix
+
+**v1** = in scope now. **Later** = after v1. **Drop** = deliberately never.
+
+| # | Feature | Decision | Milestone | Notes |
+|---|---|---|---|---|
+| 1 | Workflow files: one trigger, ordered steps, inputs taken from the trigger and earlier steps | v1 | M1 | One file per workflow in the data folder |
+| 2 | `validate`: every error named with file, step and field | v1 | M1 | What lets an agent fix its own workflow |
+| 3 | Steps: HTTP request, shell command | v1 | M1 | |
+| 4 | Conditions: skip a step or stop the run on an expression | v1 | M1 | |
+| 5 | `run`: fire a workflow by hand with a sample payload | v1 | M1 | |
+| 6 | Run history in SQLite: each step's input, output, duration and error | v1 | M2 | |
+| 7 | Retries with backoff, per-step timeout, re-run a failed run | v1 | M2 | |
+| 8 | Secrets by name, from a file or the environment; redacted in history and logs | v1 | M2 | |
+| 9 | Triggers: schedule (cron), webhook, HTTP poll for new items | v1 | M3 | `serve` runs them |
+| 10 | No overlapping runs of one workflow unless it asks for them | v1 | M3 | |
+| 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1 | M4 | The connector story |
+| 12 | Web UI: workflows, runs, a run's steps, re-run | v1 | M5 | Read-mostly; editing stays in files |
+| 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1 | M6 | |
+| 14 | Agent step: hand a prompt and the run's data to a local model or an agent CLI | Later | | See §9 |
+| 15 | Own MCP server so an agent can list, validate, run and read runs | Later | | Agents can already write files and call the CLI |
+| 16 | Loops over a list, parallel branches | Later | | |
+| 17 | Triggers: new mail (IMAP), file change, RSS | Later | | Poll covers RSS crudely in v1 |
+| 18 | Visual editor | Later | | The thing that made n8n hard; files first |
+| 19 | Several users and permissions | Later | | |
+| 20 | Hand-built integration per service | Drop | | MCP servers and HTTP cover it |
+| 21 | OAuth broker for third-party services | Drop | | Needs registered apps per service |
+| 22 | Hosted service, billing, marketplace | Drop | | |
+
+## 4. Architecture
+
+```
+cmd/on-cue/           main, flag parsing, command dispatch
+internal/workflow/    file format, parsing, validation, expressions
+internal/engine/      runs one workflow: steps, conditions, retries, timeouts
+internal/steps/       http, command, mcp
+internal/triggers/    schedule, webhook, poll
+internal/store/       SQLite: runs, step results, poll cursors
+internal/secrets/     named secrets and redaction
+internal/web/         HTTP handlers and templates
+testdata/             fixture workflows and goldens
+```
+
+Rules:
+- Workflow files are the source of truth for what runs. The database holds history
+  and cursors only; deleting it loses the past, never a workflow.
+- `internal/engine` knows nothing about triggers. A trigger produces a payload and
+  asks the engine to run; `run` from the CLI does the same thing.
+- `internal/store` alone imports `database/sql`.
+- Every value written to history or a log passes through redaction first.
+
+### Dependencies and why
+
+Proposed; versions and fitness are unchecked until M0.
+
+| Module | Why |
+|---|---|
+| `modernc.org/sqlite` | SQLite without CGO, so one command cross-compiles |
+| `gopkg.in/yaml.v3` | Workflow files (see §9 on the format) |
+| `github.com/modelcontextprotocol/go-sdk` | MCP client for tool steps |
+| `github.com/robfig/cron/v3` | Cron expressions for the schedule trigger |
+
+HTTP, templates and process execution use the standard library.
+
+## 5. Data model
+
+- **Workflow**: identified by its file name slug (`new-lead-to-crm.yaml`).
+- **Run**: integer id, workflow slug, trigger kind, started, finished, status
+  (`running`, `ok`, `failed`, `skipped`), the redacted trigger payload.
+- **Step result**: run id, step name, attempt number, redacted input and output,
+  duration, error.
+- **Cursor**: workflow slug and the last item a poll trigger saw.
+
+A sketch of a workflow file, to be fixed in M1:
+
+```yaml
+name: New form answer to chat
+on:
+  webhook: /hooks/form
+steps:
+  - name: post
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json: { text: "New answer from ${trigger.body.name}" }
+```
+
+## 6. CLI and HTTP contract
+
+```
+on-cue serve                       run triggers and the web UI
+on-cue init <dir>                  create a data folder with a sample workflow
+on-cue validate [<workflow>]       check one or every workflow
+on-cue list [--json]               list workflows and their triggers
+on-cue run <workflow> [--payload <file>]   fire by hand
+on-cue runs [<workflow>] [--json]  list runs
+on-cue show <run-id> [--json]      one run and its steps
+on-cue rerun <run-id>
+on-cue secrets set|list|rm <name>
+on-cue version
+
+POST /hooks/<path>                 webhook trigger
+GET  /                             workflows
+GET  /runs, /runs/<id>             history
+POST /runs/<id>/rerun
+GET  /healthz
+```
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 validation failed, 5 run failed.
+Global flags: `--data <dir>`, `--json`. Config precedence: flag > env > file > default.
+
+## 7. Milestones
+
+Each milestone is one GitHub issue, one branch, one PR, one worker thread in its own
+worktree. `Depends on` tells the orchestrator which milestones can run in parallel.
+
+| M | Deliverable | Depends on | Done when |
+|---|---|---|---|
+| M0 | Scaffold, CI on Linux and macOS, fixture workflows, `scripts/accept.sh` passing | – | `accept.sh` passes with `on-cue version` |
+| M1 | Workflow format, validation, engine, HTTP and command steps, `run` | M0 | §3 rows 1–5 |
+| M2 | Run history, retries, secrets | M1 | §3 rows 6–8 |
+| M3 | Triggers and `serve` | M2 | §3 rows 9–10 |
+| M4 | MCP tool step | M1 | §3 row 11 |
+| M5 | Web UI | M2 | §3 row 12 |
+| M6 | Packaging, docs, example workflows | M3, M4, M5 | §3 row 13 |
+
+M4 can run beside M2 and M3; M5 beside M3.
+
+## 8. Acceptance
+
+`scripts/accept.sh` is the acceptance. It runs the gate (tests with the race
+detector, gofmt, vet, staticcheck), builds, seeds a scratch data folder from
+`testdata/`, diffs each read command's `--json` against `testdata/golden/`, then the
+live checks goldens cannot express: an invalid workflow exits 4 and names the step,
+a failing step retries the set number of times and the run exits 5, a secret never
+appears in `show` output, and a webhook posted to a running `serve` produces a run.
+HTTP and MCP steps are tested against local fakes started by the script; no test
+reaches the internet.
+
+## 9. Open decisions
+
+These are Keith's to make before M1.
+
+1. **File format.** YAML as drafted, because nested steps read naturally and it is
+   what people expect from workflow tools. TOML matches `penciled` but handles
+   nested lists of steps badly.
+2. **Agent step.** A step that hands a prompt to a local model or an agent CLI is
+   the most interesting feature and is drafted as Later to keep v1 small. Move it
+   into v1?
+3. **Trust model.** Command steps run anything, as the user on-cue runs as. v1
+   assumes one trusted owner writes every workflow. Is that acceptable, with
+   sandboxing left for later?
+4. **Licence.** MIT as scaffolded.
+5. **Visibility.** The repo is private until Keith says to publish it.
+
+## 10. Process
+
+- One milestone per worker thread (`worker-brief`), draft PR, orchestrator reads the
+  full diff and reruns `scripts/accept.sh`, `pr-stress` when the diff touches its
+  table, then `gh pr ready` and squash merge.
+- Before the tag: `skeptic-review` on main from a fresh session per platform; one
+  labelled issue per confirmed bug.
+- Release through `ship`.
+- Tracking: GitHub issues are the truth; the Basecamp card for this repo has one
+  step per milestone.
+- The orchestrator writes the worklog entry after each merge; workers report only.
