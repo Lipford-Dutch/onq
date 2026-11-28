@@ -28,6 +28,8 @@ bash scripts/accept.sh   # the acceptance; passes once M0 lands (needs go.mod an
 - Nothing in the build or at runtime may need a paid service.
 - Connectors are MCP servers the user already has, plus plain HTTP and shell.
   Do not hand-build a per-service integration.
+- No model is required to install or run on-cue. Nothing in v1 calls one; a
+  later agent step must be optional and work with whatever the user has.
 - Secrets never appear in a workflow file, the run history or a log line. A
   workflow refers to a secret by name.
 - Pure Go only (`modernc.org/sqlite`, no CGO) so cross-compiles stay one command.

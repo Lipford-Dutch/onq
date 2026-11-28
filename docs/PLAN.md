@@ -45,7 +45,7 @@ runners such as Huginn, Activepieces and Windmill.
 | 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1 | M4 | The connector story |
 | 12 | Web UI: workflows, runs, a run's steps, re-run | v1 | M5 | Read-mostly; editing stays in files |
 | 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1 | M6 | |
-| 14 | Agent step: hand a prompt and the run's data to a local model or an agent CLI | Later | | See §9 |
+| 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | Later | | Optional, never required; see §9 |
 | 15 | Own MCP server so an agent can list, validate, run and read runs | Later | | Agents can already write files and call the CLI |
 | 16 | Loops over a list, parallel branches | Later | | |
 | 17 | Triggers: new mail (IMAP), file change, RSS | Later | | Poll covers RSS crudely in v1 |
@@ -172,9 +172,10 @@ These are Keith's to make before M1.
 1. **File format.** YAML as drafted, because nested steps read naturally and it is
    what people expect from workflow tools. TOML matches `penciled` but handles
    nested lists of steps badly.
-2. **Agent step.** A step that hands a prompt to a local model or an agent CLI is
-   the most interesting feature and is drafted as Later to keep v1 small. Move it
-   into v1?
+2. **Agent step: decided by Keith on 2026-11-28.** on-cue must never force anyone
+   to run a local model. v1 has no model in it at all. If an agent step is added
+   later it is optional, and it points at whatever the user already has: any
+   OpenAI-compatible endpoint or an installed agent CLI.
 3. **Trust model.** Command steps run anything, as the user on-cue runs as. v1
    assumes one trusted owner writes every workflow. Is that acceptable, with
    sandboxing left for later?
