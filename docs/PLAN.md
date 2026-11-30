@@ -1,7 +1,8 @@
 # OnQ — Build Plan
 
-Status: **draft**, no code yet (2026-11-28). Written from the research in `docs/RESEARCH.md`,
-which says what was checked and what was not. Some decisions in §9 are still open.
+Status: **draft**; the M0 scaffold is built (2026-11-30). Written from the research in
+`docs/RESEARCH.md`, which says what was checked and what was not. The decisions in §9
+are made.
 `docs/DESIGN.md` sets how the web UI, the CLI output and the docs look and read.
 
 ## 1. Goal
@@ -69,7 +70,10 @@ Rules this gives the format (M1):
 ## 4. Architecture
 
 ```
-cmd/onq/           main, flag parsing, command dispatch
+cmd/onq/           main: wires the process to internal/cli
+internal/cli/         command dispatch, global flags, usage text; one file per command
+internal/exit/        the exit codes of §6, as named constants
+internal/out/         CLI output: status words and color rules (DESIGN §7)
 internal/workflow/    file format, parsing, validation, expressions
 internal/engine/      runs one workflow: steps, conditions, retries, timeouts
 internal/steps/       http, command, mcp
@@ -91,15 +95,17 @@ Rules:
 
 ### Dependencies and why
 
-Proposed; versions and fitness are unchecked until M0.
+Pinned in M0 (2026-11-30): each module marked "pinned" is in `go.mod`, and a test
+imports it and builds with `CGO_ENABLED=0`, so `go mod tidy` keeps it. The rest are
+still proposals. Only the tests need cgo, for `-race`.
 
 | Module | Why |
 |---|---|
-| `modernc.org/sqlite` | SQLite without CGO, so one command cross-compiles |
-| `go.yaml.in/yaml/v4` | Workflow files. `gopkg.in/yaml.v3` was the first choice but its repository is archived |
+| `modernc.org/sqlite` (pinned v1.63.0) | SQLite without CGO, so one command cross-compiles |
+| `go.yaml.in/yaml/v4` (pinned v4.0.0) | Workflow files. `gopkg.in/yaml.v3` was the first choice but its repository is archived |
 | `github.com/modelcontextprotocol/go-sdk` | MCP client for tool steps |
 | A cron parser, chosen in M3 | `robfig/cron` is the well-known one but has had no commits since 2024; `netresearch/go-cron` is maintained but small. Parsing five fields may not need a dependency at all |
-| `github.com/google/cel-go` | Expressions and conditions. CEL is built to evaluate input it does not trust and always terminates; confirm its current import path in M1 |
+| `cel.dev/cel-go` (pinned v0.33.4) | Expressions and conditions. CEL is built to evaluate input it does not trust and always terminates. The import path is `cel.dev/cel-go`, not `github.com/google/cel-go`: that path stops at v0.32.0 and its `go.mod` declares the new one, so `go get` refuses it |
 
 HTTP, templates and process execution use the standard library.
 
@@ -185,11 +191,11 @@ appears in `show` output, and a webhook posted to a running `serve` produces a r
 HTTP and MCP steps are tested against local fakes started by the script; no test
 reaches the internet.
 
-## 9. Open decisions
+## 9. Decisions
 
-These are the maintainers' to make before M1.
+The maintainers' decisions. None is open.
 
-1. **File format.** YAML as drafted, because nested steps read naturally and it is
+1. **File format: YAML, decided on 2026-11-30.** YAML as drafted, because nested steps read naturally and it is
    what people expect from workflow tools. TOML matches `penciled` but handles
    nested lists of steps badly. Research supports YAML with a deliberately small
    schema; the rules in §2 are what keep it from becoming the thing people
@@ -198,9 +204,9 @@ These are the maintainers' to make before M1.
    to run a local model. v1 has no model in it at all. If an agent step is added
    later it is optional, and it points at whatever the user already has: any
    OpenAI-compatible endpoint or an installed agent CLI.
-3. **Trust model.** Command steps run anything, as the user OnQ runs as. v1
-   assumes one trusted owner writes every workflow. Is that acceptable, with
-   sandboxing left for later?
+3. **Trust model: one trusted owner writes every workflow in v1, decided on
+   2026-11-30.** Command steps run anything, as the user OnQ runs as.
+   Sandboxing is Later.
 4. **Licence: MIT, decided on 2026-11-28.** Nothing is restricted that does not
    have to be.
 5. **Visibility: public, decided on 2026-11-30.** The repo lives at

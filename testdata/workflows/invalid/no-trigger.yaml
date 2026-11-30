@@ -1,0 +1,6 @@
+name: No trigger
+steps:
+  - name: post
+    http:
+      method: GET
+      url: https://example.com/hook

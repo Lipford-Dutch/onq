@@ -1,0 +1,13 @@
+name: New form answer to chat
+on:
+  webhook: /hooks/form
+steps:
+  - name: lookup
+    http:
+      method: GET
+      url: https://api.example.com/people/${trigger.body.id}
+  - name: post
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json: { text: "New answer from ${lookup.body.name}" }

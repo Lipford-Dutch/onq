@@ -1,0 +1,12 @@
+name: Duplicate step name
+on:
+  webhook: /hooks/form
+steps:
+  - name: post
+    http:
+      method: GET
+      url: https://example.com/one
+  - name: post
+    http:
+      method: GET
+      url: https://example.com/two
