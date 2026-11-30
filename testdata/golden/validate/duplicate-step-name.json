@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["duplicate-step-name.yaml"],"errors":[{"file":"duplicate-step-name.yaml","step":"post","field":"name","line":9,"message":"step name \"post\" is used twice; step names must be unique"}]}

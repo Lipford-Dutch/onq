@@ -1,0 +1,13 @@
+name: Text compared to a number
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: check
+    command:
+      argv: [test, -d, /tmp]
+      allow_failure: true
+  - name: alert
+    if: ${steps.check.exit_code == "0"}
+    command:
+      argv: [echo, alert]

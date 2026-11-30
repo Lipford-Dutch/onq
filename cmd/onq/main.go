@@ -4,6 +4,7 @@ package main
 import (
 	"os"
 	"runtime/debug"
+	_ "time/tzdata" // time zones work on a machine without a zoneinfo database
 
 	"github.com/Lipford-Dutch/onq/internal/cli"
 	"github.com/Lipford-Dutch/onq/internal/out"
@@ -18,6 +19,7 @@ func main() {
 		Stdout:   os.Stdout,
 		Stderr:   os.Stderr,
 		Getenv:   os.Getenv,
+		Environ:  os.Environ,
 		Version:  cli.ResolveVersion(version, info),
 		Terminal: out.IsTerminal(os.Stdout),
 	}))

@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["if-not-boolean.yaml"],"errors":[{"file":"if-not-boolean.yaml","step":"post","field":"if","line":10,"message":"must give true or false, but this expression gives a number"}]}

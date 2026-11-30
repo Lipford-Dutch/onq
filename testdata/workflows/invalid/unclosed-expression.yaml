@@ -1,0 +1,8 @@
+name: Unclosed expression
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: post
+    http:
+      url: https://example.com/hook?name=${trigger.body.name

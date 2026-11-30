@@ -1,0 +1,18 @@
+name: New open issues to chat
+on:
+  poll:
+    url: https://api.example.com/issues
+    headers:
+      Authorization: Bearer ${secrets.api_token}
+    every: 5m
+    items: ${response.body.issues}
+steps:
+  - name: only_open
+    if: ${trigger.item.state != "open"}
+    stop: the issue is not open
+  - name: post
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "New issue: ${trigger.item.title}"

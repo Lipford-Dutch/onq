@@ -8,8 +8,10 @@ workflow file from a sentence. "Done" for v1 is every row marked v1 in
 `docs/PLAN.md` §3 passing `scripts/accept.sh` on Linux and macOS.
 
 ## Status
-M0 scaffold built: `onq version` and `onq help` work, every other command in
-PLAN §6 is listed and says "not implemented yet". Last touched 2026-11-30.
+M1 built: the workflow format (`docs/FORMAT.md`), `onq validate`, `list`,
+`run` and `init`, the engine, and the `http`, `command` and `stop` steps.
+`serve`, `runs`, `show`, `rerun` and `secrets` still say "not implemented
+yet". Last touched 2026-11-30.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
 
@@ -18,11 +20,14 @@ all made. Issues #1 to #7 are M0 to M6.
 CGO_ENABLED=0 go build -o onq ./cmd/onq   # build (pure Go; no cgo)
 go test -race ./...                       # tests (the race detector needs cgo, the build does not)
 staticcheck ./...                         # lint: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
-bash scripts/accept.sh                    # the acceptance: tests, gofmt, vet, staticcheck, build, live checks
+bash scripts/accept.sh                    # the acceptance: tests, gofmt, vet, staticcheck, build, goldens, live checks
+go test ./internal/cli -update            # rewrite testdata/golden/ after a deliberate change to validate or list output
 ```
 
 ## Pointers
 - `docs/PLAN.md` — goal, feature matrix, architecture, contract, milestones, open decisions.
+- `docs/FORMAT.md` — the workflow file format, for people and agents. Its
+  examples are fixtures; `accept.sh` fails if they drift.
 - `docs/DESIGN.md` — how the web UI, the CLI output and the docs look and read:
   words, statuses, colors, type. Read it before anything a user sees.
 - `docs/RESEARCH.md` — background, with a list of what was and was not checked.
@@ -37,6 +42,9 @@ bash scripts/accept.sh                    # the acceptance: tests, gofmt, vet, s
 - Secrets never appear in a workflow file, the run history or a log line. A
   workflow refers to a secret by name.
 - Pure Go only (`modernc.org/sqlite`, no CGO) so cross-compiles stay one command.
+- A step kind is added by registering it in `internal/steps`; the engine and
+  the validator know no kind by name. A new error message changes a golden:
+  rerun the `-update` command above and read the diff.
 - One milestone = one issue = one branch = one PR = one worker thread in its own worktree.
 - The Go module path is `github.com/Lipford-Dutch/onq`; the binary and command
   are `onq`, and the product name in prose is OnQ.

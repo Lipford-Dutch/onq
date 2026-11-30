@@ -1,0 +1,13 @@
+name: New lead to chat
+on:
+  webhook:
+    path: /hooks/new-lead
+    secret: hook_token
+steps:
+  - name: post
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "New lead: ${trigger.body.name} (${trigger.body.email})"
+        source: website

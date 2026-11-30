@@ -1,0 +1,13 @@
+name: Refers to a missing step
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: lookup
+    http:
+      url: https://example.com/people
+  - name: post
+    http:
+      method: POST
+      url: https://example.com/hook
+      json: { text: "${steps.lookpu.body.name}" }

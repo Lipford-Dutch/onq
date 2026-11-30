@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["text-compared-to-number.yaml"],"errors":[{"file":"text-compared-to-number.yaml","step":"alert","field":"if","line":11,"message":"cannot compare a number with text; convert one side first, e.g. int(x) or string(x)"}]}

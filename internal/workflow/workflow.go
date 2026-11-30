@@ -1,0 +1,101 @@
+// Package workflow holds the workflow file format: parsing, validation and
+// expressions. Load turns a file into a Workflow and every problem in it
+// into an Error, in file order.
+package workflow
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/steps"
+)
+
+// Workflow is one workflow file.
+type Workflow struct {
+	File    string // file name, e.g. new-lead.yaml
+	Slug    string // file name without .yaml
+	Name    string
+	Trigger Trigger
+	Steps   []*Step
+}
+
+// Trigger kinds.
+const (
+	Schedule = "schedule"
+	Webhook  = "webhook"
+	Poll     = "poll"
+)
+
+// Trigger is the one trigger under on:. Only the fields of its Kind are set.
+type Trigger struct {
+	Kind string
+
+	Cron     string // schedule
+	Timezone string // schedule, optional
+
+	Path   string // webhook
+	Secret string // webhook, optional: the name of a secret
+
+	URL     *steps.Node   // poll; may use secrets
+	Headers *steps.Node   // poll, optional; may use secrets
+	Every   time.Duration // poll
+	Items   *steps.Node   // poll: an expression over response
+}
+
+// Step is one step.
+type Step struct {
+	Name    string
+	Line    int
+	Kind    string      // the registered kind key: http, command, stop, ...
+	Config  *steps.Node // what is written under the kind key
+	If      *steps.Node // nil when the step has no if
+	Retry   *Retry      // parsed now; M2 acts on it
+	Timeout time.Duration
+}
+
+// Retry is a step's retry policy.
+type Retry struct {
+	Attempts int           // total tries, first one included
+	Delay    time.Duration // before the second try
+}
+
+// Error is one problem in a workflow file. Its JSON keys are stable.
+type Error struct {
+	File    string `json:"file"`
+	Step    string `json:"step"`
+	Field   string `json:"field"`
+	Line    int    `json:"line"`
+	Message string `json:"message"`
+}
+
+// String prints the error as DESIGN §2 sets:
+// new-lead.yaml: step "post": http.url: secret "chat" is not defined (line 9)
+func (e Error) String() string {
+	var b strings.Builder
+	b.WriteString(e.File + ": ")
+	if e.Step != "" {
+		fmt.Fprintf(&b, "step %q: ", e.Step)
+	}
+	if e.Field != "" {
+		b.WriteString(e.Field + ": ")
+	}
+	b.WriteString(e.Message)
+	if e.Line > 0 {
+		fmt.Fprintf(&b, " (line %d)", e.Line)
+	}
+	return b.String()
+}
+
+// Slug returns the workflow slug for a file path.
+func Slug(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
+// sortErrors puts errors in file order; errors on one line keep the order
+// they were found in.
+func sortErrors(errs []Error) {
+	sort.SliceStable(errs, func(i, j int) bool { return errs[i].Line < errs[j].Line })
+}

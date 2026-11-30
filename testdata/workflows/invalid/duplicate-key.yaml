@@ -1,0 +1,9 @@
+name: Duplicate key
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: post
+    http:
+      url: https://example.com/one
+      url: https://example.com/two

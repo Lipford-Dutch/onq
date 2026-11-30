@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["two-triggers.yaml"],"errors":[{"file":"two-triggers.yaml","step":"","field":"on.schedule","line":6,"message":"a workflow has exactly one trigger; on has webhook and schedule"}]}

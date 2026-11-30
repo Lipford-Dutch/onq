@@ -1,0 +1,14 @@
+name: A command that fails
+on:
+  webhook:
+    path: /hooks/fails
+steps:
+  - name: ok_first
+    command:
+      argv: [echo, this one works]
+  - name: fails
+    command:
+      argv: [sh, -c, "echo going wrong >&2; exit 3"]
+  - name: never
+    command:
+      argv: [echo, not reached]

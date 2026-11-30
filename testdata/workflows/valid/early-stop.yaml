@@ -1,0 +1,11 @@
+name: Only for leads
+on:
+  webhook:
+    path: /hooks/contact
+steps:
+  - name: not_a_lead
+    if: ${!has(trigger.body) || !has(trigger.body.kind) || trigger.body.kind != "lead"}
+    stop: not a lead
+  - name: greet
+    command:
+      argv: [echo, "Hello ${trigger.body.name}"]

@@ -10,12 +10,14 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
 // Env is everything the CLI takes from the process, so tests can fake it.
 type Env struct {
 	Stdout, Stderr io.Writer
 	Getenv         func(string) string
+	Environ        func() []string // KEY=value entries; secrets come from here
 	Version        string
 	Terminal       bool // stdout is a terminal
 }
@@ -46,6 +48,14 @@ func (c *Context) DataDir() string {
 		return v
 	}
 	return DefaultDataDir(runtime.GOOS, c.Env.Getenv)
+}
+
+// Secrets returns the secrets from the environment.
+func (c *Context) Secrets() secrets.Store {
+	if c.Env.Environ == nil {
+		return secrets.FromEnv(nil)
+	}
+	return secrets.FromEnv(c.Env.Environ())
 }
 
 // Parse parses the command's arguments with the global flags plus any the

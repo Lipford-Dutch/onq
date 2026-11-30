@@ -1,0 +1,11 @@
+name: Bad http config
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: post
+    http:
+      method: SEND
+      url: example.com/hook
+      json: { a: 1 }
+      form: { a: "1" }

@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["unclosed-expression.yaml"],"errors":[{"file":"unclosed-expression.yaml","step":"post","field":"http.url","line":8,"message":"an expression is not closed: add } after it (a literal ${ is written $${)"}]}

@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["refers-to-itself.yaml"],"errors":[{"file":"refers-to-itself.yaml","step":"post","field":"if","line":7,"message":"a step cannot use its own output"}]}

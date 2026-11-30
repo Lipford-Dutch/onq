@@ -1,6 +1,7 @@
 name: Unknown key
 on:
-  webhook: /hooks/form
+  webhook:
+    path: /hooks/form
 steps:
   - name: post
     http:

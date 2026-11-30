@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["no-trigger.yaml"],"errors":[{"file":"no-trigger.yaml","step":"","field":"on","line":1,"message":"is required: add one trigger under on: schedule, webhook or poll"}]}

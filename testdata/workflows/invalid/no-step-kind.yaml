@@ -1,0 +1,7 @@
+name: No step kind
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: post
+    if: ${true}
