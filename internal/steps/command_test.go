@@ -20,7 +20,7 @@ func TestCommandRun(t *testing.T) {
 	skipOnWindows(t)
 	t.Setenv("ONQ_SECRET_HIDDEN", "must-not-leak")
 	dir := t.TempDir()
-	c := &Command{MaxOutput: 64}
+	c := &Command{MaxOutput: 1024}
 	cases := []struct {
 		name     string
 		in       map[string]any
@@ -39,7 +39,7 @@ func TestCommandRun(t *testing.T) {
 		{"environment", map[string]any{
 			"shell": `echo "$GREETING:${ONQ_SECRET_HIDDEN:-unset}"`, "env": map[string]any{"GREETING": "hi"},
 		}, "", 0, "hi:unset\n", ""},
-		{"output over the cap", map[string]any{"shell": "head -c 100 /dev/zero"}, "stdout is over the 64 bytes limit", 0, "", ""},
+		{"output over the cap", map[string]any{"shell": "head -c 2000 /dev/zero"}, "stdout is over the 1 KiB limit", 0, "", ""},
 		{"no such program", map[string]any{"argv": []any{"onq-no-such-program"}}, "not found", 0, "", ""},
 		{"argv item not text", map[string]any{"argv": []any{"echo", int64(1)}}, "argv[1]: must be text", 0, "", ""},
 	}
