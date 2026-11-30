@@ -1,0 +1,566 @@
+package triggers
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/workflow"
+)
+
+const blockHook = `name: Blocks
+%son:
+  webhook:
+    path: /hooks/block
+steps:
+  - name: wait
+    block:
+      label: ${trigger.body}
+`
+
+func loadWF(t *testing.T, name, src string) *workflow.Workflow {
+	t.Helper()
+	wf, errs := workflow.Parse(name, []byte(src), testSecrets)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	return wf
+}
+
+func entered(t *testing.T) string {
+	t.Helper()
+	select {
+	case l := <-gate.entered:
+		return l
+	case <-time.After(10 * time.Second):
+		t.Fatal("no step started")
+	}
+	return ""
+}
+
+func noneEntered(t *testing.T) {
+	t.Helper()
+	select {
+	case l := <-gate.entered:
+		t.Fatalf("step %q started while another run of the workflow was going", l)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestOverlap(t *testing.T) {
+	cases := []struct {
+		overlap string
+		want    string // statuses of the two runs, in order
+	}{
+		{"", "ok skipped"},
+		{"overlap: skip\n", "ok skipped"},
+		{"overlap: queue\n", "ok ok"},
+		{"overlap: allow\n", "ok ok"},
+	}
+	for _, c := range cases {
+		t.Run(strings.TrimSpace(c.overlap), func(t *testing.T) {
+			resetGate()
+			f := newFixture(t, nil)
+			wf := loadWF(t, "block.yaml", fmt.Sprintf(blockHook, c.overlap))
+			r := f.svc.Runner()
+			first, err := r.Fire(wf, "webhook", map[string]any{"body": "first"})
+			if err != nil || first.Status != out.Running {
+				t.Fatal(first, err)
+			}
+			entered(t)
+			second, err := r.Fire(wf, "webhook", map[string]any{"body": "second"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch wf.Overlap {
+			case workflow.OverlapAllow:
+				if l := entered(t); l != "second" {
+					t.Fatalf("entered %q", l)
+				}
+			default:
+				noneEntered(t)
+			}
+			release()
+			rs := f.waitRuns("block", 2)
+			if got := statuses(rs); got != c.want {
+				t.Fatalf("statuses %q, want %q", got, c.want)
+			}
+			if rs[1].ID != second.ID {
+				t.Errorf("Fire said run %d, stored %d", second.ID, rs[1].ID)
+			}
+			switch wf.Overlap {
+			case workflow.OverlapSkip:
+				if second.Status != out.Skipped || !strings.Contains(rs[1].Error, "still going") {
+					t.Errorf("skipped run: %+v, %q", second, rs[1].Error)
+				}
+			case workflow.OverlapQueue:
+				if rs[1].Started.Before(rs[0].Finished) {
+					t.Errorf("the queued run started %s, before the first finished %s", rs[1].Started, rs[0].Finished)
+				}
+			}
+			f.svc.Stop(time.Second)
+		})
+	}
+}
+
+func TestQueueIsBounded(t *testing.T) {
+	resetGate()
+	f := newFixture(t, nil)
+	wf := loadWF(t, "block.yaml", fmt.Sprintf(blockHook, "overlap: queue\n"))
+	r := f.svc.Runner()
+	r.Fire(wf, "webhook", map[string]any{"body": "first"})
+	entered(t)
+	var last Fired
+	for i := 0; i <= workflow.MaxQueue; i++ {
+		last, _ = r.Fire(wf, "webhook", map[string]any{"body": "queued"})
+	}
+	if last.Status != out.Skipped {
+		t.Errorf("firing %d past a full queue: %+v", workflow.MaxQueue+1, last)
+	}
+	release()
+	rs := f.waitRuns("block", workflow.MaxQueue+2)
+	if got := rs[len(rs)-1]; got.Status != out.Skipped || !strings.Contains(got.Error, "already waiting") {
+		t.Errorf("last run %s %q", got.Status, got.Error)
+	}
+	f.svc.Stop(time.Second)
+}
+
+const scheduled = `name: Every five minutes
+%son:
+  schedule:
+    cron: "%s"
+    timezone: UTC
+steps:
+  - name: say
+    command:
+      argv: [echo, "${trigger.time}"]
+`
+
+func TestScheduleFiresOnTheFakeClock(t *testing.T) {
+	f := newFixture(t, map[string]string{"tick.yaml": fmt.Sprintf(scheduled, "", "*/5 * * * *")})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+	waitFor(t, "the schedule to wait", func() bool { return f.clock.pending() == 1 })
+	f.clock.Advance(3 * time.Minute) // 09:04: not yet
+	if n := len(f.runs("tick")); n != 0 {
+		t.Fatalf("%d runs before the time", n)
+	}
+	f.clock.Advance(time.Minute) // 09:05
+	rs := f.waitRuns("tick", 1)
+	if got := rs[0].Payload.(map[string]any)["time"]; got != "2026-11-30T09:05:00Z" {
+		t.Errorf("trigger.time %v", got)
+	}
+	waitFor(t, "the next wait", func() bool { return f.clock.pending() == 1 })
+	f.clock.Advance(5 * time.Minute)
+	rs = f.waitRuns("tick", 2)
+	if rs[1].Trigger != "schedule" || rs[1].Payload.(map[string]any)["time"] != "2026-11-30T09:10:00Z" {
+		t.Errorf("second run %+v", rs[1])
+	}
+}
+
+func TestCatchUp(t *testing.T) {
+	for _, catchUp := range []bool{false, true} {
+		t.Run(strconv.FormatBool(catchUp), func(t *testing.T) {
+			key := ""
+			if catchUp {
+				key = "catch_up: true\n"
+			}
+			f := newFixture(t, map[string]string{"hourly.yaml": fmt.Sprintf(scheduled, key, "0 * * * *")})
+			// The last scheduled run fired at 06:00; it is now 09:01, so 07:00,
+			// 08:00 and 09:00 were missed.
+			last, _ := time.Parse(time.RFC3339, "2026-11-30T06:00:00Z")
+			if _, err := f.db.Recorder(secrets.NewRedactor(testSecrets), store.Meta{Trigger: "schedule"}).Skipped("hourly", nil, last, "earlier"); err != nil {
+				t.Fatal(err)
+			}
+			f.svc.Start()
+			defer f.svc.Stop(time.Second)
+			waitFor(t, "the schedule to wait", func() bool { return f.clock.pending() == 1 })
+			if !catchUp {
+				if n := len(f.runs("hourly")); n != 1 {
+					t.Fatalf("%d runs without catch_up", n)
+				}
+				return
+			}
+			rs := f.waitRuns("hourly", 2)
+			if got := rs[1].Payload.(map[string]any)["time"]; got != "2026-11-30T07:00:00Z" {
+				t.Errorf("caught up %v", got)
+			}
+		})
+	}
+}
+
+const polled = `name: New items
+on:
+  poll:
+    url: %s
+    headers:
+      X-Token: ${secrets.hook_token}
+    every: 10s
+    items: ${response.body.items}
+steps:
+  - name: say
+    command:
+      argv: [echo, "${trigger.item.id}"]
+`
+
+// feed is a fake poll source whose items and status a test sets.
+type feed struct {
+	mu     sync.Mutex
+	items  []map[string]any
+	status int
+	hits   atomic.Int32
+	token  string
+}
+
+func (f *feed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.token = r.Header.Get("X-Token")
+	defer f.hits.Add(1)
+	if f.status != 0 {
+		w.WriteHeader(f.status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"items": f.items})
+}
+
+func (f *feed) set(status int, ids ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = status
+	f.items = nil
+	for _, id := range ids {
+		f.items = append(f.items, map[string]any{"id": id})
+	}
+}
+
+func TestPollFiresOncePerNewItem(t *testing.T) {
+	src := &feed{}
+	srv := httptest.NewServer(src)
+	defer srv.Close()
+	src.set(0, "a", "b")
+	f := newFixture(t, map[string]string{"feed.yaml": fmt.Sprintf(polled, srv.URL)})
+	f.svc.Start()
+
+	// The first poll records a and b and fires nothing.
+	waitFor(t, "the first poll", func() bool { return src.hits.Load() == 1 && f.clock.pending() == 1 })
+	if n := len(f.runs("feed")); n != 0 {
+		t.Fatalf("the first poll fired %d runs", n)
+	}
+	if src.token != "hook-token-for-tests" {
+		t.Errorf("the poll sent X-Token %q", src.token)
+	}
+	src.set(0, "a", "b", "c")
+	f.clock.Advance(10 * time.Second)
+	rs := f.waitRuns("feed", 1)
+	if rs[0].Payload.(map[string]any)["item"].(map[string]any)["id"] != "c" || rs[0].Trigger != "poll" {
+		t.Errorf("run %+v", rs[0])
+	}
+
+	// A failed fetch marks nothing seen; d fires once it succeeds.
+	waitFor(t, "the next wait", func() bool { return f.clock.pending() == 1 })
+	src.set(500, "a", "b", "c", "d")
+	f.clock.Advance(10 * time.Second)
+	waitFor(t, "the failed poll", func() bool { return src.hits.Load() == 3 && f.clock.pending() == 1 })
+	if !strings.Contains(f.log.String(), "event=poll-failed workflow=feed") {
+		t.Errorf("the failed poll was not logged:\n%s", f.log)
+	}
+	f.svc.Stop(time.Second)
+
+	// Across a restart with the same history: d and e fire, nothing else.
+	src.set(0, "a", "b", "c", "d", "e")
+	f.svc = f.service()
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+	rs = f.waitRuns("feed", 3)
+	var ids []string
+	for _, r := range rs {
+		ids = append(ids, r.Payload.(map[string]any)["item"].(map[string]any)["id"].(string))
+	}
+	if got := strings.Join(ids, " "); got != "c d e" {
+		t.Errorf("fired for %q, want c d e", got)
+	}
+}
+
+func hookPost(svc *Service, path, secret, body string, header map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if secret != "" {
+		req.Header.Set(SecretHeader, secret)
+	}
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	svc.Hooks().ServeHTTP(w, req)
+	return w
+}
+
+const secretHook = `name: Secret hook
+on:
+  webhook:
+    path: /hooks/lead
+    secret: hook_token
+steps:
+  - name: say
+    command:
+      argv: [echo, "${trigger.body.name}"]
+`
+
+func TestWebhook(t *testing.T) {
+	f := newFixture(t, map[string]string{"lead.yaml": secretHook})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	cases := []struct {
+		name, method, path, secret, body string
+		code                             int
+	}{
+		{"missing secret", "POST", "/hooks/lead", "", `{"name":"Ada"}`, 401},
+		{"wrong secret", "POST", "/hooks/lead", "hook-token-for-test", `{"name":"Ada"}`, 401},
+		{"oversized", "POST", "/hooks/lead", "hook-token-for-tests", `"` + strings.Repeat("x", MaxBody) + `"`, 413},
+		{"not json", "POST", "/hooks/lead", "hook-token-for-tests", `{"name":`, 400},
+		{"unknown path", "POST", "/hooks/nope", "", `{}`, 404},
+		{"get", "GET", "/hooks/lead", "", "", 405},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+		req.Header.Set("Content-Type", "application/json")
+		if c.secret != "" {
+			req.Header.Set(SecretHeader, c.secret)
+		}
+		w := httptest.NewRecorder()
+		f.svc.Hooks().ServeHTTP(w, req)
+		if w.Code != c.code {
+			t.Errorf("%s: %d %s, want %d", c.name, w.Code, w.Body, c.code)
+		}
+	}
+	if n := len(f.runs("lead")); n != 0 {
+		t.Fatalf("refused requests made %d runs", n)
+	}
+	if !strings.Contains(f.log.String(), "event=refused workflow=lead") {
+		t.Errorf("a refusal was not logged:\n%s", f.log)
+	}
+
+	w := hookPost(f.svc, "/hooks/lead?source=site&tag=a&tag=b", "hook-token-for-tests", `{"name":"Ada"}`,
+		map[string]string{"Authorization": "Bearer x", "Cookie": "c=1", "X-Custom": "yes"})
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var fired Fired
+	if err := json.Unmarshal(w.Body.Bytes(), &fired); err != nil || fired.ID == 0 || fired.Status != "running" {
+		t.Fatalf("response %s", w.Body)
+	}
+	rs := f.waitRuns("lead", 1)
+	if rs[0].ID != fired.ID || rs[0].Status != "ok" || rs[0].Trigger != "webhook" {
+		t.Fatalf("run %+v", rs[0])
+	}
+	p := rs[0].Payload.(map[string]any)
+	headers := p["headers"].(map[string]any)
+	for _, h := range []string{"authorization", "cookie", "x-onq-secret"} {
+		if _, ok := headers[h]; ok {
+			t.Errorf("header %s was stored", h)
+		}
+	}
+	if headers["x-custom"] != "yes" || p["body"].(map[string]any)["name"] != "Ada" {
+		t.Errorf("payload %v", p)
+	}
+	if q := p["query"].(map[string]any); q["source"] != "site" || q["tag"] != "a, b" {
+		t.Errorf("query %v", q)
+	}
+	run, _ := f.db.Get(fired.ID)
+	if out := run.Steps[0].Output.(map[string]any)["stdout"]; out != "Ada\n" {
+		t.Errorf("stdout %q", out)
+	}
+	if strings.Contains(f.log.String(), "hook-token-for-tests") {
+		t.Error("the secret is in the log")
+	}
+}
+
+func TestWebhookTextBody(t *testing.T) {
+	f := newFixture(t, map[string]string{"open.yaml": strings.Replace(strings.Replace(secretHook, "    secret: hook_token\n", "", 1), "${trigger.body.name}", "${trigger.body}", 1)})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+	req := httptest.NewRequest("POST", "/hooks/lead", strings.NewReader("plain words"))
+	w := httptest.NewRecorder()
+	f.svc.Hooks().ServeHTTP(w, req)
+	if w.Code != 202 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	rs := f.waitRuns("open", 1)
+	if rs[0].Payload.(map[string]any)["body"] != "plain words" {
+		t.Errorf("payload %v", rs[0].Payload)
+	}
+}
+
+func TestReload(t *testing.T) {
+	resetGate()
+	hook := func(path, word string) string {
+		return fmt.Sprintf("name: Reloads\non:\n  webhook:\n    path: %s\nsteps:\n  - name: wait\n    block:\n      label: x\n  - name: say\n    command:\n      argv: [echo, %s]\n", path, word)
+	}
+	f := newFixture(t, map[string]string{
+		"hook.yaml": hook("/hooks/a", "v1"),
+		"tick.yaml": fmt.Sprintf(scheduled, "", "*/5 * * * *"),
+	})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+	if h := f.svc.Health(); h.Workflows != 2 || h.Invalid != 0 {
+		t.Fatalf("health %+v", h)
+	}
+
+	// A run in flight finishes on the version it started with.
+	if w := hookPost(f.svc, "/hooks/a", "", "{}", nil); w.Code != 202 {
+		t.Fatalf("%d", w.Code)
+	}
+	entered(t)
+	f.write("hook.yaml", hook("/hooks/b", "version2"))
+	f.svc.Scan()
+	if w := hookPost(f.svc, "/hooks/a", "", "{}", nil); w.Code != 404 {
+		t.Errorf("the old path answers %d after the edit", w.Code)
+	}
+	release()
+	rs := f.waitRuns("hook", 1)
+	run, _ := f.db.Get(rs[0].ID)
+	if out := run.Steps[1].Output.(map[string]any)["stdout"]; out != "v1\n" {
+		t.Errorf("the run in flight gave %q, want v1", out)
+	}
+	if w := hookPost(f.svc, "/hooks/b", "", "{}", nil); w.Code != 202 {
+		t.Fatalf("the new path answers %d", w.Code)
+	}
+	rs = f.waitRuns("hook", 2)
+	run, _ = f.db.Get(rs[1].ID)
+	if out := run.Steps[1].Output.(map[string]any)["stdout"]; out != "version2\n" {
+		t.Errorf("the edited version gave %q", out)
+	}
+
+	// An invalid edit keeps the last good version and says why.
+	f.write("hook.yaml", "name: Broken\non:\n  webhook: {}\nsteps: []\n")
+	f.svc.Scan()
+	if h := f.svc.Health(); h.Workflows != 2 || h.Invalid != 1 {
+		t.Errorf("health after an invalid edit %+v", h)
+	}
+	log := f.log.String()
+	if !strings.Contains(log, "event=invalid workflow=hook") || !strings.Contains(log, "event=kept workflow=hook") {
+		t.Errorf("the invalid edit was not logged:\n%s", log)
+	}
+	if w := hookPost(f.svc, "/hooks/b", "", "{}", nil); w.Code != 202 {
+		t.Errorf("the last good version answers %d", w.Code)
+	}
+	f.waitRuns("hook", 3)
+
+	// A removed file stops its trigger.
+	if err := os.Remove(filepath.Join(f.dir, "workflows", "tick.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.Scan()
+	f.clock.Advance(time.Hour)
+	time.Sleep(50 * time.Millisecond)
+	if n := len(f.runs("tick")); n != 0 {
+		t.Errorf("a removed schedule fired %d runs", n)
+	}
+	if h := f.svc.Health(); h.Workflows != 1 {
+		t.Errorf("health after removing %+v", h)
+	}
+}
+
+func TestDuplicateHookPath(t *testing.T) {
+	f := newFixture(t, map[string]string{
+		"a.yaml": secretHook,
+		"b.yaml": strings.Replace(secretHook, "Secret hook", "Same path", 1),
+	})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+	if h := f.svc.Health(); h.Workflows != 1 || h.Invalid != 1 {
+		t.Errorf("health %+v", h)
+	}
+	if !strings.Contains(f.log.String(), "/hooks/lead is already used by a.yaml") {
+		t.Errorf("log:\n%s", f.log)
+	}
+}
+
+func TestShutdown(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	pids := filepath.Join(t.TempDir(), "pids")
+	f := newFixture(t, map[string]string{
+		"quick.yaml": "name: Quick\non:\n  webhook:\n    path: /hooks/quick\nsteps:\n  - name: nap\n    command:\n      shell: sleep 0.3\n",
+		// The shell starts a child that would outlive it if only the shell were killed.
+		"slow.yaml": fmt.Sprintf("name: Slow\non:\n  webhook:\n    path: /hooks/slow\nsteps:\n  - name: nap\n    command:\n      shell: sleep 30 & echo $! >> %s; wait\n", pids),
+	})
+	base := runtime.NumGoroutine()
+	f.svc.Start()
+	for _, p := range []string{"/hooks/quick", "/hooks/slow"} {
+		if w := hookPost(f.svc, p, "", "{}", nil); w.Code != 202 {
+			t.Fatalf("%s: %d", p, w.Code)
+		}
+	}
+	waitFor(t, "the slow step to start", func() bool { b, _ := os.ReadFile(pids); return len(bytes.TrimSpace(b)) > 0 })
+	began := time.Now()
+	f.svc.Stop(time.Second)
+	if took := time.Since(began); took > 10*time.Second {
+		t.Fatalf("Stop took %s", took)
+	}
+	if got := statuses(f.runs("quick")); got != "ok" {
+		t.Errorf("the quick run is %s, want ok", got)
+	}
+	slow := f.runs("slow")
+	if statuses(slow) != "failed" {
+		t.Errorf("the slow run is %s, want failed", statuses(slow))
+	}
+	if w := hookPost(f.svc, "/hooks/quick", "", "{}", nil); w.Code != 404 && w.Code != 503 {
+		t.Errorf("a webhook after Stop answered %d", w.Code)
+	}
+	b, _ := os.ReadFile(pids)
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	waitFor(t, "the slow step's child to go", func() bool { return !processAlive(pid) })
+	waitFor(t, "goroutines to end", func() bool { return runtime.NumGoroutine() <= base })
+}
+
+func TestStopAbandonsQueued(t *testing.T) {
+	resetGate()
+	f := newFixture(t, nil)
+	wf := loadWF(t, "block.yaml", fmt.Sprintf(blockHook, "overlap: queue\n"))
+	r := f.svc.Runner()
+	r.Fire(wf, "webhook", map[string]any{"body": "first"})
+	entered(t)
+	r.Fire(wf, "webhook", map[string]any{"body": "second"})
+	f.svc.Stop(50 * time.Millisecond)
+	rs := f.runs("block")
+	if got := statuses(rs); got != "failed failed" {
+		t.Fatalf("statuses %q", got)
+	}
+	if !strings.Contains(rs[1].Error, "stopped before the run started") {
+		t.Errorf("queued run error %q", rs[1].Error)
+	}
+	if _, err := r.Fire(wf, "webhook", nil); err != ErrStopping {
+		t.Errorf("Fire after Stop: %v", err)
+	}
+}
+
+func TestLoggerRedactsAndQuotes(t *testing.T) {
+	var b bytes.Buffer
+	l := NewLogger(&b, nil)
+	l.now = func() time.Time { return time.Date(2026, 11, 30, 9, 0, 0, 0, time.FixedZone("x", 3600)) }
+	l.SetRedactor(secrets.NewRedactor(testSecrets))
+	l.Log("fired", "workflow", "a", "error", "bad hook-token-for-tests\nhere", "empty", "", "took", 1500*time.Microsecond)
+	want := `time=2026-11-30T08:00:00.000Z event=fired workflow=a error="bad •••• ${secrets.hook_token}\nhere" empty="" took=2ms` + "\n"
+	if b.String() != want {
+		t.Errorf("got  %s\nwant %s", b.String(), want)
+	}
+}

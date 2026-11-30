@@ -20,7 +20,19 @@ type Workflow struct {
 	Name    string
 	Trigger Trigger
 	Steps   []*Step
+	Overlap string // OverlapSkip (the default), OverlapQueue or OverlapAllow
+	CatchUp bool   // schedule only: one run on start for times missed while stopped
 }
+
+// What a workflow does when it fires while a run of it is still going.
+const (
+	OverlapSkip  = "skip"  // record the new firing as a skipped run
+	OverlapQueue = "queue" // run it after the one going, up to MaxQueue waiting
+	OverlapAllow = "allow" // run it at once, beside the other
+)
+
+// MaxQueue is how many firings of one workflow may wait with overlap: queue.
+const MaxQueue = 10
 
 // Trigger kinds.
 const (
@@ -33,8 +45,10 @@ const (
 type Trigger struct {
 	Kind string
 
-	Cron     string // schedule
-	Timezone string // schedule, optional
+	Cron     string         // schedule
+	Timezone string         // schedule, optional
+	Schedule *Cron          // schedule: Cron parsed
+	Location *time.Location // schedule: Timezone loaded; time.Local when not given
 
 	Path   string // webhook
 	Secret string // webhook, optional: the name of a secret

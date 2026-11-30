@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["bad-overlap.yaml"],"errors":[{"file":"bad-overlap.yaml","step":"","field":"overlap","line":2,"message":"must be skip, queue or allow"},{"file":"bad-overlap.yaml","step":"","field":"catch_up","line":3,"message":"only applies to a schedule trigger"}]}

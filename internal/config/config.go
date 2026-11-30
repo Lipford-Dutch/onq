@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	yaml "go.yaml.in/yaml/v4"
 )
@@ -19,6 +20,11 @@ const FileName = "config.yaml"
 // Config is config.yaml. Later milestones add sections.
 type Config struct {
 	MCPServers map[string]MCPServer `yaml:"mcp_servers"` // M4: the MCP servers steps may call
+
+	// M3: serve. Zero values mean the defaults below.
+	Listen        string `yaml:"listen"`         // the address serve listens on
+	MaxRuns       int    `yaml:"max_runs"`       // how many runs execute at once
+	ShutdownGrace string `yaml:"shutdown_grace"` // how long running steps get to finish on stop
 }
 
 // Load reads dir/config.yaml. A missing file is the default config.
@@ -39,5 +45,52 @@ func Load(dir string) (Config, error) {
 	if err := checkMCPServers(c.MCPServers); err != nil {
 		return c, fmt.Errorf("%s: %v", FileName, err)
 	}
+	if err := c.checkServe(); err != nil {
+		return c, fmt.Errorf("%s: %v", FileName, err)
+	}
 	return c, nil
+}
+
+// Defaults for serve (M3).
+const (
+	DefaultListen        = "127.0.0.1:8377"
+	DefaultMaxRuns       = 8
+	DefaultShutdownGrace = 30 * time.Second
+)
+
+func (c *Config) checkServe() error {
+	if c.MaxRuns < 0 {
+		return fmt.Errorf("max_runs: must be 1 or more")
+	}
+	if c.ShutdownGrace != "" {
+		if d, err := time.ParseDuration(c.ShutdownGrace); err != nil || d < 0 {
+			return fmt.Errorf("shutdown_grace: %q is not a duration; write it like 30s or 2m", c.ShutdownGrace)
+		}
+	}
+	return nil
+}
+
+// ListenAddr is listen, or DefaultListen.
+func (c Config) ListenAddr() string {
+	if c.Listen == "" {
+		return DefaultListen
+	}
+	return c.Listen
+}
+
+// Runs is max_runs, or DefaultMaxRuns.
+func (c Config) Runs() int {
+	if c.MaxRuns == 0 {
+		return DefaultMaxRuns
+	}
+	return c.MaxRuns
+}
+
+// Grace is shutdown_grace, or DefaultShutdownGrace.
+func (c Config) Grace() time.Duration {
+	d, err := time.ParseDuration(c.ShutdownGrace)
+	if err != nil {
+		return DefaultShutdownGrace
+	}
+	return d
 }

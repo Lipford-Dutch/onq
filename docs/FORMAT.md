@@ -31,13 +31,15 @@ steps:
       json: { text: "New answer from ${steps.lookup.body.name}" }
 ```
 
-A file has exactly three keys:
+A file has these keys:
 
 | Key | Required | What it is |
 |---|---|---|
 | `name` | yes | A short title, as text. |
 | `on` | yes | The one trigger that starts a run. |
 | `steps` | yes | The steps, run in order, one at a time. At least one. |
+| `overlap` | no | What happens when the workflow fires while a run of it is still going: `skip` (the default), `queue` or `allow`. See Overlap and catch-up. |
+| `catch_up` | no | `true` asks a schedule for one run on start for the times it missed while OnQ was stopped. Default `false`. |
 
 Rules that apply everywhere:
 
@@ -60,20 +62,104 @@ may use an expression except where the table says so. Whatever the trigger,
 | `schedule` | `cron` | yes | Five fields: minute, hour, day of month, month, day of week. Numbers, `*`, ranges `1-5`, lists `1,15` and steps `*/10`. Day of week is 0 to 7, Sunday is 0 or 7. No names like `MON`. |
 | | `timezone` | no | A time zone name like `Europe/Paris`. Default: the server's. |
 | `webhook` | `path` | yes | Starts with `/hooks/`, then letters, digits, `.`, `_`, `~`, `-` and `/`. A POST to this path starts a run. |
-| | `secret` | no | The name of a secret the sender must present; requests without it are refused. |
+| | `secret` | no | The name of a secret the sender must send, as written, in the `X-OnQ-Secret` header; a request without it, or with another value, is refused with 401 and starts no run. |
 | `poll` | `url` | yes | An `http` or `https` URL fetched every `every`. May use `secrets`. |
 | | `headers` | no | A map of header name to text. May use `secrets`. |
 | | `every` | yes | How often to fetch, a duration of at least `10s`. |
 | | `items` | yes | One expression that picks a list out of the response, like `${response.body.items}`. `response` has `status`, `headers`, `body` and `ok`, as an `http` step's output. Each item OnQ has not seen before starts one run. |
+
+A schedule fires at each minute its line matches, as a clock in its time
+zone reads. When both day of month and day of week are set (neither starts
+with `*`), a day that matches either one fires, as in cron: `0 9 13 * 5`
+is 09:00 on the 13th and on every Friday. On a daylight-saving change, a
+time the clock skips does not fire that day, and a time the clock reads
+twice fires once, the first time. A line that matches no date, like
+`0 0 30 2 *`, is an error.
 
 What `trigger` holds in a run:
 
 | How the run started | `trigger` |
 |---|---|
 | `schedule` | `{time}`: when it fired, as text like `2026-11-30T09:00:00Z`. |
-| `webhook` | `{body, headers, query}`: the request body (parsed when it is JSON, else text), header names in lower case, and query parameters. |
+| `webhook` | `{body, headers, query}`: the request body (parsed when its `Content-Type` is JSON, else text), header names in lower case, and query parameters. A header or parameter sent more than once is one text, its values joined with `, `. `authorization`, `proxy-authorization`, `cookie` and `x-onq-secret` are left out. |
 | `poll` | `{item}`: one item from the list `items` picked. |
 | `onq run --payload p.json` | The JSON in the file, as it is. Without `--payload`, `{}`. |
+
+### Webhooks
+
+`onq serve` takes `POST /hooks/<path>` for each workflow whose `path` is
+exactly that. It answers at once, without waiting for the run:
+
+| Status | When |
+|---|---|
+| `202` | The run started, or was queued or skipped (see Overlap and catch-up). The body is `{"run_id": 12, "status": "running"}`, or `"skipped"`. |
+| `400` | The body says it is JSON and is not. |
+| `401` | The workflow has a `secret` and the `X-OnQ-Secret` header is missing or wrong. No run is stored. |
+| `404` | No workflow listens on the path. |
+| `405` | The path is known but the method is not `POST`. |
+| `413` | The body is over 1 MiB. |
+
+```text
+curl -X POST http://127.0.0.1:8377/hooks/new-lead \
+  -H "X-OnQ-Secret: $HOOK_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name": "Ada", "email": "ada@example.com"}'
+```
+
+The secret is compared in constant time. The header carries it as it is,
+not a signature of the body, because a plain `curl` and most services that
+send webhooks can set a header; put OnQ behind HTTPS (a proxy or a
+tunnel) so it is not sent in the clear.
+
+### Polls: what "seen" means
+
+A poll fetches `url` when `onq serve` starts and then every `every`, picks
+the list with `items`, and starts one run for each item it has not seen
+before, in list order. An item is known by a hash of its JSON with map
+keys sorted, so an item that changes in any way counts as new. The history
+keeps the hashes, never the items: the 1,000 most recently seen for each
+workflow, or every item of the latest response when it held more.
+
+- The first poll of a workflow records what it sees and starts no run, so
+  adding a workflow does not start a run for every item already there.
+- A fetch that fails (no answer, a status outside 200 to 299, a body that
+  is not what `items` expects) is logged and tried again at the next
+  interval; it marks nothing seen.
+- An item is marked seen when its run is fired, so it fires once even if
+  OnQ stops while the run goes.
+- The record is by workflow slug: editing the file keeps it, renaming the
+  file starts again with a first poll.
+
+### Overlap and catch-up
+
+By default a workflow does not overlap itself. `overlap` says what happens
+when it fires while a run of it is still going:
+
+| `overlap` | What happens to the new firing |
+|---|---|
+| `skip` (default) | It is stored as a `skipped` run, with the reason as its error. Nothing fires silently. |
+| `queue` | It waits, stored as `running`, and starts when the run before it ends. At most 10 wait; a firing past that is stored as `skipped`. |
+| `allow` | It starts at once, beside the other. |
+
+A schedule does not replay times it missed while OnQ was stopped. With
+`catch_up: true`, it fires once on start when its line matched since the
+last scheduled run, with `trigger.time` set to the first time it missed.
+A workflow that has never had a scheduled run has nothing to catch up.
+
+<!-- fixture: testdata/workflows/valid/schedule-queue.yaml -->
+```yaml
+name: Hourly report
+overlap: queue
+catch_up: true
+on:
+  schedule:
+    cron: "0 * * * 1-5"
+    timezone: America/New_York
+steps:
+  - name: report
+    command:
+      argv: [./make-report, --hour, "${trigger.time}"]
+      dir: /srv/reports
+```
 
 ## Steps
 
@@ -358,6 +444,52 @@ the run stays `running` until that process ends.
 
 In `--json`, times are RFC 3339 in UTC and durations are `duration_ms`;
 text output shows local time.
+
+## Running OnQ: `serve`
+
+`onq serve` loads every workflow in the data folder and runs its trigger:
+schedules on time, polls on their interval, webhooks over HTTP.
+
+```text
+onq serve [--listen <addr>]   default: listen in config.yaml, else 127.0.0.1:8377
+```
+
+- A workflow that does not validate is logged with the same error
+  `onq validate` gives, and the others run.
+- Every 2 seconds it checks the workflows folder. An edited file that
+  validates takes the old version's place without a restart; a run
+  already going finishes on the version it started with. An edit that
+  does not validate is logged, and the last good version keeps running. A
+  removed file stops its trigger. A change to the secrets file is read
+  too; a change to `config.yaml` needs a restart.
+- Runs it starts go into the same history as `onq run`, with the same
+  redaction, and `onq runs`, `show` and `rerun` work beside it. One
+  `serve` owns a data folder: a second refuses to start and names the
+  first's process.
+- On SIGINT or SIGTERM it stops the triggers and takes no more webhooks,
+  lets running steps finish for up to `shutdown_grace`, then stops them
+  (those runs are `failed`), and exits 0. Firings still waiting in a queue
+  are `failed` too. A second signal exits at once.
+- `GET /healthz` answers `{"ok":true,"version":"...","workflows":3,"invalid":0}`:
+  the workflows running and the files that do not validate.
+- It logs one line per event on standard error, with the time in UTC, and
+  never a secret or a request body:
+
+```text
+time=2026-11-30T09:00:00.120Z event=fired workflow=new-lead trigger=webhook run=12
+time=2026-11-30T09:00:00.470Z event=finished workflow=new-lead run=12 status=ok duration=350ms
+```
+
+`config.yaml` keys for `serve`, all optional:
+
+| Key | Default | What it is |
+|---|---|---|
+| `listen` | `127.0.0.1:8377` | The address to listen on. `--listen` wins over it. |
+| `max_runs` | `8` | How many runs execute at once, across every workflow; more wait their turn. |
+| `shutdown_grace` | `30s` | How long running steps get to finish when `serve` is stopped. |
+
+OnQ speaks plain HTTP. To take webhooks from the internet, put it behind a
+proxy or a tunnel that gives it HTTPS.
 
 ## Errors
 

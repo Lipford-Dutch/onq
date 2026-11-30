@@ -1,0 +1,12 @@
+name: Hourly report
+overlap: queue
+catch_up: true
+on:
+  schedule:
+    cron: "0 * * * 1-5"
+    timezone: America/New_York
+steps:
+  - name: report
+    command:
+      argv: [./make-report, --hour, "${trigger.time}"]
+      dir: /srv/reports

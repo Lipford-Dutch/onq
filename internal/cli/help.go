@@ -32,7 +32,6 @@ func runHelp(c *Context) int {
 	fmt.Fprintln(w, "A workflow is named by its slug (the file name without .yaml) or a path.")
 	fmt.Fprintln(w, "The format: docs/FORMAT.md. Secrets come from ONQ_SECRET_<NAME> variables.")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Commands marked not implemented yet exit 1.")
 	fmt.Fprintf(w, "Exit codes: %s\n", exitCodes())
 	return exit.OK
 }

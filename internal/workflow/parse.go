@@ -16,7 +16,8 @@ import (
 var (
 	nameRule    = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	hookPath    = regexp.MustCompile(`^/hooks/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$`)
-	topKeys     = []string{"name", "on", "steps"}
+	topKeys     = []string{"catch_up", "name", "on", "overlap", "steps"}
+	overlaps    = []string{OverlapSkip, OverlapQueue, OverlapAllow}
 	triggerKeys = []string{Poll, Schedule, Webhook}
 	commonKeys  = []string{"if", "name", "retry", "timeout"}
 )
@@ -116,7 +117,7 @@ func (p *parser) workflow(root *steps.Node) {
 	}
 	for _, k := range root.Keys {
 		if !contains(topKeys, k) {
-			p.add("", k, root.Map[k].Line, "unknown key %q%s; a workflow has name, on and steps", k, steps.Suggest(k, topKeys))
+			p.add("", k, root.Map[k].Line, "unknown key %q%s; a workflow has name, on and steps, and may have overlap and catch_up", k, steps.Suggest(k, topKeys))
 		}
 	}
 	if n, ok := root.Map["name"]; !ok {
@@ -135,6 +136,23 @@ func (p *parser) workflow(root *steps.Node) {
 		p.steps(n)
 	} else {
 		p.add("", "steps", root.Line, "is required: a list of steps")
+	}
+	p.wf.Overlap = OverlapSkip
+	if n, ok := root.Map["overlap"]; ok {
+		if s, ok := n.Value.(string); ok && n.Kind == steps.ScalarNode && contains(overlaps, s) {
+			p.wf.Overlap = s
+		} else {
+			p.add("", "overlap", n.Line, "must be skip, queue or allow")
+		}
+	}
+	if n, ok := root.Map["catch_up"]; ok {
+		if b, ok := n.Value.(bool); !ok || n.Kind != steps.ScalarNode {
+			p.add("", "catch_up", n.Line, "must be true or false")
+		} else if b && p.wf.Trigger.Kind != "" && p.wf.Trigger.Kind != Schedule {
+			p.add("", "catch_up", n.Line, "only applies to a schedule trigger")
+		} else {
+			p.wf.CatchUp = b
+		}
 	}
 }
 
@@ -173,14 +191,19 @@ func (p *parser) trigger(on *steps.Node) {
 		}
 		if c := p.literal(field+".cron", n.Map["cron"]); c != "" {
 			t.Cron = c
-			if msg := checkCron(c); msg != "" {
+			cron, msg := parseCron(c)
+			if msg != "" {
 				p.add("", field+".cron", n.Map["cron"].Line, "%s", msg)
 			}
+			t.Schedule = cron
 		}
+		t.Location = time.Local
 		if tz := p.literal(field+".timezone", n.Map["timezone"]); tz != "" {
 			t.Timezone = tz
-			if _, err := time.LoadLocation(tz); err != nil || tz == "Local" {
+			if loc, err := time.LoadLocation(tz); err != nil || tz == "Local" {
 				p.add("", field+".timezone", n.Map["timezone"].Line, "%q is not a time zone; use a name like Europe/Paris or UTC", tz)
+			} else {
+				t.Location = loc
 			}
 		}
 	case Webhook:
