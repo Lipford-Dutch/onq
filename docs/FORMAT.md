@@ -125,6 +125,13 @@ A response body over 10 MiB fails the step. A request that cannot be sent
 | `stdout` | text | What it printed, up to 1 MiB. |
 | `stderr` | text | What it printed to standard error, up to 1 MiB. |
 
+In a `shell` line, `${...}` is always an OnQ expression, so a shell
+variable in braces must be written `$${VAR}`, or `$VAR` without braces:
+
+```text
+shell: echo "$${S%%/*} $S"     # the shell sees: echo "${S%%/*} $S"
+```
+
 The program inherits OnQ's environment, except the `ONQ_SECRET_*`
 variables: pass a secret explicitly through `env`. More than 1 MiB on either
 stream fails the step. A program that cannot be started fails the step.

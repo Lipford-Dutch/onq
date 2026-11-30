@@ -39,5 +39,5 @@ prints for each; rewrite the goldens with `go test ./internal/cli -update`.
 - `list.json`: `onq list --json` for a data folder holding the valid fixtures.
 - `runs.json`, `runs.txt`, `show-2.json`, `show-2.txt`, `show-3.json`: the
   history after running `command-fails`, `retry-fails`, `secret-echo` and
-  `early-stop` in that order, under the fixed clock `ONQ_TEST_CLOCK` sets;
+  `early-stop` in that order, under the fixed test clock the tests and the acceptance set;
   the text ones with local time in UTC.

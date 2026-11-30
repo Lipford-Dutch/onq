@@ -8,7 +8,8 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/engine"
 )
 
-// TestClockEnv names a variable that only tests and scripts/accept.sh set:
+// TestClockEnv is test-only, kept out of help and the docs: a variable that
+// only the tests and scripts/accept.sh set, holding
 // an RFC 3339 time that runs start from. Every read of the clock then moves
 // it 10ms and a retry's wait moves it without waiting, so history and its
 // goldens come out the same on every machine.

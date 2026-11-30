@@ -254,7 +254,7 @@ func compileString(s string, sc *scope) (*Template, steps.Type, []string) {
 func compileExpr(src string, sc *scope) (cel.Program, steps.Type, []string) {
 	parsed, iss := baseEnv.Parse(src)
 	if iss.Err() != nil {
-		return nil, steps.Any, celMessages(src, iss.Errors())
+		return nil, steps.Any, []string{parseMessage(src, iss.Errors())}
 	}
 	var msgs []string
 	sc.refs(parsed.NativeRep().Expr(), map[string]bool{}, &msgs)
@@ -346,7 +346,11 @@ func (sc *scope) root(name string, chain []string, msgs *[]string) {
 			add("unknown name %q%s; the only name here is %s", name, steps.Suggest(name, sc.roots), sc.roots[0])
 			return
 		}
-		add("unknown name %q%s; the names are %s", name, steps.Suggest(name, sc.roots), steps.JoinWords(sc.roots, "and"))
+		hint := ""
+		if strings.ToUpper(name) == name {
+			hint = fmt.Sprintf("; for a shell variable, write $${%s} or $%s", name, name)
+		}
+		add("unknown name %q%s; the names are %s%s", name, steps.Suggest(name, sc.roots), steps.JoinWords(sc.roots, "and"), hint)
 		return
 	}
 	switch name {
@@ -419,6 +423,24 @@ func celMessages(src string, errs []*cel.Error) []string {
 		out = append(out, msg)
 	}
 	return out
+}
+
+var leadingName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
+
+// parseMessage is one plain message for an expression that does not
+// parse: the first parser complaint without its token list, then the fix
+// for the usual cause, a shell ${VAR} taken for an expression.
+func parseMessage(src string, errs []*cel.Error) string {
+	msg := fmt.Sprintf("%q is not a valid expression", "${"+src+"}")
+	if len(errs) > 0 {
+		first, _, _ := strings.Cut(errs[0].Message, " expecting ")
+		msg += " (" + strings.TrimPrefix(first, "Syntax error: ") + ")"
+	}
+	msg += "; write $${ for a literal ${"
+	if name := leadingName.FindString(src); name != "" && name != "trigger" && name != "steps" && name != "secrets" {
+		msg += ", or use $" + name + " without braces"
+	}
+	return msg
 }
 
 var operators = map[string]string{

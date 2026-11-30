@@ -257,7 +257,7 @@ The maintainers' decisions. None is open.
      `failed` when the history is next opened; each run stores its pid.
    - `rerun` uses the stored, redacted payload and the workflow file as it
      is now; the new run records the run it re-ran.
-   - History goldens use a fixed clock set by `ONQ_TEST_CLOCK`, which only
+   - History goldens use a fixed test clock, set by a variable that only
      the tests and `scripts/accept.sh` set, so goldens need no normalising
      and retry waits take no real time.
 

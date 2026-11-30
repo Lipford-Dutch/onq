@@ -343,3 +343,14 @@ func TestCancelDuringBackoffStops(t *testing.T) {
 		t.Errorf("a stopped run kept retrying: %d attempts", len(res.Steps))
 	}
 }
+
+func TestLiteralShellBraces(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	src := head + "  - name: a\n    command:\n      shell: echo \"$${S%%/*} $S\"\n      env: {S: a/b}\n"
+	res := Run(context.Background(), load(t, src), nil, Options{Clock: &tickClock{}})
+	if got := res.Steps[0].Output.(map[string]any)["stdout"]; got != "a a/b\n" {
+		t.Errorf("stdout %q (error %q)", got, res.Error)
+	}
+}

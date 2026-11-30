@@ -1,0 +1,10 @@
+name: Shell variable in braces
+on:
+  webhook:
+    path: /hooks/split
+steps:
+  - name: split
+    command:
+      shell: echo "${S%%/*} ${S#*/}"
+      env:
+        S: a/b
