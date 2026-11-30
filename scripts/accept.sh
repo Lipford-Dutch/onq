@@ -18,6 +18,12 @@ bin="$scratch/onq"
 # staticcheck is installed with go install, which puts it in GOPATH/bin.
 command -v staticcheck >/dev/null 2>&1 || PATH="$PATH:$(go env GOPATH)/bin"
 
+# The Go caches stay where they are when HOME moves below, so a build later in
+# the script does not download the modules again into the scratch folder.
+GOMODCACHE="$(go env GOMODCACHE)"
+GOCACHE="$(go env GOCACHE)"
+export GOMODCACHE GOCACHE
+
 echo "== gate"
 go test -race ./...
 test -z "$(gofmt -l .)"
@@ -252,6 +258,8 @@ wait_for 100 grep -q 'event=listening' "$scratch/serve.log"
 base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve.log" | head -n 1)"
 wait_for 100 curl -fsS "$base/healthz"
 curl -fsS "$base/healthz" | grep -q '"workflows":2'
+grep -q 'web=open-loopback' "$scratch/serve.log"
+test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/")" = 200
 # post <path> <secret> <word>: prints the status code; the body goes to post.json.
 post() {
   curl -sS -o "$scratch/post.json" -w '%{http_code}' -X POST "$base$1" \
@@ -346,5 +354,129 @@ code=0
 wait "$serve_pid" || code=$?
 serve_pid=""
 test "$code" -eq 0
+
+# Loopback with a password: the pages want the login there too, since a tunnel
+# or a proxy on this machine reaches loopback for the whole internet.
+ONQ_SECRET_WEB_PASSWORD="accept-web-password-1" "$bin" --data "$srv" serve --listen 127.0.0.1:0 2>"$scratch/serve3.log" &
+serve_pid=$!
+wait_for 100 grep -q 'event=listening' "$scratch/serve3.log"
+grep -q 'web=password' "$scratch/serve3.log"
+base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve3.log" | head -n 1)"
+wait_for 100 curl -fsS "$base/healthz"
+test "$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "$base/")" = "303 $base/login"
+test "$(post /hooks/burst "" six)" = 202
+kill -TERM "$serve_pid"
+wait "$serve_pid" || true
+serve_pid=""
+# Trusting a proxy with no password does not start.
+printf 'trust_proxy: true\n' >"$srv/config.yaml"
+code=0
+"$bin" --data "$srv" serve --listen 127.0.0.1:0 >/dev/null 2>"$scratch/err.txt" || code=$?
+test "$code" -eq 1
+grep -q 'trust_proxy' "$scratch/err.txt"
+rm "$srv/config.yaml"
+
+# M6: packaging and docs. The examples validate, and those that need nothing
+# but OnQ run; the yaml in the docs validates; no relative link is dead; a
+# release archive for this host holds the licences and a binary that prints
+# the version it was given.
+echo "== examples"
+ex="$scratch/examples"
+mkdir -p "$ex/workflows"
+cp examples/config/config.yaml "$ex/config.yaml"
+# Every secret the examples and the docs name gets a dummy value.
+for name in $(grep -oh 'secrets\.[a-z_0-9]*' examples/*.yaml docs/INSTALL.md docs/AGENTS-GUIDE.md README.md | sed 's/^secrets\.//' | sort -u); do
+  upper="$(printf '%s' "$name" | tr 'a-z' 'A-Z')"
+  export "ONQ_SECRET_$upper=dummy-$name-value"
+done
+n=0
+for f in examples/*.yaml; do
+  "$bin" --data "$ex" validate "$f" >/dev/null
+  grep -q '^# Needs: ' "$f" || { echo "$f has no Needs line"; exit 1; }
+  grep -q '^# Try it: ' "$f" || { echo "$f has no Try it line"; exit 1; }
+  n=$((n + 1))
+done
+if [ "$n" -lt 6 ]; then echo "want at least 6 examples, have $n"; exit 1; fi
+# Between them the examples use every trigger and every step kind.
+for key in 'schedule:' 'webhook:' 'poll:' 'http:' 'command:' 'mcp:' 'stop:'; do
+  grep -q "^ *$key" examples/*.yaml || { echo "no example uses $key"; exit 1; }
+done
+# The examples that need nothing run, with the command their header gives.
+ran=0
+for f in examples/*.yaml; do
+  grep -q '^# Needs: nothing' "$f" || continue
+  cmd="$(sed -n 's/^# Try it: onq //p' "$f")"
+  # shellcheck disable=SC2086
+  ONQ_DATA="$ex" "$bin" $cmd >"$scratch/out.txt" || { echo "$f: onq $cmd failed"; cat "$scratch/out.txt"; exit 1; }
+  ran=$((ran + 1))
+done
+if [ "$ran" -lt 2 ]; then echo "want at least 2 examples that run here, ran $ran"; exit 1; fi
+
+echo "== docs examples"
+# Each yaml block in INSTALL.md, AGENTS-GUIDE.md and README.md follows a
+# marker: example (a file in examples/, byte for byte, and it validates),
+# config (a file that must be a config.yaml that loads) or workflow (it
+# validates).
+dd="$scratch/docs-yaml"
+mkdir "$dd"
+i=0
+for doc in docs/INSTALL.md docs/AGENTS-GUIDE.md README.md; do
+  i=$((i + 1))
+  mkdir "$dd/$i"
+  awk -v dir="$dd/$i" -v doc="$doc" '
+    /^<!-- (example|config|workflow)(: [^ ]+)? -->$/ { kind = $2; sub(/:$/, "", kind); path = ($3 == "-->") ? "-" : $3; marked = 1; next }
+    /^```yaml$/ {
+      if (!marked) { print doc " line " NR ": a yaml block without a marker"; bad = 1; exit 1 }
+      n++; out = dir "/" n ".yaml"; print kind " " path > (dir "/" n ".path"); inblock = 1; next
+    }
+    /^```$/ && inblock { inblock = 0; close(out); marked = 0; next }
+    inblock { print > out }
+  ' "$doc"
+done
+n=0
+for f in "$dd"/*/*.yaml; do
+  read -r kind path <"${f%.yaml}.path"
+  case "$kind" in
+    example) cmp "$f" "$path" || { echo "a yaml block differs from $path"; exit 1; }; "$bin" --data "$ex" validate "$f" >/dev/null ;;
+    config) cmp "$f" "$path" || { echo "a yaml block differs from $path"; exit 1; }
+            mkdir -p "$scratch/doc-cfg/workflows"; cp "$f" "$scratch/doc-cfg/config.yaml"; "$bin" --data "$scratch/doc-cfg" validate >/dev/null ;;
+    workflow) "$bin" --data "$ex" validate "$f" >/dev/null ;;
+    *) echo "unknown marker $kind"; exit 1 ;;
+  esac
+  n=$((n + 1))
+done
+if [ "$n" -lt 5 ]; then echo "want at least 5 yaml blocks in the docs, have $n"; exit 1; fi
+test "$(wc -l <docs/AGENTS-GUIDE.md | tr -d ' ')" -lt 200
+
+echo "== links"
+# A relative link or image in a doc must name a file or folder that exists.
+: >"$scratch/dead.txt"
+for doc in README.md CHANGELOG.md docs/*.md docs/assets/*.md; do
+  dir="$(dirname "$doc")"
+  { grep -o '\]([^)]*)' "$doc" | sed 's/^](//; s/)$//'
+    grep -o 'src\(set\)\{0,1\}="[^"]*"' "$doc" | sed 's/^[a-z]*="//; s/"$//'; } |
+  while read -r link; do
+    case "$link" in http://*|https://*|mailto:*|\#*|"") continue ;; esac
+    target="${link%%#*}"
+    test -e "$dir/$target" || echo "$doc: $link" >>"$scratch/dead.txt"
+  done
+done
+if [ -s "$scratch/dead.txt" ]; then echo "dead links:"; cat "$scratch/dead.txt"; exit 1; fi
+
+echo "== release build"
+goos="$(go env GOOS)"
+goarch="$(go env GOARCH)"
+DIST="$scratch/dist" bash scripts/build-release.sh 9.9.9-accept "$goos/$goarch" >/dev/null
+archive="onq_9.9.9-accept_${goos}_${goarch}"
+tar -tzf "$scratch/dist/$archive.tar.gz" >"$scratch/list.txt"
+for f in onq LICENSE README.md licenses/OFL-Geist.txt licenses/ISC-Lucide.txt; do
+  grep -qx "$archive/$f" "$scratch/list.txt" || { echo "the archive lacks $f"; exit 1; }
+done
+# The verification INSTALL.md gives.
+if command -v sha256sum >/dev/null 2>&1; then sum="sha256sum -c -"; else sum="shasum -a 256 -c -"; fi
+(cd "$scratch/dist" && grep " $archive.tar.gz\$" checksums.txt | $sum >/dev/null)
+mkdir "$scratch/unpacked"
+tar -xzf "$scratch/dist/$archive.tar.gz" -C "$scratch/unpacked"
+test "$("$scratch/unpacked/$archive/onq" version)" = "onq 9.9.9-accept"
 
 echo "accept: ok"

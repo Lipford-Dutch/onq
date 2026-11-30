@@ -497,7 +497,7 @@ time=2026-11-30T09:00:00.470Z event=finished workflow=new-lead run=12 status=ok 
 | `max_runs` | `8` | How many runs execute at once, across every workflow; more wait their turn. |
 | `max_queue` | `100` | How many firings of one workflow may wait with `overlap: queue`. |
 | `shutdown_grace` | `30s` | How long running steps get to finish when `serve` is stopped. |
-| `trust_proxy` | `false` | Set it only when a proxy in front of `serve` sets `X-Forwarded-Proto` and `X-Forwarded-For`: the web UI then marks its cookies `Secure` when the proxy says the browser used HTTPS, and counts wrong passwords by the browser's address. |
+| `trust_proxy` | `false` | Set it when a proxy or tunnel in front of `serve` sets `X-Forwarded-Proto` and `X-Forwarded-For`: the web UI then marks its cookies `Secure` when the proxy says the browser used HTTPS, and counts wrong passwords by the browser's address. It needs `web_password`: `serve` refuses to start with `trust_proxy` and no password. |
 
 ### The web UI and its password
 
@@ -508,19 +508,29 @@ earlier version is still the one running. Firing by hand and re-running go
 through `serve` like any trigger, so `max_runs` and the workflow's `overlap`
 rule apply; they are stored with the trigger kind `manual`.
 
-On a loopback address (`127.0.0.1`, `::1`, `localhost`) the UI needs no
-password: only this machine can reach it. On any other address `serve`
-refuses to start until a password is set, as the secret `web_password`:
+Who may open it follows one rule:
+
+- **A password is set** (the secret `web_password`): every page asks for it,
+  on any address, loopback included. A tunnel or a proxy on the same machine
+  reaches `127.0.0.1` on behalf of the whole internet, so a loopback address
+  does not mean only this machine.
+- **No password, `serve` on a loopback address** (`127.0.0.1`, `::1`,
+  `localhost`) **and no `trust_proxy`**: no login; only this machine can
+  reach it.
+- **No password and any other address, or `trust_proxy: true`**: `serve`
+  refuses to start and says how to set one.
 
 ```text
 onq secrets set web_password      or: export ONQ_SECRET_WEB_PASSWORD=...
-onq serve --listen 0.0.0.0:8377
+onq serve
 ```
 
-Then every page asks for it once per browser; a login lasts 30 days, until
-Log out, or until `serve` restarts. After 5 wrong passwords from one address,
-each try waits a second, doubling up to 5 minutes. `/hooks/` and `/healthz`
-stay outside the login: a webhook has its own secret.
+The `listening` log line says which applies: `web=password` or
+`web=open-loopback`. With a password, every page asks for it once per
+browser; a login lasts 30 days, until Log out, or until `serve` restarts.
+After 5 wrong passwords from one address, each try waits a second, doubling
+up to 5 minutes. `/hooks/` and `/healthz` stay outside the login in every
+mode: a webhook has its own secret.
 
 OnQ speaks plain HTTP. To take webhooks from the internet, put it behind a
 proxy or a tunnel that gives it HTTPS.

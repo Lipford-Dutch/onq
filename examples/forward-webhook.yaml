@@ -1,0 +1,24 @@
+# Forward webhook: a service that can send a webhook posts to /hooks/notify
+# with the secret in the X-OnQ-Secret header; OnQ turns it into a push
+# notification through ntfy.sh (free, no account).
+# Triggers: webhook (with a secret). Steps: http.
+#
+# Needs: network, and two secrets: ntfy_topic as in disk-alert.yaml, and
+#   printf '%s' "$(head -c 24 /dev/urandom | base64)" | onq secrets set hook_token
+# Try it: onq run examples/forward-webhook.yaml --payload examples/payloads/forward-webhook.json
+# Live:   curl -X POST localhost:8377/hooks/notify -H "X-OnQ-Secret: <the hook_token value>" \
+#           -H 'Content-Type: application/json' -d '{"title": "Deploy done", "message": "v1.4 is live"}'
+name: Forward webhook
+on:
+  webhook:
+    path: /hooks/notify
+    secret: hook_token
+steps:
+  - name: notify
+    http:
+      method: POST
+      url: https://ntfy.sh
+      json:
+        topic: ${secrets.ntfy_topic}
+        title: ${trigger.body.title}
+        message: ${trigger.body.message}

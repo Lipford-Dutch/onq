@@ -24,6 +24,15 @@ Lucide icons, CSRF and security headers; assets indexed in
 loaded workflows and runner), with a login when serve listens beyond
 loopback (the secret `web_password`; `trust_proxy` in `config.yaml`). To
 look at the UI without serve: `go run ./internal/web/devserver -data <dir>`.
+M6 built: `scripts/build-release.sh`, `.github/workflows/release.yml`, the
+`Dockerfile`, `deploy/` (compose and systemd), `examples/`, `docs/INSTALL.md`,
+`docs/AGENTS-GUIDE.md`, `CHANGELOG.md` and a README for visitors; `accept.sh`
+checks the examples, the yaml and links in the docs and a host release build.
+**v1 complete, not yet tagged.** To release, the maintainers, from a clean
+`main` whose CI is green: `git tag v0.1.0 && git push --tags`. The release
+workflow runs `accept.sh` on Linux and macOS, builds the four archives, and
+publishes them with `checksums.txt`. Then move the `0.1.0` entry in
+`CHANGELOG.md` out of "unreleased".
 Last touched 2026-11-30.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
@@ -33,7 +42,8 @@ all made. Issues #1 to #7 are M0 to M6.
 CGO_ENABLED=0 go build -o onq ./cmd/onq   # build (pure Go; no cgo)
 go test -race ./...                       # tests (the race detector needs cgo, the build does not)
 staticcheck ./...                         # lint: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
-bash scripts/accept.sh                    # the acceptance: tests, gofmt, vet, staticcheck, build, goldens, live checks
+bash scripts/accept.sh                    # the acceptance: tests, gofmt, vet, staticcheck, build, goldens, live checks, examples, docs
+scripts/build-release.sh 0.1.0            # release archives and checksums.txt into dist/ (what the release workflow runs)
 go test ./internal/cli -update            # rewrite testdata/golden/ after a deliberate change to validate, list, runs, show or mcp list output
 ```
 
@@ -43,6 +53,9 @@ go test ./internal/cli -update            # rewrite testdata/golden/ after a del
   examples are fixtures; `accept.sh` fails if they drift.
 - `docs/DESIGN.md` — how the web UI, the CLI output and the docs look and read:
   words, statuses, colors, type. Read it before anything a user sees.
+- `docs/INSTALL.md` and `docs/AGENTS-GUIDE.md` — the install guide and the guide for
+  agents that write workflows; `examples/` holds the example workflows. Their
+  yaml is checked by `accept.sh`, so change them with the code they describe.
 - `docs/RESEARCH.md` — background, with a list of what was and was not checked.
 
 ## Conventions & Gotchas

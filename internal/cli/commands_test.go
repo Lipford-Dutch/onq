@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 )
 
@@ -282,5 +283,31 @@ func TestRunJSONTimesAreUTC(t *testing.T) {
 	json.Unmarshal([]byte(stdout), &res)
 	if ts, err := time.Parse(time.RFC3339, res.Started); err != nil || !strings.HasSuffix(res.Started, "Z") || ts.IsZero() {
 		t.Errorf("started = %q, want RFC 3339 in UTC", res.Started)
+	}
+}
+
+// The config init writes is valid as written, and valid with every
+// commented example switched on, so the example keys are real ones.
+func TestSampleConfigLoads(t *testing.T) {
+	for _, uncomment := range []bool{false, true} {
+		var lines []string
+		for _, l := range strings.Split(sampleConfig, "\n") {
+			if uncomment && (strings.HasPrefix(l, "#   ") || strings.HasPrefix(l, "# mcp_servers:") ||
+				strings.HasPrefix(l, "# listen:") || strings.HasPrefix(l, "# max_") || strings.HasPrefix(l, "# shutdown_grace:")) {
+				l = strings.TrimPrefix(l, "# ")
+			}
+			lines = append(lines, l)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c, err := config.Load(dir)
+		if err != nil {
+			t.Fatalf("uncommented=%v: %v", uncomment, err)
+		}
+		if uncomment && (c.ListenAddr() != config.DefaultListen || c.MCPServers["everything"].Command == nil) {
+			t.Errorf("the example keys were not read: %+v", c)
+		}
 	}
 }

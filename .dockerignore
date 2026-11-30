@@ -1,0 +1,8 @@
+.git
+.github
+dist
+/onq
+docs/screenshots
+docs/assets
+deploy
+*.env

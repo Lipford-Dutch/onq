@@ -1,0 +1,5 @@
+# The config.yaml that examples/mcp-echo.yaml needs. Copy the mcp_servers
+# block into the config.yaml in your data folder.
+mcp_servers:
+  everything:
+    command: [npx, -y, "@modelcontextprotocol/server-everything"]

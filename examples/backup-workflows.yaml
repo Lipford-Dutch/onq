@@ -1,0 +1,22 @@
+# Backup workflows: every night at 03:00, packs the workflow files and
+# config.yaml into a dated archive in ~/onq-backups, and deletes archives older
+# than 14 days. It leaves out the run history and the secrets: back those up as
+# docs/INSTALL.md says.
+# Triggers: schedule. Steps: command.
+#
+# Needs: nothing (the ONQ_DATA environment variable must name the data folder,
+#        as the systemd unit and the Docker image set it)
+# Try it: onq run examples/backup-workflows.yaml
+name: Backup workflows
+on:
+  schedule:
+    cron: "0 3 * * *"
+steps:
+  - name: pack
+    command:
+      shell: >-
+        mkdir -p "$HOME/onq-backups" &&
+        tar -czf "$HOME/onq-backups/workflows-$(date +%F).tar.gz" -C "$ONQ_DATA" workflows config.yaml
+  - name: prune
+    command:
+      shell: find "$HOME/onq-backups" -name 'workflows-*.tar.gz' -mtime +14 -delete

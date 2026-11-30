@@ -1,0 +1,43 @@
+# OnQ as a systemd service. Setup is in docs/INSTALL.md ("Running under systemd"):
+# create the onq user, install the binary at /usr/local/bin/onq, run
+# `sudo -u onq onq --data /var/lib/onq init /var/lib/onq`, then enable this unit.
+[Unit]
+Description=OnQ workflow automation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=onq
+Group=onq
+# The data folder: workflows, config.yaml, secrets and the run history.
+StateDirectory=onq
+StateDirectoryMode=0700
+Environment=ONQ_DATA=/var/lib/onq
+# Tools that command steps start (npx, git, ...) keep their caches here.
+Environment=HOME=/var/lib/onq
+# Optional file of ONQ_SECRET_<NAME>=value lines (mode 0600): workflow secrets and
+# ONQ_SECRET_WEB_PASSWORD, which the web UI needs behind a proxy or tunnel.
+# See "Secrets" and "Put it on the internet" in docs/INSTALL.md.
+EnvironmentFile=-/etc/onq/env
+ExecStart=/usr/local/bin/onq serve
+Restart=on-failure
+RestartSec=5
+# serve stops its runs for up to shutdown_grace (30s by default) on SIGTERM.
+TimeoutStopSec=45
+
+# Hardening that leaves command steps working. Not set, on purpose:
+# ProtectSystem=strict and MemoryDenyWriteExecute break programs that write
+# outside the data folder or run a JIT (node, npx).
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=full
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

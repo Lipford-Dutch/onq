@@ -1,0 +1,32 @@
+# OnQ under Docker Compose. The container listens beyond localhost, so the web
+# UI needs a password and onq refuses to start without one. Put it in
+# deploy/onq.env, which only you can read (Git ignores it), then start:
+#   install -m 0600 /dev/null deploy/onq.env
+#   echo "ONQ_SECRET_WEB_PASSWORD=choose-a-long-password" >> deploy/onq.env
+#   docker compose -f deploy/compose.yaml up -d --build
+# The data folder (workflows, history, secrets) lives in the onq-data volume.
+services:
+  onq:
+    build:
+      context: ..
+      # The default image has no shell and no programs, so `command` steps
+      # cannot run in it. Uncomment to build on a base that has them:
+      # args:
+      #   RUNTIME: alpine:3.22
+    image: onq:local
+    restart: unless-stopped
+    ports:
+      # Localhost only. To reach OnQ from elsewhere put a reverse proxy or a
+      # tunnel in front of it; see docs/INSTALL.md.
+      - "127.0.0.1:8377:8377"
+    volumes:
+      - onq-data:/data
+    # ONQ_SECRET_WEB_PASSWORD and any other ONQ_SECRET_<NAME> a workflow reads
+    # as ${secrets.<name>} go in this file, never in this one.
+    env_file:
+      - onq.env
+    environment:
+      TZ: ${TZ:-UTC}
+
+volumes:
+  onq-data:

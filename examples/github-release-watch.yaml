@@ -1,0 +1,26 @@
+# GitHub release watch: every 30 minutes, reads the latest releases of a
+# public repository from the GitHub API (free, no account; 60 requests an hour
+# per address) and sends a push notification through ntfy.sh for each release
+# it has not seen before. The first poll only records what is there. Change the
+# url to the repository you follow.
+# Triggers: poll. Steps: http.
+#
+# Needs: network, and a secret ntfy_topic as in disk-alert.yaml
+# Try it: onq run examples/github-release-watch.yaml --payload examples/payloads/github-release-watch.json
+name: GitHub release watch
+on:
+  poll:
+    url: https://api.github.com/repos/cli/cli/releases?per_page=5
+    headers:
+      Accept: application/vnd.github+json
+    every: 30m
+    items: ${response.body}
+steps:
+  - name: tell
+    http:
+      method: POST
+      url: https://ntfy.sh
+      json:
+        topic: ${secrets.ntfy_topic}
+        title: "New release: ${trigger.item.name}"
+        message: ${trigger.item.html_url}

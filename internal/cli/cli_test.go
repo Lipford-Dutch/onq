@@ -209,6 +209,9 @@ func TestResolveVersion(t *testing.T) {
 		{"revision", "", info("vcs.revision", "abcdef0123456"), "dev+abcdef0"},
 		{"dirty", "", info("vcs.revision", "abcdef0123456", "vcs.modified", "true"), "dev+abcdef0-dirty"},
 		{"no revision", "", info(), "dev"},
+		{"go install at a tag", "", &debug.BuildInfo{Main: debug.Module{Version: "v0.1.0"}}, "0.1.0"},
+		{"devel module", "", &debug.BuildInfo{Main: debug.Module{Version: "(devel)"}}, "dev"},
+		{"revision beats module", "", &debug.BuildInfo{Main: debug.Module{Version: "v0.0.0-x"}, Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: "abcdef0123"}}}, "dev+abcdef0"},
 		{"no build info", "", nil, "dev"},
 	}
 	for _, c := range cases {

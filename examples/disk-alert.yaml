@@ -1,0 +1,26 @@
+# Disk alert: every 30 minutes, checks that the root disk is under 90% full;
+# when it is not, sends a push notification through ntfy.sh (free, no account).
+# Triggers: schedule. Steps: command, http.
+#
+# Needs: network, and a secret ntfy_topic (a long topic name only you know):
+#   printf '%s' "my-onq-alerts-4f9c2a1b" | onq secrets set ntfy_topic
+# Then subscribe to https://ntfy.sh/<the topic> in a browser or the ntfy app.
+# Try it: onq run examples/disk-alert.yaml
+name: Disk alert
+on:
+  schedule:
+    cron: "*/30 * * * *"
+steps:
+  - name: check
+    command:
+      shell: test "$(df -P / | awk 'NR==2 {print $5}' | tr -d %)" -lt 90
+      allow_failure: true
+  - name: alert
+    if: ${steps.check.exit_code != 0}
+    http:
+      method: POST
+      url: https://ntfy.sh
+      json:
+        topic: ${secrets.ntfy_topic}
+        title: Disk almost full
+        message: The root disk is over 90% full.

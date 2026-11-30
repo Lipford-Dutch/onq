@@ -5,14 +5,91 @@
 
 # OnQ
 
-Self-hosted workflow automation: when this happens, do that. Workflows are
-plain files you or an agent can write, triggers are a schedule, a webhook or a
-poll, and steps reach other services through HTTP, shell commands and MCP
-servers. An open-source alternative to Zapier and n8n that runs as one binary
-on your own machine or server.
+OnQ runs workflows on your own machine or server: when this happens, do that.
+A workflow is one plain file, a trigger (a schedule, a webhook or a poll) and
+steps (an HTTP request, a shell command or an MCP tool call), so a person or
+an agent can write one from a sentence. It is one binary with a run history,
+retries and secrets, and it needs no account, no database server and no model.
 
-**Status:** early. The scaffold builds and `onq version` runs; workflows do not yet. The build plan is [docs/PLAN.md](docs/PLAN.md).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/run-dark.png">
+  <img alt="The run page in OnQ's web UI: a failed run of a workflow, with its trigger, each step's status and attempts, and a Re-run button" src="docs/screenshots/run-light.png">
+</picture>
 
-## License
+The run page: what started the run, each step with its status and attempts,
+and Re-run. Workflows themselves stay files.
 
-MIT
+## Try it
+
+You need Go (the version in `go.mod`) or a [release download](docs/INSTALL.md).
+Paste this into a terminal:
+
+```text
+go install github.com/Lipford-Dutch/onq/cmd/onq@latest
+export PATH="$PATH:$(go env GOPATH)/bin" ONQ_DATA="$HOME/onq-data"
+onq init "$ONQ_DATA"
+onq run hello
+
+cat > "$ONQ_DATA/workflows/greet.yaml" <<'EOF'
+name: Greet
+on:
+  webhook:
+    path: /hooks/greet
+steps:
+  - name: greet
+    command:
+      argv: [echo, "Hello, ${trigger.body.name}!"]
+EOF
+onq serve 2>/dev/null &
+until curl -fs localhost:8377/healthz >/dev/null; do sleep 0.2; done
+curl -X POST localhost:8377/hooks/greet -H 'Content-Type: application/json' -d '{"name": "Ada"}'
+sleep 1; onq runs
+kill %1
+```
+
+That installs `onq`, makes a data folder with a sample workflow, runs it,
+adds a workflow that a webhook fires, starts `onq serve`, posts to it, and
+lists the runs. `onq show <run-id>` prints what each step got and gave.
+
+## What is in it
+
+- **Triggers:** a cron schedule, a webhook (with an optional secret) and an
+  HTTP poll that fires once for each new item.
+- **Steps:** HTTP requests, shell commands and tool calls to any MCP server
+  you already have, with values passed between them and `if` and `stop` to
+  skip a step or end the run.
+- **Runs:** every run is kept with each step's input, output and duration;
+  a failed step is retried as the workflow says; `onq rerun` runs it again.
+- **Secrets** by name, redacted everywhere they could be printed.
+- **A web UI** for workflows and runs, built in (at `http://127.0.0.1:8377/`
+  while `onq serve` runs), and a CLI with `--json` for agents.
+
+## What it is not
+
+- Not a hosted service: there are no accounts and no billing.
+- Not a visual editor: the files are the source of truth.
+- Not a library of connectors: you reach other services over HTTP, the
+  shell or MCP servers; there is no OAuth broker for third-party services.
+- Not a sandbox: a `command` step runs anything, as the user OnQ runs as,
+  and the owner who writes the workflows is trusted.
+- Not yet an agent runner: v1 calls no model, and a later agent step will be
+  optional.
+- No Windows build.
+
+## Read on
+
+- [docs/INSTALL.md](docs/INSTALL.md): install, first run, secrets, MCP
+  servers, systemd, Docker, a reverse proxy, backups, upgrades.
+- [docs/FORMAT.md](docs/FORMAT.md): everything a workflow file can say.
+- [docs/AGENTS-GUIDE.md](docs/AGENTS-GUIDE.md): how an agent goes from a
+  sentence to a tested workflow.
+- [examples/](examples): eight workflows to copy, each with how to try it.
+- [docs/PLAN.md](docs/PLAN.md) and [docs/DESIGN.md](docs/DESIGN.md): the
+  plan, and how OnQ looks and reads. [CHANGELOG.md](CHANGELOG.md) lists
+  what each version changed.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The web UI embeds the Geist fonts under the SIL
+Open Font License and Lucide icons under the ISC licence; their licence texts
+ship in release archives and the Docker image.
