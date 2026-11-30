@@ -108,9 +108,13 @@ func (r *Recorder) insert(workflow, status string, started, finished time.Time, 
 	if !finished.IsZero() {
 		end = formatTime(finished)
 	}
-	res, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, pid)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		workflow, r.meta.Trigger, status, formatTime(started), end, r.encode(payload), r.text(reason), os.Getpid())
+	var rerun any
+	if r.meta.RerunOf != 0 {
+		rerun = r.meta.RerunOf
+	}
+	res, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, rerun_of, pid)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		workflow, r.meta.Trigger, status, formatTime(started), end, r.encode(payload), r.text(reason), rerun, os.Getpid())
 	if err != nil {
 		return 0, fmt.Errorf("history: %v", err)
 	}

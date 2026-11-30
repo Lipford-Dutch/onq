@@ -42,7 +42,7 @@ func parsePages() map[string]*template.Template {
 		}
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"workflows", "workflow", "runs", "run", "error"} {
+	for _, name := range []string{"workflows", "workflow", "runs", "run", "error", "login"} {
 		files := []string{"templates/layout.html", "templates/" + name + ".html"}
 		for _, f := range files {
 			b, err := templateFiles.ReadFile(f)
@@ -124,19 +124,20 @@ func status(word string) string {
 type wfRow struct {
 	Slug, Name, Trigger, Path string
 	Kind                      string // the trigger's kind, for its icon
-	Valid                     bool
+	Valid                     bool   // the file as it is now
+	Active                    bool   // a version of it runs (Valid, or an earlier one)
 	Errors                    []string
 	Last                      *runRow
 }
 
 func (s *server) wfRow(f File) wfRow {
-	row := wfRow{Slug: s.clean(f.Workflow.Slug), Name: s.clean(f.Workflow.Name), Path: s.clean(f.Path), Valid: len(f.Errors) == 0}
-	if row.Valid {
+	row := wfRow{Slug: s.clean(f.Workflow.Slug), Name: s.clean(f.Workflow.Name), Path: s.clean(f.Path), Valid: len(f.Errors) == 0, Active: f.Active}
+	if row.Active {
 		row.Kind = f.Workflow.Trigger.Kind
 		row.Trigger = s.clean(strings.TrimSpace(f.Workflow.Trigger.Kind + " " + f.Workflow.Trigger.Detail()))
 	}
 	for _, e := range f.Errors {
-		row.Errors = append(row.Errors, s.clean(e.String()))
+		row.Errors = append(row.Errors, s.clean(e))
 	}
 	return row
 }
@@ -303,7 +304,7 @@ func (s *server) start(w http.ResponseWriter, r *http.Request, slug string, payl
 	case errors.As(err, &invalid):
 		var errs []string
 		for _, e := range invalid.Errors {
-			errs = append(errs, s.clean(e.String()))
+			errs = append(errs, s.clean(e))
 		}
 		s.fail(w, r, http.StatusConflict, "Not started", fmt.Sprintf("The workflow %s does not validate, so it was not run. Fix the file and try again:", slug), errs)
 	case errors.Is(err, ErrNoWorkflow):
@@ -412,6 +413,7 @@ type runPage struct {
 	Payload    []seg
 	Steps      []stepView
 	NotReached []chainStep
+	Waiting    bool // the run is running: steps not reached yet are waiting
 }
 
 func (s *server) attempt(a store.Attempt) attemptView {
@@ -456,7 +458,7 @@ func (s *server) stepViews(attempts []store.Attempt) []stepView {
 // ones the run reached, when the file still starts with those steps.
 func (s *server) notReached(slug string, reached []stepView) []chainStep {
 	f, ok, err := s.findWorkflow(slug)
-	if err != nil || !ok || len(f.Errors) > 0 || len(f.Workflow.Steps) < len(reached) {
+	if err != nil || !ok || !f.Active || len(f.Workflow.Steps) < len(reached) {
 		return nil
 	}
 	for i, v := range reached {
@@ -510,6 +512,7 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Run.Status == out.Running {
 		p.Refresh = runningReload
+		p.Waiting = true
 	}
 	s.page(w, http.StatusOK, "run", p)
 }

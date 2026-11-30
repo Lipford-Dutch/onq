@@ -236,6 +236,31 @@ func TestRunsList(t *testing.T) {
 	}
 }
 
+// TestReserveKeepsRerunOf checks a reserved or skipped run records the run
+// it re-runs, as one stored at start does.
+func TestReserveKeepsRerunOf(t *testing.T) {
+	db := open(t, t.TempDir())
+	first, err := db.Recorder(secrets.NewRedactor(secrets.Map{}), Meta{Trigger: "webhook"}).Reserve("w", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := db.Recorder(secrets.NewRedactor(secrets.Map{}), Meta{Trigger: "manual", RerunOf: first})
+	id, err := rec.Reserve("w", map[string]any{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	skipped, err := db.Recorder(secrets.NewRedactor(secrets.Map{}), Meta{Trigger: "manual", RerunOf: first}).Skipped("w", nil, time.Now(), "busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int64{id, skipped} {
+		run, err := db.Get(n)
+		if err != nil || run.RerunOf != first {
+			t.Errorf("run %d: rerun_of %d, %v", n, run.RerunOf, err)
+		}
+	}
+}
+
 func TestListFilters(t *testing.T) {
 	db := open(t, t.TempDir())
 	ok := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: s\n    command: {argv: [sh, -c, 'exit 0']}\n"

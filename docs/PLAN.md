@@ -190,16 +190,20 @@ onq secrets set|list|rm <name>
 onq mcp list [<server>] [--json]   MCP servers in config.yaml, or one server's tools
 onq version
 
-POST /hooks/<path>                 webhook trigger
-GET  /healthz
+POST /hooks/<path>                 webhook trigger (outside the login and the form checks)
+GET  /healthz                      (outside the login)
 GET  /                             workflows, their triggers and last runs
 GET  /workflows/<slug>             one workflow, its recent runs, the form to fire it
 POST /workflows/<slug>/run         fire by hand with a pasted JSON payload
 GET  /runs                         runs, newest first; ?status=, ?workflow=, ?before=<id>
 GET  /runs/<id>                    one run and its steps
 POST /runs/<id>/rerun              a new run with the stored payload
-GET  /static/<hash>/<file>         the stylesheet and fonts, cached for a year
+GET  /static/<hash>/<file>         the stylesheet, fonts and icons, cached for a year
+GET  /login, POST /login           the login form, when serve listens beyond loopback
+POST /logout
 ```
+
+Every POST but `/hooks/` needs the form's token and a same-origin request.
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 validation failed, 5 run failed.
 Global flags: `--data <dir>`, `--json`. Every time in `--json` output is RFC 3339
@@ -387,6 +391,21 @@ The maintainers' decisions. None is open.
    - Static files are served under a hash of their content, cached for a year.
    - A run fired by hand from the page has the trigger kind `manual`, as
      from the CLI.
+   - Under `serve` the UI reads what `serve` has loaded (`web.Served`) and
+     fires by hand and re-runs through serve's runner, as trigger kind
+     `manual`, so `max_runs`, the overlap rule, shutdown and logging apply.
+     A busy workflow with `overlap: skip` stores the firing as a skipped run
+     with the reason, as a schedule does. `web.Folder` stays for the
+     development server only.
+   - Access: bound to a loopback address there is no login. Bound beyond
+     it, `serve` refuses to start unless the secret `web_password` is set,
+     and every page but `/hooks/`, `/healthz`, `/login` and the static files
+     wants a login. Sessions are in memory (a random 32-byte token, 30 days,
+     ended by Log out or a restart). After 5 wrong passwords from one
+     address each try waits 1s, doubling, at most 5 minutes, so the right
+     password is never locked out for good. `trust_proxy: true` in
+     `config.yaml` takes `X-Forwarded-Proto` (for the cookies' `Secure`) and
+     `X-Forwarded-For` (for counting wrong passwords) from a proxy in front.
    - The pages use the maintainers' delivered components and assets: the
      component stylesheet, the Lucide icons inline, the logo mark in the
      header and the app icon as favicon. Light and dark follow the system;

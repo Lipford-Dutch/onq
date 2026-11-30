@@ -150,6 +150,31 @@ func (s *Service) Stop(grace time.Duration) {
 	s.runner.Stop(grace)
 }
 
+// Loaded is one workflow file as serve has it.
+type Loaded struct {
+	File     string             // the file name in the workflows folder
+	Workflow *workflow.Workflow // the version that runs; nil if the file was never valid
+	Invalid  []string           // the file's errors as it is now; nil when it is valid
+}
+
+// Loaded lists every workflow file serve knows, sorted by file name.
+func (s *Service) Loaded() []Loaded {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	list := make([]Loaded, 0, len(s.entries))
+	for name, e := range s.entries {
+		list = append(list, Loaded{File: name, Workflow: e.wf, Invalid: e.invalid})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].File < list[j].File })
+	return list
+}
+
+// Dir is the workflows folder.
+func (s *Service) Dir() string { return s.opts.Dir }
+
+// Secrets is the secrets serve uses now; they change when the file does.
+func (s *Service) Secrets() secrets.Store { return s.secrets() }
+
 // Health counts the workflows running and the files that are invalid.
 type Health struct {
 	Workflows int `json:"workflows"`

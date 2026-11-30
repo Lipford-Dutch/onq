@@ -24,8 +24,8 @@
         <a class="table__name" href="/workflows/{{.Slug}}">{{if .Name}}{{.Name}}{{else}}{{.Slug}}{{end}}</a>
         <span class="table__slug data">{{.Slug}}</span>
       </td>
-      {{- if .Valid}}
-      <td class="data">{{icon (triggerIcon .Kind)}}{{.Trigger}}</td>
+      {{- if .Active}}
+      <td class="data{{if not .Valid}} table__wrap{{end}}">{{icon (triggerIcon .Kind)}}{{.Trigger}}{{if not .Valid}}{{template "problem" .}}{{end}}</td>
       <td>
         {{- with .Last}}
         <div class="cell-run">
@@ -38,7 +38,7 @@
         {{- end}}
       </td>
       {{- else}}
-      <td colspan="2" class="table__wrap">{{template "problem" .Errors}}</td>
+      <td colspan="2" class="table__wrap">{{template "problem" .}}</td>
       {{- end}}
       <td><span class="file-path">{{icon "file-text"}}{{.Path}}</span></td>
     </tr>
@@ -51,6 +51,4 @@
 {{end}}
 {{end}}
 
-{{define "problem"}}
-<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>invalid: <code>onq validate</code> says</p><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></div></div>
-{{end}}
+

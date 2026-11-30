@@ -288,3 +288,10 @@ textarea[aria-invalid="true"] { border-color: var(--failed); }
   .step__facts { margin-left: 0; }
   .payload pre { max-height: 20em; }
 }
+
+/* The login form, and the log out button in the header. */
+.login { max-width: 360px; margin: var(--space-6) auto 0; }
+.login > * + * { margin-top: var(--space-4); }
+.login input { width: 100%; }
+.app-header__logout { margin: 0; }
+.app-header__data + .app-header__logout { margin-left: var(--space-2); }

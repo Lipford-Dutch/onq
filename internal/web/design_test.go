@@ -324,8 +324,8 @@ func TestPagesRedactOnTheirOwn(t *testing.T) {
 			{Name: "a", Kind: "command", Status: out.Failed, Attempt: 2, Attempts: 2, Input: map[string]any{"argv": []any{value}}, Output: url.QueryEscape(value + "?"), Error: "x " + value},
 		},
 	}
-	file := File{Path: "/data/workflows/w.yaml", Source: []byte("name: " + value), Workflow: &workflow.Workflow{Slug: "w", Name: value}}
-	bad := File{Path: "/data/workflows/v.yaml", Workflow: &workflow.Workflow{Slug: "v"}, Errors: []workflow.Error{{File: "v.yaml", Message: value}}}
+	file := File{Path: "/data/workflows/w.yaml", Source: []byte("name: " + value), Workflow: &workflow.Workflow{Slug: "w", Name: value}, Active: true}
+	bad := File{Path: "/data/workflows/v.yaml", Workflow: &workflow.Workflow{Slug: "v"}, Errors: []string{"v.yaml: " + value}}
 	srv := fakeSite(t, sec, []store.Run{run}, []File{bad, file})
 	var all strings.Builder
 	for _, p := range []string{"/", "/runs", "/runs/1", "/workflows/w", "/workflows/v"} {

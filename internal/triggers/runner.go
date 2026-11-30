@@ -111,12 +111,20 @@ func (r *Runner) now() time.Time {
 // webhook with overlap: skip; otherwise Fire stores nothing and returns
 // ErrBusy or ErrQueueFull.
 func (r *Runner) Fire(wf *workflow.Workflow, kind string, payload any) (Fired, error) {
+	return r.FireMeta(wf, store.Meta{Trigger: kind}, payload)
+}
+
+// FireMeta is Fire with the run's stored trigger kind and the run it
+// re-runs. The web UI fires by hand and re-runs through it, as kind
+// manual, which a busy workflow stores as skipped, as a schedule does.
+func (r *Runner) FireMeta(wf *workflow.Workflow, meta store.Meta, payload any) (Fired, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopping {
 		return Fired{}, ErrStopping
 	}
-	rec := r.db.Recorder(secrets.NewRedactor(r.sec), store.Meta{Trigger: kind})
+	kind := meta.Trigger
+	rec := r.db.Recorder(secrets.NewRedactor(r.sec), meta)
 	b := r.busy[wf.Slug]
 	if b == nil {
 		b = &busy{}

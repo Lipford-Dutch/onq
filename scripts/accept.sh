@@ -308,6 +308,15 @@ grep -q "process $serve_pid" "$scratch/err.txt"
 if grep -qF "$ONQ_SECRET_HOOK_TOKEN" "$scratch/serve.log"; then echo "a secret is in the serve log"; exit 1; fi
 if grep -q 'three' "$scratch/serve.log"; then echo "a payload is in the serve log"; exit 1; fi
 if grep -vqE '^time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z event=[a-z-]+' "$scratch/serve.log"; then echo "a serve log line is not key=value"; exit 1; fi
+# M5: the web UI on the same serve. The workflows page answers with the
+# CSP header and names a workflow, a webhook run's page shows its status
+# word, and a re-run posted without the form's token is refused.
+curl -sS -D "$scratch/ui.head" -o "$scratch/ui.html" "$base/"
+grep -q '^HTTP/1.1 200' "$scratch/ui.head"
+grep -qi "^content-security-policy: default-src 'none'" "$scratch/ui.head"
+grep -q 'Burst' "$scratch/ui.html"
+curl -fsS "$base/runs/$id" | grep -q '</svg>ok</span>'
+test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/runs/$id/rerun")" = 403
 # SIGTERM stops it cleanly: exit 0.
 kill -TERM "$serve_pid"
 code=0
@@ -315,5 +324,27 @@ wait "$serve_pid" || code=$?
 serve_pid=""
 test "$code" -eq 0
 grep -q 'event=stopped' "$scratch/serve.log"
+
+# M5: beyond loopback. With no password serve refuses to start and says
+# how to set one; with one, the pages want a login while /healthz and the
+# webhooks still answer.
+code=0
+"$bin" --data "$srv" serve --listen 0.0.0.0:0 >/dev/null 2>"$scratch/err.txt" || code=$?
+test "$code" -eq 1
+grep -q 'onq secrets set web_password' "$scratch/err.txt"
+ONQ_SECRET_WEB_PASSWORD="accept-web-password-1" "$bin" --data "$srv" serve --listen 0.0.0.0:0 2>"$scratch/serve2.log" &
+serve_pid=$!
+wait_for 100 grep -q 'event=listening' "$scratch/serve2.log"
+port="$(sed -n 's/.*event=listening addr=[^ ]*:\([0-9][0-9]*\) .*/\1/p' "$scratch/serve2.log" | head -n 1)"
+base="http://127.0.0.1:$port"
+wait_for 100 curl -fsS "$base/healthz"
+test "$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "$base/")" = "303 $base/login"
+test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/runs")" = 303
+test "$(post /hooks/burst "" five)" = 202
+kill -TERM "$serve_pid"
+code=0
+wait "$serve_pid" || code=$?
+serve_pid=""
+test "$code" -eq 0
 
 echo "accept: ok"

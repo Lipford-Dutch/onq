@@ -455,7 +455,9 @@ text output shows local time.
 ## Running OnQ: `serve`
 
 `onq serve` loads every workflow in the data folder and runs its trigger:
-schedules on time, polls on their interval, webhooks over HTTP.
+schedules on time, polls on their interval, webhooks over HTTP. On the same
+address it serves the web UI: the workflows, the runs, each run's steps, and
+buttons to re-run a run or fire a workflow by hand.
 
 ```text
 onq serve [--listen <addr>]   default: listen in config.yaml, else 127.0.0.1:8377
@@ -495,6 +497,30 @@ time=2026-11-30T09:00:00.470Z event=finished workflow=new-lead run=12 status=ok 
 | `max_runs` | `8` | How many runs execute at once, across every workflow; more wait their turn. |
 | `max_queue` | `100` | How many firings of one workflow may wait with `overlap: queue`. |
 | `shutdown_grace` | `30s` | How long running steps get to finish when `serve` is stopped. |
+| `trust_proxy` | `false` | Set it only when a proxy in front of `serve` sets `X-Forwarded-Proto` and `X-Forwarded-For`: the web UI then marks its cookies `Secure` when the proxy says the browser used HTTPS, and counts wrong passwords by the browser's address. |
+
+### The web UI and its password
+
+Open the address `serve` logs (`http://127.0.0.1:8377/` by default). Workflow
+files stay the truth: the UI shows each file's path instead of an edit
+button, its validation errors, and, when an edit does not validate, that the
+earlier version is still the one running. Firing by hand and re-running go
+through `serve` like any trigger, so `max_runs` and the workflow's `overlap`
+rule apply; they are stored with the trigger kind `manual`.
+
+On a loopback address (`127.0.0.1`, `::1`, `localhost`) the UI needs no
+password: only this machine can reach it. On any other address `serve`
+refuses to start until a password is set, as the secret `web_password`:
+
+```text
+onq secrets set web_password      or: export ONQ_SECRET_WEB_PASSWORD=...
+onq serve --listen 0.0.0.0:8377
+```
+
+Then every page asks for it once per browser; a login lasts 30 days, until
+Log out, or until `serve` restarts. After 5 wrong passwords from one address,
+each try waits a second, doubling up to 5 minutes. `/hooks/` and `/healthz`
+stay outside the login: a webhook has its own secret.
 
 OnQ speaks plain HTTP. To take webhooks from the internet, put it behind a
 proxy or a tunnel that gives it HTTPS.

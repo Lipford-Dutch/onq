@@ -60,7 +60,7 @@ func (f *Folder) Workflows() ([]File, error) {
 		}
 		wf, errs := workflow.Parse(e.Name(), src, f.Secrets)
 		errs = workflow.Merge(errs, workflow.Link(ctx, wf, false))
-		files = append(files, File{Path: path, Source: src, Workflow: wf, Errors: errs})
+		files = append(files, File{Path: path, Source: src, Workflow: wf, Errors: errorStrings(errs), Active: len(errs) == 0})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Workflow.Slug < files[j].Workflow.Slug })
 	return files, nil
@@ -89,7 +89,7 @@ func (f *Folder) Start(slug string, payload any, rerunOf int64) (int64, error) {
 	errs = workflow.Merge(errs, workflow.Link(ctx, wf, false))
 	if len(errs) > 0 {
 		m.Close()
-		return 0, &InvalidError{Errors: errs}
+		return 0, &InvalidError{Errors: errorStrings(errs)}
 	}
 	rec := f.DB.Recorder(secrets.NewRedactor(f.Secrets), store.Meta{Trigger: "manual", RerunOf: rerunOf})
 	started := &startSignal{Recorder: rec, id: make(chan int64, 1)}
@@ -114,6 +114,15 @@ func (f *Folder) manager() (*mcp.Manager, error) {
 		return nil, err
 	}
 	return mcp.NewManager(cfg.MCPServers, f.Secrets), nil
+}
+
+// errorStrings prints validation errors as onq validate does.
+func errorStrings(errs []workflow.Error) []string {
+	var out []string
+	for _, e := range errs {
+		out = append(out, e.String())
+	}
+	return out
 }
 
 // Wait waits for every run Start began.

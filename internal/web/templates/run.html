@@ -31,7 +31,7 @@
   <li class="chain__step chain__step--{{.Status}}"><span class="chain__marker" role="img" aria-label="{{.Name}}: {{.Status}}">{{icon (kindIcon .Kind)}}</span></li>
   {{- end}}
   {{- range .NotReached}}
-  <li class="chain__step"><span class="chain__marker" role="img" aria-label="{{.Name}}: not reached">{{icon (kindIcon .Kind)}}</span></li>
+  <li class="chain__step"><span class="chain__marker" role="img" aria-label="{{.Name}}: {{if $.Waiting}}waiting{{else}}not reached{{end}}">{{icon (kindIcon .Kind)}}</span></li>
   {{- end}}
 </ol>
 </div>
@@ -43,6 +43,9 @@
 
 <section class="section">
   <h2>Steps</h2>
+  {{- if not (or .Steps .NotReached)}}
+  <div class="table-wrap"><p class="empty">{{if .Waiting}}No step has run yet: the run is waiting for its turn or has just started.{{else}}No step ran.{{end}}</p></div>
+  {{- else}}
   <ol class="steps">
     {{- range .Steps}}
     <li class="step">
@@ -93,10 +96,11 @@
       <div class="step__head">
         <span class="step__name">{{.Name}}</span>
         <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
-        <span class="muted">not reached</span>
+        <span class="muted">{{if $.Waiting}}waiting{{else}}not reached{{end}}</span>
       </div>
     </li>
     {{- end}}
   </ol>
+  {{- end}}
 </section>
 {{end}}

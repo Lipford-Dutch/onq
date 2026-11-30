@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -39,8 +40,15 @@ func (l *lockedBuffer) String() string {
 // and a function that stops it and returns its exit code.
 func startServe(t *testing.T, data string, env map[string]string) (string, *lockedBuffer, func() int) {
 	t.Helper()
+	return startServeOn(t, data, env, "127.0.0.1:0")
+}
+
+// startServeOn is startServe listening on listen. The address it returns
+// is always reachable on this machine.
+func startServeOn(t *testing.T, data string, env map[string]string, listen string) (string, *lockedBuffer, func() int) {
+	t.Helper()
 	logs := &lockedBuffer{}
-	c := &Context{Args: []string{"--listen", "127.0.0.1:0"}, DataFlag: data, Env: testEnv(env, logs)}
+	c := &Context{Args: []string{"--listen", listen}, DataFlag: data, Env: testEnv(env, logs)}
 	sigs := make(chan os.Signal, 2)
 	codes := make(chan int, 1)
 	go func() { codes <- c.serve(sigs) }()
@@ -70,7 +78,11 @@ func startServe(t *testing.T, data string, env map[string]string) (string, *lock
 		return code
 	}
 	t.Cleanup(func() { stop() })
-	return "http://" + m[1], logs, stop
+	addrPort := m[1]
+	if _, port, err := net.SplitHostPort(addrPort); err == nil && !strings.HasPrefix(addrPort, "127.") {
+		addrPort = "127.0.0.1:" + port
+	}
+	return "http://" + addrPort, logs, stop
 }
 
 func testEnv(env map[string]string, stderr io.Writer) Env {
