@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"runtime"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
@@ -15,6 +16,8 @@ import (
 
 // Env is everything the CLI takes from the process, so tests can fake it.
 type Env struct {
+	Stdin          io.Reader // secrets set reads the value from here
+	StdinTerminal  bool      // stdin is a terminal
 	Stdout, Stderr io.Writer
 	Getenv         func(string) string
 	Environ        func() []string // KEY=value entries; secrets come from here
@@ -50,13 +53,27 @@ func (c *Context) DataDir() string {
 	return DefaultDataDir(runtime.GOOS, c.Env.Getenv)
 }
 
-// Secrets returns the secrets from the environment.
-func (c *Context) Secrets() secrets.Store {
-	if c.Env.Environ == nil {
-		return secrets.FromEnv(nil)
+// Secrets returns the secrets from the environment and the secrets file in
+// the data folder; the environment wins. It prints why and returns an exit
+// code other than OK when the file cannot be used.
+func (c *Context) Secrets() (secrets.Store, int) {
+	var environ []string
+	if c.Env.Environ != nil {
+		environ = c.Env.Environ()
 	}
-	return secrets.FromEnv(c.Env.Environ())
+	s, warnings, err := secrets.Load(c.secretsPath(), environ)
+	if err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return nil, exit.Error
+	}
+	for _, w := range warnings {
+		fmt.Fprintf(c.Env.Stderr, "onq: %s\n", w)
+	}
+	return s, exit.OK
 }
+
+// secretsPath is the secrets file in the data folder.
+func (c *Context) secretsPath() string { return filepath.Join(c.DataDir(), secrets.FileName) }
 
 // Parse parses the command's arguments with the global flags plus any the
 // command defines, and returns the positional arguments. Flags and

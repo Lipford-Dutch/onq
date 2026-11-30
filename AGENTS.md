@@ -10,8 +10,9 @@ workflow file from a sentence. "Done" for v1 is every row marked v1 in
 ## Status
 M1 built: the workflow format (`docs/FORMAT.md`), `onq validate`, `list`,
 `run` and `init`, the engine, and the `http`, `command` and `stop` steps.
-`serve`, `runs`, `show`, `rerun` and `secrets` still say "not implemented
-yet". Last touched 2026-11-30.
+M2 built: run history in SQLite (`internal/store`), retries and timeouts,
+the secrets file and redaction, and `runs`, `show`, `rerun` and `secrets`.
+`serve` still says "not implemented yet". Last touched 2026-11-30.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
 
@@ -21,7 +22,7 @@ CGO_ENABLED=0 go build -o onq ./cmd/onq   # build (pure Go; no cgo)
 go test -race ./...                       # tests (the race detector needs cgo, the build does not)
 staticcheck ./...                         # lint: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 bash scripts/accept.sh                    # the acceptance: tests, gofmt, vet, staticcheck, build, goldens, live checks
-go test ./internal/cli -update            # rewrite testdata/golden/ after a deliberate change to validate or list output
+go test ./internal/cli -update            # rewrite testdata/golden/ after a deliberate change to validate, list, runs or show output
 ```
 
 ## Pointers

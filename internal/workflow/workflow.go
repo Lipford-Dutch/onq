@@ -49,17 +49,44 @@ type Trigger struct {
 type Step struct {
 	Name    string
 	Line    int
-	Kind    string      // the registered kind key: http, command, stop, ...
-	Config  *steps.Node // what is written under the kind key
-	If      *steps.Node // nil when the step has no if
-	Retry   *Retry      // parsed now; M2 acts on it
-	Timeout time.Duration
+	Kind    string        // the registered kind key: http, command, stop, ...
+	Config  *steps.Node   // what is written under the kind key
+	If      *steps.Node   // nil when the step has no if
+	Retry   *Retry        // nil: one attempt
+	Timeout time.Duration // 0: DefaultTimeout
 }
+
+// Retry defaults, and the default time one attempt of a step may take.
+const (
+	DefaultDelay    = time.Second
+	DefaultMaxDelay = 5 * time.Minute
+	DefaultTimeout  = 10 * time.Minute
+)
+
+// Backoff spellings.
+const (
+	Fixed       = "fixed"       // wait Delay before every retry
+	Exponential = "exponential" // wait Delay, then twice as long each time, up to MaxDelay
+)
 
 // Retry is a step's retry policy.
 type Retry struct {
 	Attempts int           // total tries, first one included
 	Delay    time.Duration // before the second try
+	Backoff  string        // Fixed or Exponential
+	MaxDelay time.Duration // the longest wait with Exponential
+}
+
+// Wait is how long to wait after attempt n fails, before attempt n+1.
+func (r *Retry) Wait(n int) time.Duration {
+	if r.Backoff != Exponential {
+		return r.Delay
+	}
+	d := r.Delay
+	for i := 1; i < n && d < r.MaxDelay; i++ {
+		d *= 2
+	}
+	return min(d, r.MaxDelay)
 }
 
 // Error is one problem in a workflow file. Its JSON keys are stable.

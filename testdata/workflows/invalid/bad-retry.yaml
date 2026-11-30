@@ -7,6 +7,8 @@ steps:
     retry:
       attempts: 0
       delay: soon
+      backoff: linear
+      max_delay: 1m
     timeout: 5
     http:
       url: https://example.com/hook

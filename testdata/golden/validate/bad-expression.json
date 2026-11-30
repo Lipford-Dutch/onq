@@ -1,1 +1,1 @@
-{"ok":false,"workflows":["bad-expression.yaml"],"errors":[{"file":"bad-expression.yaml","step":"post","field":"http.url","line":8,"message":"${trigger.body.}: Syntax error: no viable alternative at input '.'"}]}
+{"ok":false,"workflows":["bad-expression.yaml"],"errors":[{"file":"bad-expression.yaml","step":"post","field":"http.url","line":8,"message":"\"${trigger.body.}\" is not a valid expression (no viable alternative at input '.'); write $${ for a literal ${"}]}

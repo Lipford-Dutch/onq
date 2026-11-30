@@ -1,5 +1,5 @@
-// Package engine runs one workflow: its steps in order, their conditions
-// and the early stop. It knows nothing about triggers: whoever fires a
+// Package engine runs one workflow: its steps in order, their conditions,
+// retries and timeouts, and the early stop. It knows nothing about triggers: whoever fires a
 // workflow passes the payload to Run.
 package engine
 
@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/out"
@@ -15,12 +16,28 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
-// Clock gives the time, so tests do not depend on the real one.
-type Clock interface{ Now() time.Time }
+// Clock gives the time and waits between retries, so tests do not depend
+// on the real time or spend it.
+type Clock interface {
+	Now() time.Time
+	// Sleep waits for d, or until ctx is done, and then returns ctx's error.
+	Sleep(ctx context.Context, d time.Duration) error
+}
 
 type realClock struct{}
 
 func (realClock) Now() time.Time { return time.Now() }
+
+func (realClock) Sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // Recorder is told what happens as a run goes. M2 stores history through it.
 type Recorder interface {
@@ -38,6 +55,7 @@ type Options struct {
 
 // Result is one run.
 type Result struct {
+	ID       int64 // set by a Recorder that stores the run; 0 otherwise
 	Workflow string
 	Status   string // out.Running, out.OK, out.Failed or out.Skipped
 	Payload  any
@@ -53,6 +71,7 @@ type StepResult struct {
 	Kind     string
 	Status   string // out.OK, out.Failed or out.Skipped
 	Attempt  int    // 1 for the first try; 0 when skipped
+	Attempts int    // the most tries the step may have; 0 when skipped
 	Input    any    // the resolved config; nil when skipped or unresolved
 	Output   any
 	Error    string
@@ -87,9 +106,10 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	vars := workflow.Vars{Trigger: payload, Steps: map[string]any{}, Secrets: store}
 	worked, failed := false, false
 	for _, st := range wf.Steps {
-		sr := runStep(ctx, st, vars, clock)
-		res.Steps = append(res.Steps, sr)
-		rec.StepFinished(res, sr)
+		sr := runStep(ctx, st, vars, clock, func(sr StepResult) {
+			res.Steps = append(res.Steps, sr)
+			rec.StepFinished(res, sr)
+		})
 		if sr.Status == out.OK && sr.Output != nil {
 			vars.Steps[st.Name] = sr.Output
 		}
@@ -118,8 +138,14 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	return res
 }
 
-// runStep evaluates the step's if, resolves its config and runs it once.
-func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock Clock) StepResult {
+// runStep evaluates the step's if, resolves its config and runs it, again
+// after a wait while it fails and its retry allows. emit is called once per
+// attempt, or once for a skipped step; runStep returns the last attempt.
+func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock Clock, emit func(StepResult)) StepResult {
+	attempts := 1
+	if st.Retry != nil {
+		attempts = st.Retry.Attempts
+	}
 	sr := StepResult{Name: st.Name, Kind: st.Kind, Started: clock.Now()}
 	finish := func(status string, err error) StepResult {
 		sr.Status = status
@@ -127,24 +153,26 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 			sr.Error = err.Error()
 		}
 		sr.Duration = clock.Now().Sub(sr.Started)
+		emit(sr)
 		return sr
 	}
 	if st.If != nil {
 		v, err := workflow.Resolve(ctx, st.If, vars)
+		if err == nil {
+			if b, ok := v.(bool); !ok {
+				err = fmt.Errorf("gave %v, not true or false", v)
+			} else if !b {
+				return finish(out.Skipped, nil)
+			}
+		}
 		if err != nil {
-			sr.Attempt = 1
+			sr.Attempt, sr.Attempts = 1, attempts
 			return finish(out.Failed, fmt.Errorf("if: %w", err))
 		}
-		b, ok := v.(bool)
-		if !ok {
-			sr.Attempt = 1
-			return finish(out.Failed, fmt.Errorf("if: gave %v, not true or false", v))
-		}
-		if !b {
-			return finish(out.Skipped, nil)
-		}
 	}
-	sr.Attempt = 1
+	// Failures before the step itself runs would fail the same way again,
+	// so they are not retried.
+	sr.Attempt, sr.Attempts = 1, attempts
 	if err := ctx.Err(); err != nil {
 		return finish(out.Failed, fmt.Errorf("the run was stopped: %v", err))
 	}
@@ -156,17 +184,59 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 	if err != nil {
 		return finish(out.Failed, err)
 	}
-	sr.Input = in
-	output, err := kind.Run(ctx, in)
-	sr.Output = output
-	if errors.Is(err, steps.ErrStop) {
-		sr.Stopped = true
-		return finish(out.OK, nil)
+	timeout := st.Timeout
+	if timeout <= 0 {
+		timeout = workflow.DefaultTimeout
 	}
-	if err != nil {
-		return finish(out.Failed, err)
+	started := sr.Started
+	for n := 1; ; n++ {
+		if n > 1 {
+			started = clock.Now()
+		}
+		sr = StepResult{Name: st.Name, Kind: st.Kind, Attempt: n, Attempts: attempts, Started: started, Input: in}
+		output, err := runAttempt(ctx, kind, in, timeout)
+		sr.Output = output
+		if errors.Is(err, steps.ErrStop) {
+			sr.Stopped = true
+			return finish(out.OK, nil)
+		}
+		if err == nil {
+			return finish(out.OK, nil)
+		}
+		last := finish(out.Failed, err)
+		if n >= attempts || ctx.Err() != nil {
+			return last
+		}
+		if clock.Sleep(ctx, st.Retry.Wait(n)) != nil {
+			return last
+		}
 	}
-	return finish(out.OK, nil)
+}
+
+// errTimeout is the cause of a context cancelled by a step's timeout.
+type errTimeout time.Duration
+
+func (e errTimeout) Error() string {
+	s := time.Duration(e).String() // 30s, 5m0s, 1h0m0s
+	if strings.HasSuffix(s, "m0s") {
+		s = s[:len(s)-2]
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = s[:len(s)-2]
+	}
+	return "timed out after " + s
+}
+
+// runAttempt runs the step once, cancelling it when timeout passes. A
+// command step's whole process group is killed on that cancel.
+func runAttempt(ctx context.Context, kind steps.Kind, in any, timeout time.Duration) (any, error) {
+	actx, cancel := context.WithTimeoutCause(ctx, timeout, errTimeout(timeout))
+	defer cancel()
+	output, err := kind.Run(actx, in)
+	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(actx), errTimeout(timeout)) {
+		return output, errTimeout(timeout)
+	}
+	return output, err
 }
 
 type nopRecorder struct{}

@@ -1,6 +1,6 @@
 // Package secrets holds named secrets and the redaction of their values.
-// In M1 secrets come from the environment only; M2 adds a file store behind
-// the same Store interface.
+// Secrets come from the environment and from a file in the data folder,
+// behind one Store interface.
 package secrets
 
 import (
@@ -19,13 +19,17 @@ type Store interface {
 // is the secret chat_webhook.
 const EnvPrefix = "ONQ_SECRET_"
 
-// envStore is a Store read from environment entries.
-type envStore map[string]string
+// MinLength is the shortest secret OnQ accepts. Hiding a shorter value
+// would hide ordinary text wherever it happens to appear.
+const MinLength = 8
+
+// Map is a Store held in memory.
+type Map map[string]string
 
 // FromEnv returns the secrets in environ, a list of KEY=value entries such
 // as os.Environ gives.
-func FromEnv(environ []string) Store {
-	s := envStore{}
+func FromEnv(environ []string) Map {
+	s := Map{}
 	for _, kv := range environ {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok || !strings.HasPrefix(k, EnvPrefix) || len(k) == len(EnvPrefix) || v == "" {
@@ -39,67 +43,59 @@ func FromEnv(environ []string) Store {
 // EnvName is the variable that holds the secret name.
 func EnvName(name string) string { return EnvPrefix + strings.ToUpper(name) }
 
-func (s envStore) Get(name string) (string, bool) {
+// Get returns the value of a defined secret.
+func (s Map) Get(name string) (string, bool) {
 	v, ok := s[name]
-	return v, ok
+	return v, ok && v != ""
 }
 
-func (s envStore) Names() []string {
+// Names returns every defined secret, sorted.
+func (s Map) Names() []string {
 	names := make([]string, 0, len(s))
-	for n := range s {
-		names = append(names, n)
+	for n, v := range s {
+		if v != "" {
+			names = append(names, n)
+		}
 	}
 	sort.Strings(names)
 	return names
 }
 
-// Mask is what a secret's value is replaced with, before its name.
-const Mask = "••••"
-
-// Redactor replaces every known secret value with the mask and its name.
-type Redactor struct {
-	r *strings.Replacer
+// ValidName reports whether name can name a secret: lowercase letters,
+// digits and _, starting with a letter.
+func ValidName(name string) bool {
+	if name == "" || name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for _, r := range name {
+		if !(r == '_' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
-// NewRedactor returns a Redactor for every secret in s. Longer values are
-// replaced first, so a value that contains another is hidden whole.
-func NewRedactor(s Store) *Redactor {
-	type pair struct{ name, value string }
-	var pairs []pair
-	for _, n := range s.Names() {
-		if v, _ := s.Get(n); v != "" {
-			pairs = append(pairs, pair{n, v})
+// Load returns the secrets from the environment and from the secrets file
+// at path; the environment wins when both define a name. Secrets shorter
+// than MinLength are left out, and a warning says so for each.
+func Load(path string, environ []string) (Store, []string, error) {
+	f, err := OpenFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	merged := Map{}
+	for _, n := range f.Names() {
+		merged[n], _ = f.Get(n)
+	}
+	for n, v := range FromEnv(environ) {
+		merged[n] = v
+	}
+	var warnings []string
+	for _, n := range merged.Names() {
+		if len(merged[n]) < MinLength {
+			warnings = append(warnings, "secret "+n+" is shorter than 8 characters and is ignored; set a longer value")
+			delete(merged, n)
 		}
 	}
-	sort.SliceStable(pairs, func(i, j int) bool { return len(pairs[i].value) > len(pairs[j].value) })
-	var args []string
-	for _, p := range pairs {
-		args = append(args, p.value, Mask+" ${secrets."+p.name+"}")
-	}
-	return &Redactor{r: strings.NewReplacer(args...)}
-}
-
-// String redacts one string.
-func (r *Redactor) String(s string) string { return r.r.Replace(s) }
-
-// Value returns a copy of v, a tree of maps, lists and scalars, with every
-// string (keys included) redacted.
-func (r *Redactor) Value(v any) any {
-	switch t := v.(type) {
-	case string:
-		return r.String(t)
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, e := range t {
-			out[r.String(k)] = r.Value(e)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, e := range t {
-			out[i] = r.Value(e)
-		}
-		return out
-	}
-	return v
+	return merged, warnings, nil
 }

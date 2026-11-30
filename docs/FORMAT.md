@@ -84,8 +84,8 @@ Every step is a map with a `name`, exactly one kind key, and optionally
 |---|---|---|
 | `name` | yes | Lowercase letters, digits and `_`, starting with a letter: `post_message`. Unique in the file. Later steps read this step's output as `steps.<name>`. |
 | `if` | no | One expression that gives true or false, like `${steps.check.exit_code != 0}`. When it is false the step is skipped. `true` and `false` are allowed too. |
-| `retry` | no | `{attempts: 3, delay: 10s}`: try up to `attempts` times in all (1 to 10), waiting `delay` (default `1s`) before the second try. Checked now; acted on from M2. |
-| `timeout` | no | A duration; the step fails if it takes longer. Checked now; acted on from M2. |
+| `retry` | no | `{attempts: 3, delay: 10s}`: try up to `attempts` times in all. See Retries and timeouts. Default: one attempt. |
+| `timeout` | no | A duration one attempt may take; past it the attempt is stopped and fails. Default `10m`. |
 | `http`, `command` or `stop` | one of them | The kind of step and its settings, below. |
 
 ### `http`: send one request
@@ -125,6 +125,13 @@ A response body over 10 MiB fails the step. A request that cannot be sent
 | `stdout` | text | What it printed, up to 1 MiB. |
 | `stderr` | text | What it printed to standard error, up to 1 MiB. |
 
+In a `shell` line, `${...}` is always an OnQ expression, so a shell
+variable in braces must be written `$${VAR}`, or `$VAR` without braces:
+
+```text
+shell: echo "$${S%%/*} $S"     # the shell sees: echo "${S%%/*} $S"
+```
+
 The program inherits OnQ's environment, except the `ONQ_SECRET_*`
 variables: pass a secret explicitly through `env`. More than 1 MiB on either
 stream fails the step. A program that cannot be started fails the step.
@@ -133,6 +140,31 @@ stream fails the step. A program that cannot be started fails the step.
 
 `stop` takes the reason as text and gives the output `reason`. Put an `if`
 on it to stop only sometimes; the steps after it do not run.
+
+### Retries and timeouts
+
+| `retry` key | Required | What it is |
+|---|---|---|
+| `attempts` | yes | Tries in all, the first one included: 1 to 10. |
+| `delay` | no | The wait before the second try. Default `1s`. |
+| `backoff` | no | `fixed` (the default): wait `delay` before every retry. `exponential`: wait `delay`, then twice as long before each further retry, never longer than `max_delay`. |
+| `max_delay` | no | With `backoff: exponential` only: the longest wait. Default `5m`. |
+
+```text
+retry: {attempts: 4, delay: 2s, backoff: exponential, max_delay: 1m}
+waits 2s, 4s, 8s between the four tries
+```
+
+- A try fails when the step fails: an `http` status outside 200 to 299 or
+  a `command` exit code other than 0 (unless `allow_failure`), an error, or
+  the `timeout`.
+- `timeout` applies to each try. When it passes, the step is stopped (a
+  `command` and every process it started are killed) and the try counts as
+  failed with `timed out after 30s`.
+- An `if` that cannot be worked out, or an expression in the step's
+  settings that fails, is not retried: it would fail the same way again.
+- Every try is kept in the run history: `attempt 2 of 3`. When the last try
+  fails, the run is `failed` and `onq run` exits 5.
 
 ## Expressions
 
@@ -175,10 +207,47 @@ give it the same `if`, or guard it with a `stop`.
 
 ## Secrets
 
-A workflow names a secret, never its value. `secrets.chat_webhook` is the
-environment variable `ONQ_SECRET_CHAT_WEBHOOK`. A secret set to the empty
-string is not defined. Wherever OnQ prints a value
-that came from a secret it shows `•••• ${secrets.chat_webhook}` instead.
+A workflow names a secret, never its value. A secret comes from one of two
+places:
+
+- the secrets file, `secrets` in the data folder, written by
+  `onq secrets set <name>`;
+- the environment: `secrets.chat_webhook` is the variable
+  `ONQ_SECRET_CHAT_WEBHOOK`.
+
+When both define a name, the environment wins. A secret set to the empty
+string is not defined, and one shorter than 8 characters is ignored with a
+warning: hiding a value that short would hide ordinary text.
+
+```text
+printf '%s' "$TOKEN" | onq secrets set api_token   # the value comes from standard input
+onq secrets list                                   # names only, never values
+onq secrets rm api_token
+```
+
+`set` reads the value from standard input, never from an argument, so it
+stays out of shell history and the process list; one line end at the end is
+dropped. The file is JSON (`{"api_token": "..."}`), written whole each time
+(a temporary file, then a rename), mode `0600`. OnQ refuses to read it when
+other users can read or write it or another user owns it, and says the
+command that fixes it (`chmod 600 <path>`).
+
+### Redaction
+
+Wherever OnQ prints or stores a value that holds a secret, in the run
+history, `run`, `show` and `runs` output, and error messages, it shows
+`•••• ${secrets.chat_webhook}` instead. It finds the value:
+
+- as written, anywhere in a longer text: a URL, a header, a command's output;
+- URL-escaped (`%2F`), as in a query string;
+- JSON-escaped (`\"`, `\u0026`);
+- inside base64, standard or URL-safe, at any position, so an
+  `Authorization: Basic` header that holds it is hidden.
+
+It does not find a value that has been changed any other way: hex,
+hashed, compressed, encrypted, upper- or lower-cased, split across lines or
+cut short, URL-escaped with lowercase hex digits, or written by a command
+in some other form of its own.
 
 ## Runs
 
@@ -194,6 +263,35 @@ A run ends with one of these statuses:
 | `ok` | No step failed and at least one step that is not `stop` ran. |
 | `failed` | A step failed. `onq run` exits 5. |
 | `skipped` | Nothing was done: every step was skipped by its `if`, or a `stop` step ended the run before any other step ran. |
+
+### Run history
+
+Every run is kept in `onq.db` in the data folder (SQLite): the run, its
+trigger payload, and each try of each step with its input, output,
+duration and error. Values are redacted before they are stored. A text
+longer than 64 KiB in a payload, input or output is cut there, and a whole
+value longer than 1 MiB as JSON is kept as its first 1 MiB of text; each
+ends with a note like `[cut at 64 KiB of 1.2 MiB]`.
+
+```text
+onq runs [<workflow>] [--limit 20] [--json]   newest first
+onq show <run-id> [--json]                    the run and every try of every step
+onq rerun <run-id>                            a new run of the same workflow with the stored payload
+```
+
+`rerun` uses the payload as stored, which is the redacted one: where the
+original payload held a secret's value, the rerun's holds
+`•••• ${secrets.<name>}`. It reads the workflow file as it is now.
+
+A run whose `onq` process ended before the run did (killed, or the machine
+went down) is marked `failed` the next time anything opens the history, with
+an error naming the process. The rule: each run stores the id of the
+process running it, and a run still `running` whose process no longer
+exists is failed. If the system has since given that id to another process,
+the run stays `running` until that process ends.
+
+In `--json`, times are RFC 3339 in UTC and durations are `duration_ms`;
+text output shows local time.
 
 ## Errors
 
@@ -297,5 +395,6 @@ steps:
 ```
 
 More in `testdata/workflows/valid/`: a form body with `retry` and `timeout`
-(`http-form.yaml`), the `shell` form with `dir` and `env`
-(`shell-command.yaml`) and an early stop (`early-stop.yaml`).
+(`http-form.yaml`), exponential backoff (`retry-fails.yaml`), the `shell`
+form with `dir` and `env` (`shell-command.yaml`) and an early stop
+(`early-stop.yaml`).

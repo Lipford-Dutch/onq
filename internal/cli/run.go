@@ -14,6 +14,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
+	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -33,8 +34,11 @@ func runRun(c *Context) int {
 	if code != exit.OK {
 		return code
 	}
-	store := c.Secrets()
-	wf, errs := workflow.LoadFile(path, store)
+	sec, code := c.Secrets()
+	if code != exit.OK {
+		return code
+	}
+	wf, errs := workflow.LoadFile(path, sec)
 	if len(errs) > 0 {
 		for _, e := range errs {
 			fmt.Fprintln(c.Env.Stderr, e.String())
@@ -55,13 +59,30 @@ func runRun(c *Context) int {
 			return exit.Error
 		}
 	}
+	return c.fire(wf, payload, sec, store.Meta{Trigger: "manual"})
+}
 
+// fire runs wf, stores the run in the history, prints it and returns the
+// exit code: 5 when the run failed.
+func (c *Context) fire(wf *workflow.Workflow, payload any, sec secrets.Store, meta store.Meta) int {
+	db, err := store.Open(c.DataDir())
+	if err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: history: %v\n", err)
+		return exit.Error
+	}
+	defer db.Close()
+	red := secrets.NewRedactor(sec)
+	rec := db.Recorder(red, meta)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	res := engine.Run(ctx, wf, payload, engine.Options{Secrets: store})
-	printRun(c, res, secrets.NewRedactor(store))
+	res := engine.Run(ctx, wf, payload, engine.Options{Secrets: sec, Recorder: rec, Clock: c.clock()})
+	printRun(c, res, red, meta.RerunOf)
 	if res.Status == out.Failed {
 		return exit.RunFailed
+	}
+	if err := rec.Err(); err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Error
 	}
 	return exit.OK
 }
@@ -69,6 +90,8 @@ func runRun(c *Context) int {
 // runJSON is run's --json output; step input and output are redacted and
 // times are RFC 3339 in UTC (PLAN §6).
 type runJSON struct {
+	ID         int64      `json:"id"`
+	RerunOf    *int64     `json:"rerun_of"` // null unless a rerun
 	Workflow   string     `json:"workflow"`
 	Status     string     `json:"status"`
 	Error      string     `json:"error"`
@@ -83,6 +106,7 @@ type stepJSON struct {
 	Kind       string `json:"kind"`
 	Status     string `json:"status"`
 	Attempt    int    `json:"attempt"`
+	Attempts   int    `json:"attempts"`
 	Stopped    bool   `json:"stopped"`
 	DurationMS int64  `json:"duration_ms"`
 	Input      any    `json:"input"`
@@ -90,17 +114,20 @@ type stepJSON struct {
 	Error      string `json:"error"`
 }
 
-func printRun(c *Context, res *engine.Result, r *secrets.Redactor) {
+func printRun(c *Context, res *engine.Result, r *secrets.Redactor, rerunOf int64) {
 	if c.JSON {
 		j := runJSON{
-			Workflow: res.Workflow, Status: res.Status, Error: r.String(res.Error),
+			ID: res.ID, Workflow: res.Workflow, Status: res.Status, Error: r.String(res.Error),
 			Started:    res.Started.UTC().Format(time.RFC3339),
 			DurationMS: res.Finished.Sub(res.Started).Milliseconds(),
 			Payload:    r.Value(res.Payload), Steps: []stepJSON{},
 		}
+		if rerunOf != 0 {
+			j.RerunOf = &rerunOf
+		}
 		for _, s := range res.Steps {
 			j.Steps = append(j.Steps, stepJSON{
-				Name: s.Name, Kind: s.Kind, Status: s.Status, Attempt: s.Attempt, Stopped: s.Stopped,
+				Name: s.Name, Kind: s.Kind, Status: s.Status, Attempt: s.Attempt, Attempts: s.Attempts, Stopped: s.Stopped,
 				DurationMS: s.Duration.Milliseconds(),
 				Input:      r.Value(s.Input), Output: r.Value(s.Output), Error: r.String(s.Error),
 			})
@@ -109,29 +136,57 @@ func printRun(c *Context, res *engine.Result, r *secrets.Redactor) {
 		return
 	}
 	p := c.Out()
-	width := 0
-	for _, s := range res.Steps {
-		width = max(width, len(s.Name))
+	lines := make([]stepLine, len(res.Steps))
+	for i, s := range res.Steps {
+		lines[i] = stepLine{s.Name, s.Status, s.Attempt, s.Attempts, s.Duration, s.Error, ""}
+		if m, ok := s.Output.(map[string]any); ok && s.Stopped {
+			lines[i].stopped = fmt.Sprint(m["reason"])
+		}
 	}
-	for _, s := range res.Steps {
-		dur, note := "", ""
-		if s.Status != out.Skipped {
-			dur = Duration(s.Duration)
+	width := 0
+	for _, s := range lines {
+		width = max(width, len(s.name))
+	}
+	printSteps(p, lines, r, width)
+	end := ""
+	if res.ID != 0 {
+		end = fmt.Sprintf(" (onq show %d)", res.ID)
+	}
+	fmt.Fprintf(p.Writer(), "run %s: %s in %s%s\n", res.Workflow, p.Status(res.Status), Duration(res.Finished.Sub(res.Started)), end)
+}
+
+// stepLine is one attempt of one step as the text output shows it.
+type stepLine struct {
+	name, status      string
+	attempt, attempts int
+	duration          time.Duration
+	err, stopped      string // stopped: the reason a stop step gave
+}
+
+// printSteps prints one line per attempt: status, step, duration, the
+// attempt when the step may have more than one, and the error or the
+// reason a stop step gave.
+// The name column is width wide.
+func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width int) {
+	for _, s := range lines {
+		dur, notes := "", []string{}
+		if s.status != out.Skipped {
+			dur = Duration(s.duration)
+		}
+		if s.attempts > 1 {
+			notes = append(notes, fmt.Sprintf("attempt %d of %d", s.attempt, s.attempts))
 		}
 		switch {
-		case s.Error != "":
-			note = r.String(oneLine(s.Error))
-		case s.Stopped:
-			if m, ok := s.Output.(map[string]any); ok {
-				note = r.String(fmt.Sprintf("stopped the run: %v", m["reason"]))
-			}
+		case s.err != "":
+			notes = append(notes, r.String(oneLine(s.err)))
+		case s.stopped != "":
+			notes = append(notes, r.String("stopped the run: "+s.stopped))
 		}
 		// Pad the plain word, then color it, so columns line up either way.
-		pad := strings.Repeat(" ", len("skipped")-len(s.Status))
-		line := fmt.Sprintf("%s%s  %-*s  %6s  %s", p.Status(s.Status), pad, width, s.Name, dur, note)
+		pad := strings.Repeat(" ", len("skipped")-len(s.status))
+		line := fmt.Sprintf("%s%s  %-*s  %6s  %s", p.Status(s.status), pad, width, s.name, dur, strings.Join(notes, "  "))
 		fmt.Fprintln(p.Writer(), strings.TrimRight(line, " "))
 	}
-	fmt.Fprintf(p.Writer(), "run %s: %s in %s\n", res.Workflow, p.Status(res.Status), Duration(res.Finished.Sub(res.Started)))
 }
 
 func oneLine(s string) string {

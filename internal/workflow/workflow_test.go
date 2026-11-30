@@ -156,7 +156,7 @@ func TestCompileString(t *testing.T) {
 		{"${trigerr}", steps.Any, `(did you mean "trigger"?)`},
 		{"x ${steps.lookup.headers}", steps.Any, "gives a map"},
 		{"${nofunc(1)}", steps.Any, `unknown function or name "nofunc"`},
-		{"${1 +}", steps.Any, "Syntax error"},
+		{"${1 +}", steps.Any, "is not a valid expression"},
 	}
 	for _, c := range cases {
 		tmpl, typ, msgs := compileString(c.src, stepScope())
@@ -303,5 +303,21 @@ func TestUnreadableFile(t *testing.T) {
 	wf, errs := LoadFile(filepath.Join(t.TempDir(), "gone.yaml"), nil)
 	if wf == nil || wf.File != "gone.yaml" || len(errs) != 1 || !strings.Contains(errs[0].Message, "cannot read") {
 		t.Errorf("%+v %v", wf, errs)
+	}
+}
+
+func TestShellVariableInBraces(t *testing.T) {
+	src := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: a\n    command:\n      shell: echo \"${S%%/*} ${S#*/} ${HOME}\"\n"
+	_, errs := Parse("t.yaml", []byte(src), nil)
+	if len(errs) != 3 {
+		t.Fatalf("want one error per expression, got %d: %v", len(errs), errs)
+	}
+	for _, e := range errs[:2] {
+		if !strings.Contains(e.Message, "is not a valid expression") || !strings.HasSuffix(e.Message, "write $${ for a literal ${, or use $S without braces") || strings.Contains(e.Message, "expecting") {
+			t.Errorf("message %q", e.Message)
+		}
+	}
+	if !strings.HasSuffix(errs[2].Message, "for a shell variable, write $${HOME} or $HOME") {
+		t.Errorf("message %q", errs[2].Message)
 	}
 }
