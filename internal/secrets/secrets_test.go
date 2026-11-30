@@ -43,3 +43,13 @@ func TestRedactor(t *testing.T) {
 		t.Error("Value changed its input")
 	}
 }
+
+func TestEmptyIsNotDefined(t *testing.T) {
+	s := FromEnv([]string{"ONQ_SECRET_TOK=", "ONQ_SECRET_SET=x"})
+	if _, ok := s.Get("tok"); ok {
+		t.Error("an empty secret counts as defined")
+	}
+	if got := s.Names(); !reflect.DeepEqual(got, []string{"set"}) {
+		t.Errorf("Names() = %v", got)
+	}
+}

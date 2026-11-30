@@ -157,7 +157,8 @@ GET  /healthz
 ```
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 validation failed, 5 run failed.
-Global flags: `--data <dir>`, `--json`. Config precedence: flag > env > file > default.
+Global flags: `--data <dir>`, `--json`. Every time in `--json` output is RFC 3339
+in UTC (`2026-11-30T09:01:02Z`); text output shows local time as DESIGN §2 does. Config precedence: flag > env > file > default.
 Output follows DESIGN §2 and §7: the four status words, absolute times, short
 durations, and color only on a terminal, never with `NO_COLOR` or `--json`.
 

@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-// Store gives the value of a secret by name.
+// Store gives the value of a secret by name. A secret with an empty value
+// is not defined: Get reports false and Names leaves it out.
 type Store interface {
 	Get(name string) (string, bool)
 	Names() []string // every defined secret, sorted
@@ -27,7 +28,7 @@ func FromEnv(environ []string) Store {
 	s := envStore{}
 	for _, kv := range environ {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok || !strings.HasPrefix(k, EnvPrefix) || len(k) == len(EnvPrefix) {
+		if !ok || !strings.HasPrefix(k, EnvPrefix) || len(k) == len(EnvPrefix) || v == "" {
 			continue
 		}
 		s[strings.ToLower(k[len(EnvPrefix):])] = v

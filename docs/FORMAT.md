@@ -176,7 +176,8 @@ give it the same `if`, or guard it with a `stop`.
 ## Secrets
 
 A workflow names a secret, never its value. `secrets.chat_webhook` is the
-environment variable `ONQ_SECRET_CHAT_WEBHOOK`. Wherever OnQ prints a value
+environment variable `ONQ_SECRET_CHAT_WEBHOOK`. A secret set to the empty
+string is not defined. Wherever OnQ prints a value
 that came from a secret it shows `•••• ${secrets.chat_webhook}` instead.
 
 ## Runs

@@ -254,3 +254,29 @@ func TestDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptySecretIsUndefined(t *testing.T) {
+	env := map[string]string{"ONQ_SECRET_CHAT": ""}
+	code, stdout, _ := runEnv(t, env, "validate", repo("testdata", "workflows", "invalid", "undefined-secret.yaml"))
+	if code != exit.Invalid || !strings.Contains(stdout, `secret "chat" is not defined`) {
+		t.Errorf("exit %d\n%s", code, stdout)
+	}
+}
+
+// Times in --json are UTC whatever the machine's zone.
+func TestRunJSONTimesAreUTC(t *testing.T) {
+	saved := time.Local
+	time.Local = time.FixedZone("EST", -5*3600)
+	defer func() { time.Local = saved }()
+	code, stdout, stderr := runEnv(t, fixtureSecrets, "--data", dataDir(t), "--json", "run", "early-stop")
+	if code != exit.OK {
+		t.Fatalf("exit %d %s", code, stderr)
+	}
+	var res struct {
+		Started string `json:"started"`
+	}
+	json.Unmarshal([]byte(stdout), &res)
+	if ts, err := time.Parse(time.RFC3339, res.Started); err != nil || !strings.HasSuffix(res.Started, "Z") || ts.IsZero() {
+		t.Errorf("started = %q, want RFC 3339 in UTC", res.Started)
+	}
+}

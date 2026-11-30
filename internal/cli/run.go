@@ -66,7 +66,8 @@ func runRun(c *Context) int {
 	return exit.OK
 }
 
-// runJSON is run's --json output; step input and output are redacted.
+// runJSON is run's --json output; step input and output are redacted and
+// times are RFC 3339 in UTC (PLAN §6).
 type runJSON struct {
 	Workflow   string     `json:"workflow"`
 	Status     string     `json:"status"`
@@ -93,7 +94,7 @@ func printRun(c *Context, res *engine.Result, r *secrets.Redactor) {
 	if c.JSON {
 		j := runJSON{
 			Workflow: res.Workflow, Status: res.Status, Error: r.String(res.Error),
-			Started:    res.Started.Format(time.RFC3339),
+			Started:    res.Started.UTC().Format(time.RFC3339),
 			DurationMS: res.Finished.Sub(res.Started).Milliseconds(),
 			Payload:    r.Value(res.Payload), Steps: []stepJSON{},
 		}

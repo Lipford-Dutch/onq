@@ -109,7 +109,7 @@ func (c *Command) Run(ctx context.Context, raw any) (any, error) {
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = 2 * time.Second // then close its output even if a grandchild holds it
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, secretEnvPrefix) {
 			cmd.Env = append(cmd.Env, kv)
@@ -121,12 +121,16 @@ func (c *Command) Run(ctx context.Context, raw any) (any, error) {
 	stdout, stderr := &capped{max: c.MaxOutput}, &capped{max: c.MaxOutput}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 
+	inGroup(cmd)
 	err = cmd.Run()
+	killGroup(cmd)
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("stopped: %v", context.Cause(ctx))
 	}
+	// ErrWaitDelay: the program exited but something it started held its
+	// output open; that something has just been killed.
 	var exitErr *exec.ExitError
-	if err != nil && !errors.As(err, &exitErr) {
+	if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, exec.ErrWaitDelay) {
 		return nil, err
 	}
 	out := map[string]any{
