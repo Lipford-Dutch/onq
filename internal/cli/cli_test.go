@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"flag"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -131,7 +132,7 @@ func TestDataDirPrecedence(t *testing.T) {
 	}{
 		{"flag wins", env, "/from-flag", "/from-flag"},
 		{"env next", env, "", "/from-env"},
-		{"default last", map[string]string{"HOME": "/h"}, "", DefaultDataDir("linux", func(k string) string { return map[string]string{"HOME": "/h"}[k] })},
+		{"default last", map[string]string{"HOME": "/h"}, "", DefaultDataDir(runtime.GOOS, func(k string) string { return map[string]string{"HOME": "/h"}[k] })},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
