@@ -25,6 +25,19 @@ Each validates. `command-fails`, `retry-fails`, `secret-echo` and
   exponential backoff, so the run fails.
 - `secret-echo.yaml`: prints a secret, which must come out redacted.
 - `early-stop.yaml`: stops unless the payload is a lead.
+- `webhook-mcp.yaml`: webhook; an `mcp` tool call, then a POST of its text.
+  FORMAT.md example. Its server is in `config/mcp-servers.yaml`.
+
+## config
+
+- `mcp-servers.yaml`: the `config.yaml` the valid fixtures need (the
+  servers `webhook-mcp.yaml` names). FORMAT.md example; the tests and the
+  acceptance copy it into the data folder.
+
+## workflows/mcp
+
+- `echo-chain.yaml`: calls the fake MCP server's `echo` tool, then a command
+  that prints its text. The acceptance runs it against `fakemcp` over stdio.
 
 ## workflows/invalid
 
@@ -41,3 +54,4 @@ prints for each; rewrite the goldens with `go test ./internal/cli -update`.
   history after running `command-fails`, `retry-fails`, `secret-echo` and
   `early-stop` in that order, under the fixed test clock the tests and the acceptance set;
   the text ones with local time in UTC.
+- `mcp-list-fake.json`: `onq mcp list fake --json` against `fakemcp`.

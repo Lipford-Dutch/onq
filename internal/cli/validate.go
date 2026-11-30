@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"context"
+	"flag"
 	"fmt"
+	"os"
+	"os/signal"
 
-	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -21,12 +25,16 @@ type validateReport struct {
 	Errors    []workflow.Error `json:"errors"`
 }
 
-// runValidate checks one workflow, or every workflow and config.yaml in the
-// data folder. Exit 4 when anything is wrong.
+// runValidate checks config.yaml and one workflow, or every workflow in the
+// data folder; --online also asks MCP servers about tools. Exit 4 when
+// anything is wrong.
 func runValidate(c *Context) int {
-	args, err := c.Parse("validate", nil)
+	var online bool
+	args, err := c.Parse("validate", func(fs *flag.FlagSet) {
+		fs.BoolVar(&online, "online", false, "also connect to MCP servers and check tools and arguments")
+	})
 	if err != nil || len(args) > 1 {
-		return usage(c, "validate [<workflow>]")
+		return usage(c, "validate [<workflow>] [--online]")
 	}
 	var files []string
 	if len(args) == 1 {
@@ -35,24 +43,28 @@ func runValidate(c *Context) int {
 			return code
 		}
 		files = []string{path}
-	} else {
-		if _, err := config.Load(c.DataDir()); err != nil {
-			fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
-			return exit.Invalid
-		}
-		var code int
+	}
+	store, code := c.Secrets()
+	if code != exit.OK {
+		return code
+	}
+	m, code := c.mcpManager(store)
+	if code != exit.OK {
+		return code
+	}
+	defer m.Close()
+	ctx, stop := signal.NotifyContext(mcp.WithManager(context.Background(), m), os.Interrupt)
+	defer stop()
+	if len(args) == 0 {
 		if files, code = c.workflowFiles(); code != exit.OK {
 			return code
 		}
 	}
 	report := validateReport{OK: true, Workflows: []string{}, Errors: []workflow.Error{}}
 	p := c.Out()
-	store, code := c.Secrets()
-	if code != exit.OK {
-		return code
-	}
 	for _, f := range files {
 		wf, errs := workflow.LoadFile(f, store)
+		errs = workflow.Merge(errs, workflow.Link(ctx, wf, online && len(errs) == 0))
 		report.Workflows = append(report.Workflows, wf.File)
 		report.Errors = append(report.Errors, errs...)
 		if c.JSON {

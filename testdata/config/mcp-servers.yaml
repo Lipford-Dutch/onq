@@ -1,0 +1,7 @@
+mcp_servers:
+  files:
+    command: [npx, -y, "@modelcontextprotocol/server-filesystem", /srv/shared]
+  tracker:
+    url: https://mcp.example.com/mcp
+    headers:
+      Authorization: Bearer ${secrets.api_token}

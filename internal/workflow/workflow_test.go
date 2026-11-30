@@ -2,12 +2,15 @@ package workflow
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 )
@@ -29,8 +32,10 @@ func fixtures(t *testing.T, kind string) []string {
 }
 
 func TestValidFixtures(t *testing.T) {
+	ctx := fixtureMCP(t)
 	for _, f := range fixtures(t, "valid") {
 		wf, errs := LoadFile(f, testSecrets)
+		errs = Merge(errs, Link(ctx, wf, false))
 		for _, e := range errs {
 			t.Errorf("%s", e)
 		}
@@ -45,8 +50,10 @@ func TestInvalidFixtures(t *testing.T) {
 	if len(files) < 15 {
 		t.Fatalf("want at least 15 invalid fixtures, have %d", len(files))
 	}
+	ctx := fixtureMCP(t)
 	for _, f := range files {
-		_, errs := LoadFile(f, testSecrets)
+		wf, errs := LoadFile(f, testSecrets)
+		errs = Merge(errs, Link(ctx, wf, false))
 		if len(errs) == 0 {
 			t.Errorf("%s: no error", f)
 		}
@@ -58,6 +65,42 @@ func TestInvalidFixtures(t *testing.T) {
 				t.Errorf("%s: errors are not in file order: %v", f, errs)
 			}
 		}
+	}
+}
+
+// fixtureMCP returns a context with the MCP servers the fixtures name.
+func fixtureMCP(t *testing.T) context.Context {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "config", "mcp-servers.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, config.FileName), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mcp.NewManager(cfg.MCPServers, testSecrets)
+	t.Cleanup(func() { m.Close() })
+	return mcp.WithManager(context.Background(), m)
+}
+
+func TestLinkNamesTheStep(t *testing.T) {
+	src := "name: W\non:\n  webhook:\n    path: /hooks/w\nsteps:\n  - name: ok\n    stop: fine\n  - mcp: {server: nope, tool: t}\n"
+	wf, errs := Parse("w.yaml", []byte(src), testSecrets)
+	errs = Merge(errs, Link(fixtureMCP(t), wf, false))
+	if len(errs) != 2 || errs[0].Step != "#2" || errs[1].Field != "mcp.server" || errs[1].Step != "#2" {
+		t.Fatalf("%+v", errs)
+	}
+	if want := `MCP server "nope" is not in config.yaml; the servers are files and tracker`; errs[1].Message != want {
+		t.Errorf("message %q, want %q", errs[1].Message, want)
+	}
+	// Without a Manager in the context there is nothing to check against.
+	if errs := Link(context.Background(), wf, false); len(errs) != 0 {
+		t.Errorf("%+v", errs)
 	}
 }
 

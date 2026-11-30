@@ -86,7 +86,7 @@ Every step is a map with a `name`, exactly one kind key, and optionally
 | `if` | no | One expression that gives true or false, like `${steps.check.exit_code != 0}`. When it is false the step is skipped. `true` and `false` are allowed too. |
 | `retry` | no | `{attempts: 3, delay: 10s}`: try up to `attempts` times in all. See Retries and timeouts. Default: one attempt. |
 | `timeout` | no | A duration one attempt may take; past it the attempt is stopped and fails. Default `10m`. |
-| `http`, `command` or `stop` | one of them | The kind of step and its settings, below. |
+| `http`, `command`, `mcp` or `stop` | one of them | The kind of step and its settings, below. |
 
 ### `http`: send one request
 
@@ -135,6 +135,33 @@ shell: echo "$${S%%/*} $S"     # the shell sees: echo "${S%%/*} $S"
 The program inherits OnQ's environment, except the `ONQ_SECRET_*`
 variables: pass a secret explicitly through `env`. More than 1 MiB on either
 stream fails the step. A program that cannot be started fails the step.
+
+### `mcp`: call a tool on an MCP server
+
+The server is one you already have, named in `config.yaml` (see MCP servers
+below). `onq mcp list <server>` shows its tools and their arguments.
+
+| Input | Required | What it is |
+|---|---|---|
+| `server` | yes | The server's name under `mcp_servers` in `config.yaml`. Written out, not an expression. |
+| `tool` | yes | The tool's name, as `onq mcp list <server>` shows it. Written out, not an expression. |
+| `arguments` | no | A map of argument name to value, sent to the tool as JSON. Values may be expressions of any type. |
+
+| Output | Type | What it is |
+|---|---|---|
+| `text` | text | Every text item of the result, joined with newlines. |
+| `content` | list | The result's content items as the server returned them, like `[{"type": "text", "text": "..."}]`. |
+| `structured` | any | The result's structured content, when the tool gives one; else null. |
+| `is_error` | true or false | Whether the tool reported an error. |
+
+A result the tool marks as an error fails the step, with the tool's text as
+the error. So does a server that will not start, does not finish starting
+within 30 seconds, or exits during the call; the error names the server.
+A server is started (or connected to) the first time a step needs it and
+kept for the rest of the run; one that has died is started again on the next
+call. A failed attempt is tried again as the step's `retry` says. When an
+attempt is stopped (its `timeout`, or the run being stopped), a server it was
+waiting on over stdio is stopped too, and the next attempt starts a fresh one.
 
 ### `stop`: end the run early, as a success
 
@@ -248,6 +275,45 @@ It does not find a value that has been changed any other way: hex,
 hashed, compressed, encrypted, upper- or lower-cased, split across lines or
 cut short, URL-escaped with lowercase hex digits, or written by a command
 in some other form of its own.
+
+## MCP servers
+
+`config.yaml` in the data folder names the MCP servers `mcp` steps may call,
+under `mcp_servers`. Each has a name (lowercase letters, digits and `_`,
+starting with a letter) and is one of two kinds:
+
+| Key | For | What it is |
+|---|---|---|
+| `command` | stdio | A list: the program that runs the server, then its arguments. OnQ starts it and talks to it over standard input and output. |
+| `env` | stdio | A map of variable name to text, added to its environment. Like a `command` step, it does not inherit the `ONQ_SECRET_*` variables. |
+| `dir` | stdio | Its working directory. |
+| `url` | HTTP | The server's streamable HTTP endpoint. |
+| `headers` | HTTP | A map of header name to text, sent with every request. |
+
+A value may use a secret as `${secrets.<name>}`, and nothing else in
+`${...}`. Put tokens there, not in the file: a literal value works but is
+kept in plain text. The secret's value is never printed.
+
+<!-- config: testdata/config/mcp-servers.yaml -->
+```yaml
+mcp_servers:
+  files:
+    command: [npx, -y, "@modelcontextprotocol/server-filesystem", /srv/shared]
+  tracker:
+    url: https://mcp.example.com/mcp
+    headers:
+      Authorization: Bearer ${secrets.api_token}
+```
+
+`onq mcp list` lists the servers and how OnQ reaches them; `onq mcp list
+<server>` starts or connects to one and lists its tools, each with its
+arguments, their types and which are required. Both take `--json`.
+
+`onq validate` checks that each `mcp` step's server is in `config.yaml` and
+that the secrets it uses are defined. `onq validate --online` also connects
+to each server and checks that the tool exists and that the arguments match
+its input schema: every required argument is there, none is unknown when the
+schema allows no others, and the types it can know before a run agree.
 
 ## Runs
 
@@ -392,6 +458,35 @@ steps:
       url: ${secrets.chat_webhook}
       json:
         text: "New issue: ${trigger.item.title}"
+```
+
+### A webhook that calls an MCP tool
+
+A bug report form posts to `/hooks/bug-report`; OnQ files it with the
+`create_issue` tool of the `tracker` server from the config above, then
+posts what the tool said to chat.
+
+<!-- fixture: testdata/workflows/valid/webhook-mcp.yaml -->
+```yaml
+name: Bug report to the tracker
+on:
+  webhook:
+    path: /hooks/bug-report
+steps:
+  - name: file_issue
+    mcp:
+      server: tracker
+      tool: create_issue
+      arguments:
+        title: "Bug: ${trigger.body.title}"
+        body: ${trigger.body.details}
+        labels: [bug, from-website]
+  - name: tell_chat
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "Filed: ${steps.file_issue.text}"
 ```
 
 More in `testdata/workflows/valid/`: a form body with `retry` and `timeout`

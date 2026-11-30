@@ -1,0 +1,11 @@
+name: MCP server not in config
+on:
+  webhook:
+    path: /hooks/bug-report
+steps:
+  - name: file_issue
+    mcp:
+      server: trackr
+      tool: create_issue
+      arguments:
+        title: ${trigger.body.title}

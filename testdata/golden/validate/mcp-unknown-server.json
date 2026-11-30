@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["mcp-unknown-server.yaml"],"errors":[{"file":"mcp-unknown-server.yaml","step":"file_issue","field":"mcp.server","line":8,"message":"MCP server \"trackr\" is not in config.yaml (did you mean \"tracker\"?); the servers are files and tracker"}]}
