@@ -14,7 +14,7 @@ a data folder (`onq init <dir>`, then `export ONQ_DATA=<dir>`). Add
 1. **Read FORMAT.md.** One trigger under `on` (`schedule`, `webhook` or
    `poll`), then `steps` of kind `http`, `command`, `mcp` or `stop`. Values
    pass between steps by name: `${steps.lookup.body.name}`. Copy the nearest
-   file in [`examples/`](../examples) rather than starting from nothing.
+   file in [`examples/`](https://github.com/Lipford-Dutch/onq/tree/main/examples) rather than starting from nothing.
 2. **Write the file** to `$ONQ_DATA/workflows/<slug>.yaml`. The slug is the
    name you run it by. Never put a secret's value in the file: write
    `${secrets.name}` and tell the person to run `onq secrets set name`

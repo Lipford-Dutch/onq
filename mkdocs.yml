@@ -1,0 +1,94 @@
+# The documentation site, built from docs/ with MkDocs and the Material theme.
+# Preview: pip install -r docs/requirements.txt && mkdocs serve
+# The check CI runs: mkdocs build --strict (.github/workflows/docs.yml).
+site_name: OnQ
+site_description: Workflows on your own machine. When this happens, do that.
+site_url: https://onq.kodade.com/docs/
+repo_url: https://github.com/Lipford-Dutch/onq
+repo_name: Lipford-Dutch/onq
+edit_uri: edit/main/docs/
+docs_dir: docs
+copyright: OnQ is MIT licensed.
+
+theme:
+  name: material
+  logo: assets/logo/onq-mark.svg
+  favicon: assets/app-icon/icon.svg
+  icon:
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.action.edit
+    - content.code.copy
+
+extra_css:
+  - stylesheets/extra.css
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+
+# Fail --strict on broken anchors and odd links too, not only missing pages.
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+# Only for building the site, not a page of it.
+exclude_docs: |
+  requirements.txt
+
+# Built, but not in the navigation: these are for the people building OnQ,
+# not for the people running it.
+not_in_nav: |
+  /PLAN.md
+  /RESEARCH.md
+  /assets/README.md
+
+nav:
+  - Home: index.md
+  - Install: INSTALL.md
+  - Workflows:
+      - The workflow format: FORMAT.md
+      - Examples: examples.md
+  - For agents: AGENTS-GUIDE.md
+  - Reference:
+      - Changelog: reference/changelog.md
+      - Design: DESIGN.md
+      - License: reference/license.md

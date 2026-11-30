@@ -4,7 +4,7 @@ OnQ is one binary, `onq`. This guide takes you from nothing to a workflow
 that a webhook fires, then covers secrets, MCP servers, running it as a
 service, putting it on the internet, backups and upgrades. The file format
 is in [FORMAT.md](FORMAT.md); ready-made workflows are in
-[`examples/`](../examples).
+[`examples/`](https://github.com/Lipford-Dutch/onq/tree/main/examples).
 
 ## Get `onq`
 
@@ -134,7 +134,7 @@ see Secrets below and `examples/forward-webhook.yaml`.
 
 ### Writing your own
 
-1. Copy an example from [`examples/`](../examples) or start from the
+1. Copy an example from [`examples/`](https://github.com/Lipford-Dutch/onq/tree/main/examples) or start from the
    [format](FORMAT.md): a `name`, one trigger under `on`, and `steps`.
 2. `onq validate <workflow>` prints every mistake with its file, step and
    field, and exits 4 when there is one. Fix them from what it says.
@@ -254,7 +254,7 @@ account system.
 
 ### systemd
 
-[`deploy/onq.service`](../deploy/onq.service) runs `onq serve` as a dedicated
+[`deploy/onq.service`](https://github.com/Lipford-Dutch/onq/blob/main/deploy/onq.service) runs `onq serve` as a dedicated
 user, keeps its data in `/var/lib/onq`, restarts it on failure and turns on
 the hardening that leaves `command` steps working.
 
@@ -278,7 +278,7 @@ the `onq` user, so they can read and write only what that user can.
 
 ### Docker
 
-The [`Dockerfile`](../Dockerfile) builds `onq` and puts it on a minimal base
+The [`Dockerfile`](https://github.com/Lipford-Dutch/onq/blob/main/Dockerfile) builds `onq` and puts it on a minimal base
 (distroless, with CA certificates and time zone data) as a non-root user.
 The data folder is the volume `/data` (`ONQ_DATA=/data`), and the default
 command is `serve --listen 0.0.0.0:8377`.
@@ -303,7 +303,7 @@ Behind a proxy, add `trust_proxy: true` to `config.yaml` in the volume (see
 Instead of the file, `printf '%s' "$PASSWORD" | docker run --rm -i -v onq-data:/data onq secrets set web_password`
 stores the password in the volume before the first start.
 
-With Compose, [`deploy/compose.yaml`](../deploy/compose.yaml) does the same
+With Compose, [`deploy/compose.yaml`](https://github.com/Lipford-Dutch/onq/blob/main/deploy/compose.yaml) does the same
 with a named volume, a port bound to localhost and the password from
 `deploy/onq.env` (Git ignores it):
 
@@ -451,7 +451,7 @@ To restore, put the files back in an empty data folder, name the copy
    opened, and an older `onq` may not open a newer database, so keep the
    backup until you are sure.
 
-[CHANGELOG.md](../CHANGELOG.md) lists what each version changed.
+[CHANGELOG.md](reference/changelog.md) lists what each version changed.
 
 ## Who can do what
 

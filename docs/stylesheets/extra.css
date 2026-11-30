@@ -1,0 +1,21 @@
+/* The docs site's colors, from internal/web/static/onq.css: ink for the
+   header, the cue yellow as the accent. This sheet is for the docs only. */
+:root,
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #18191a;
+  --md-primary-fg-color--light: #26282a;
+  --md-primary-fg-color--dark: #121314;
+  --md-primary-bg-color: #ededeb;
+  --md-accent-fg-color: #7d5400;
+  --md-typeset-a-color: #7d5400;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #1b1c1e;
+  --md-primary-fg-color--light: #26282a;
+  --md-primary-fg-color--dark: #121314;
+  --md-primary-bg-color: #ededeb;
+  --md-accent-fg-color: #f5c518;
+  --md-typeset-a-color: #f5c518;
+  --md-default-bg-color: #121314;
+}

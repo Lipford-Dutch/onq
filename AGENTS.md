@@ -44,6 +44,7 @@ go test -race ./...                       # tests (the race detector needs cgo, 
 staticcheck ./...                         # lint: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 bash scripts/accept.sh                    # the acceptance: tests, gofmt, vet, staticcheck, build, goldens, live checks, examples, docs
 scripts/build-release.sh 0.1.0            # release archives and checksums.txt into dist/ (what the release workflow runs)
+pip install -r docs/requirements.txt && mkdocs build --strict   # the docs site (mkdocs.yml, docs/); the Docs workflow runs this on pull requests
 go test ./internal/cli -update            # rewrite testdata/golden/ after a deliberate change to validate, list, runs, show or mcp list output
 ```
 
@@ -56,6 +57,8 @@ go test ./internal/cli -update            # rewrite testdata/golden/ after a del
 - `docs/INSTALL.md` and `docs/AGENTS-GUIDE.md` — the install guide and the guide for
   agents that write workflows; `examples/` holds the example workflows. Their
   yaml is checked by `accept.sh`, so change them with the code they describe.
+- `mkdocs.yml` — the documentation site built from `docs/` (MkDocs Material). A new
+  page needs a `nav` entry; link to files outside `docs/` by their GitHub address.
 - `docs/RESEARCH.md` — background, with a list of what was and was not checked.
 
 ## Conventions & Gotchas
