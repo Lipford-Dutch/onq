@@ -20,19 +20,26 @@ type Workflow struct {
 	Name    string
 	Trigger Trigger
 	Steps   []*Step
-	Overlap string // OverlapSkip (the default), OverlapQueue or OverlapAllow
+	Overlap string // OverlapSkip, OverlapQueue or OverlapAllow; see DefaultOverlap
 	CatchUp bool   // schedule only: one run on start for times missed while stopped
 }
 
 // What a workflow does when it fires while a run of it is still going.
 const (
-	OverlapSkip  = "skip"  // record the new firing as a skipped run
-	OverlapQueue = "queue" // run it after the one going, up to MaxQueue waiting
+	OverlapSkip  = "skip"  // do not run the new firing
+	OverlapQueue = "queue" // run it after the ones before it, up to a bound
 	OverlapAllow = "allow" // run it at once, beside the other
 )
 
-// MaxQueue is how many firings of one workflow may wait with overlap: queue.
-const MaxQueue = 10
+// DefaultOverlap is the overlap of a workflow that does not set one: a
+// schedule skips, since its next tick comes anyway; a webhook or a poll
+// queues, since a skipped event would be lost.
+func DefaultOverlap(trigger string) string {
+	if trigger == Schedule {
+		return OverlapSkip
+	}
+	return OverlapQueue
+}
 
 // Trigger kinds.
 const (

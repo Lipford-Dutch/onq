@@ -34,6 +34,7 @@ type Options struct {
 	Clock       Clock                         // schedules and polls; nil: the real clock
 	EngineClock engine.Clock                  // runs; nil: the real clock
 	MaxRuns     int                           // 0: DefaultMaxRuns
+	MaxQueue    int                           // 0: DefaultMaxQueue
 	ScanEvery   time.Duration                 // 0: DefaultScanEvery
 }
 
@@ -89,7 +90,7 @@ func New(opts Options) *Service {
 	ctx, cancel := context.WithCancel(mcp.WithManager(context.Background(), opts.MCP))
 	return &Service{
 		opts: opts, clock: opts.Clock, log: opts.Log, ctx: ctx, cancel: cancel,
-		runner:  NewRunner(opts.DB, opts.MCP, opts.Secrets, opts.Log, opts.EngineClock, opts.MaxRuns),
+		runner:  NewRunner(opts.DB, opts.MCP, opts.Secrets, opts.Log, opts.EngineClock, opts.MaxRuns, opts.MaxQueue),
 		sec:     opts.Secrets,
 		secStat: statOf(opts.SecretsFile),
 		entries: map[string]*entry{}, hooks: map[string]*workflow.Workflow{},

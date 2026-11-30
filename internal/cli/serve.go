@@ -73,7 +73,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	svc := triggers.New(triggers.Options{
 		Dir: filepath.Join(dir, workflowsDir), DB: db, MCP: m, Log: log,
 		Secrets: sec, SecretsFile: c.secretsPath(), LoadSecrets: c.loadSecrets,
-		EngineClock: c.clock(), MaxRuns: cfg.Runs(),
+		EngineClock: c.clock(), MaxRuns: cfg.Runs(), MaxQueue: cfg.Queue(),
 	})
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {

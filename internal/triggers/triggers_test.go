@@ -32,6 +32,17 @@ steps:
       label: ${trigger.body}
 `
 
+// blockTick is blockHook on a schedule; Fire is called by hand.
+const blockTick = `name: Blocks
+%son:
+  schedule:
+    cron: "* * * * *"
+steps:
+  - name: wait
+    block:
+      label: ${trigger.body}
+`
+
 func loadWF(t *testing.T, name, src string) *workflow.Workflow {
 	t.Helper()
 	wf, errs := workflow.Parse(name, []byte(src), testSecrets)
@@ -63,35 +74,36 @@ func noneEntered(t *testing.T) {
 
 func TestOverlap(t *testing.T) {
 	cases := []struct {
-		overlap string
-		want    string // statuses of the two runs, in order
+		name, src, kind string
+		second          string // what Fire says of the second firing
+		want            string // statuses of the two runs, in order
 	}{
-		{"", "ok skipped"},
-		{"overlap: skip\n", "ok skipped"},
-		{"overlap: queue\n", "ok ok"},
-		{"overlap: allow\n", "ok ok"},
+		{"webhook default", fmt.Sprintf(blockHook, ""), "webhook", Queued, "ok ok"},
+		{"schedule default", fmt.Sprintf(blockTick, ""), "schedule", out.Skipped, "ok skipped"},
+		{"skip", fmt.Sprintf(blockHook, "overlap: skip\n"), "webhook", out.Skipped, "ok skipped"},
+		{"queue", fmt.Sprintf(blockTick, "overlap: queue\n"), "schedule", Queued, "ok ok"},
+		{"allow", fmt.Sprintf(blockHook, "overlap: allow\n"), "webhook", out.Running, "ok ok"},
 	}
 	for _, c := range cases {
-		t.Run(strings.TrimSpace(c.overlap), func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			resetGate()
 			f := newFixture(t, nil)
-			wf := loadWF(t, "block.yaml", fmt.Sprintf(blockHook, c.overlap))
+			wf := loadWF(t, "block.yaml", c.src)
 			r := f.svc.Runner()
-			first, err := r.Fire(wf, "webhook", map[string]any{"body": "first"})
+			first, err := r.Fire(wf, c.kind, map[string]any{"body": "first"})
 			if err != nil || first.Status != out.Running {
 				t.Fatal(first, err)
 			}
 			entered(t)
-			second, err := r.Fire(wf, "webhook", map[string]any{"body": "second"})
-			if err != nil {
-				t.Fatal(err)
+			second, err := r.Fire(wf, c.kind, map[string]any{"body": "second"})
+			if err != nil || second.Status != c.second {
+				t.Fatalf("second firing: %+v %v, want %s", second, err, c.second)
 			}
-			switch wf.Overlap {
-			case workflow.OverlapAllow:
+			if wf.Overlap == workflow.OverlapAllow {
 				if l := entered(t); l != "second" {
 					t.Fatalf("entered %q", l)
 				}
-			default:
+			} else {
 				noneEntered(t)
 			}
 			release()
@@ -104,8 +116,8 @@ func TestOverlap(t *testing.T) {
 			}
 			switch wf.Overlap {
 			case workflow.OverlapSkip:
-				if second.Status != out.Skipped || !strings.Contains(rs[1].Error, "still going") {
-					t.Errorf("skipped run: %+v, %q", second, rs[1].Error)
+				if !strings.Contains(rs[1].Error, "still going") {
+					t.Errorf("skipped run error %q", rs[1].Error)
 				}
 			case workflow.OverlapQueue:
 				if rs[1].Started.Before(rs[0].Finished) {
@@ -117,26 +129,75 @@ func TestOverlap(t *testing.T) {
 	}
 }
 
-func TestQueueIsBounded(t *testing.T) {
-	resetGate()
-	f := newFixture(t, nil)
-	wf := loadWF(t, "block.yaml", fmt.Sprintf(blockHook, "overlap: queue\n"))
-	r := f.svc.Runner()
-	r.Fire(wf, "webhook", map[string]any{"body": "first"})
-	entered(t)
-	var last Fired
-	for i := 0; i <= workflow.MaxQueue; i++ {
-		last, _ = r.Fire(wf, "webhook", map[string]any{"body": "queued"})
+func TestFullQueue(t *testing.T) {
+	// A webhook past a full queue gets ErrQueueFull and stores nothing; a
+	// schedule's firing is stored as skipped.
+	for _, kind := range []string{"webhook", "schedule"} {
+		t.Run(kind, func(t *testing.T) {
+			resetGate()
+			f := newFixture(t, nil).withQueue(2)
+			src := fmt.Sprintf(blockHook, "")
+			if kind == "schedule" {
+				src = fmt.Sprintf(blockTick, "overlap: queue\n")
+			}
+			wf := loadWF(t, "block.yaml", src)
+			r := f.svc.Runner()
+			r.Fire(wf, kind, map[string]any{"body": "first"})
+			entered(t)
+			for i := 0; i < 2; i++ {
+				if got, err := r.Fire(wf, kind, map[string]any{"body": "queued"}); err != nil || got.Status != Queued {
+					t.Fatalf("queued firing %d: %+v %v", i, got, err)
+				}
+			}
+			last, err := r.Fire(wf, kind, map[string]any{"body": "too many"})
+			release()
+			if kind == "webhook" {
+				if err != ErrQueueFull {
+					t.Fatalf("past a full queue: %+v %v", last, err)
+				}
+				if got := statuses(f.waitRuns("block", 3)); got != "ok ok ok" {
+					t.Errorf("statuses %q", got)
+				}
+			} else {
+				rs := f.waitRuns("block", 4)
+				if got := rs[3]; err != nil || got.Status != out.Skipped || !strings.Contains(got.Error, "2 runs of this workflow are already waiting") {
+					t.Errorf("last run %s %q (%v)", got.Status, got.Error, err)
+				}
+			}
+			f.svc.Stop(time.Second)
+		})
 	}
-	if last.Status != out.Skipped {
-		t.Errorf("firing %d past a full queue: %+v", workflow.MaxQueue+1, last)
+}
+
+func TestFiftyWebhooksAtOnce(t *testing.T) {
+	f := newFixture(t, map[string]string{"burst.yaml": "name: Burst\non:\n  webhook:\n    path: /hooks/burst\nsteps:\n  - name: say\n    command:\n      argv: [echo, \"n ${trigger.body.n}\"]\n"})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+	var wg sync.WaitGroup
+	codes := make(chan int, 50)
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- hookPost(f.svc, "/hooks/burst", "", fmt.Sprintf(`{"n": %d}`, i), nil).Code
+		}()
 	}
-	release()
-	rs := f.waitRuns("block", workflow.MaxQueue+2)
-	if got := rs[len(rs)-1]; got.Status != out.Skipped || !strings.Contains(got.Error, "already waiting") {
-		t.Errorf("last run %s %q", got.Status, got.Error)
+	wg.Wait()
+	close(codes)
+	for c := range codes {
+		if c != http.StatusAccepted {
+			t.Errorf("a post was answered %d", c)
+		}
 	}
-	f.svc.Stop(time.Second)
+	rs := f.waitRuns("burst", 50)
+	for i, r := range rs {
+		if r.Status != out.OK {
+			t.Errorf("run %d is %s: %s", r.ID, r.Status, r.Error)
+		}
+		if i > 0 && r.Started.Before(rs[i-1].Finished) {
+			t.Errorf("run %d started before run %d finished", r.ID, rs[i-1].ID)
+		}
+	}
 }
 
 const scheduled = `name: Every five minutes
@@ -562,5 +623,85 @@ func TestLoggerRedactsAndQuotes(t *testing.T) {
 	want := `time=2026-11-30T08:00:00.000Z event=fired workflow=a error="bad •••• ${secrets.hook_token}\nhere" empty="" took=2ms` + "\n"
 	if b.String() != want {
 		t.Errorf("got  %s\nwant %s", b.String(), want)
+	}
+}
+
+// A poll item the overlap rule turns away is not marked seen, so the next
+// poll offers it again: with a full queue, and with overlap: skip.
+func TestPollItemTurnedAwayComesBack(t *testing.T) {
+	cases := []struct {
+		name, overlap string
+		queue         int
+		first         string // the items that run before the gate opens
+	}{
+		{"full queue", "", 1, "b c"},
+		{"skip", "overlap: skip\n", 0, "b"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			resetGate()
+			src := &feed{}
+			srv := httptest.NewServer(src)
+			defer srv.Close()
+			src.set(0, "a")
+			wf := fmt.Sprintf("name: Blocking feed\n%son:\n  poll:\n    url: %s\n    every: 10s\n    items: ${response.body.items}\nsteps:\n  - name: wait\n    block:\n      label: ${trigger.item.id}\n", c.overlap, srv.URL)
+			f := newFixture(t, map[string]string{"feed.yaml": wf}).withQueue(c.queue)
+			f.svc.Start()
+			defer f.svc.Stop(time.Second)
+			waitFor(t, "the first poll", func() bool { return src.hits.Load() == 1 && f.clock.pending() == 1 })
+
+			src.set(0, "a", "b", "c", "d")
+			f.clock.Advance(10 * time.Second)
+			entered(t) // b runs and blocks
+			waitFor(t, "the second poll", func() bool { return src.hits.Load() == 2 && f.clock.pending() == 1 })
+			if n := len(f.runs("feed")); n != len(strings.Fields(c.first)) {
+				t.Fatalf("%d runs stored, want %d: only fired items are stored", n, len(strings.Fields(c.first)))
+			}
+			release()
+			f.waitRuns("feed", len(strings.Fields(c.first)))
+
+			// With skip, each poll fires the next item while the one before
+			// it still starts up, so it may take a poll per item.
+			for polls := 2; len(f.runs("feed")) < 3 && polls < 6; polls++ {
+				waitFor(t, "the next wait", func() bool { return f.clock.pending() == 1 })
+				f.clock.Advance(10 * time.Second)
+				// The poll has fired what it will once it waits again.
+				waitFor(t, "the poll", func() bool { return src.hits.Load() == int32(polls+1) && f.clock.pending() == 1 })
+				f.waitRuns("feed", len(f.runs("feed")))
+			}
+			rs := f.waitRuns("feed", 3)
+			var ids []string
+			for _, r := range rs {
+				if r.Status != out.OK {
+					t.Errorf("run %d is %s", r.ID, r.Status)
+				}
+				ids = append(ids, r.Payload.(map[string]any)["item"].(map[string]any)["id"].(string))
+			}
+			if got := strings.Join(ids, " "); got != "b c d" {
+				t.Errorf("ran %q, want b c d", got)
+			}
+		})
+	}
+}
+
+func TestWebhookQueueFullIs429(t *testing.T) {
+	resetGate()
+	f := newFixture(t, map[string]string{"block.yaml": fmt.Sprintf(blockHook, "")}).withQueue(1)
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+	if w := hookPost(f.svc, "/hooks/block", "", `"first"`, nil); w.Code != 202 || !strings.Contains(w.Body.String(), `"status":"running"`) {
+		t.Fatalf("first: %d %s", w.Code, w.Body)
+	}
+	entered(t)
+	if w := hookPost(f.svc, "/hooks/block", "", `"second"`, nil); w.Code != 202 || !strings.Contains(w.Body.String(), `"status":"queued"`) {
+		t.Fatalf("second: %d %s", w.Code, w.Body)
+	}
+	w := hookPost(f.svc, "/hooks/block", "", `"third"`, nil)
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("third: %d %s, Retry-After %q", w.Code, w.Body, w.Header().Get("Retry-After"))
+	}
+	release()
+	if got := statuses(f.waitRuns("block", 2)); got != "ok ok" {
+		t.Errorf("statuses %q: the refused post must store no run", got)
 	}
 }

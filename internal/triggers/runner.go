@@ -15,12 +15,20 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
-// DefaultMaxRuns is how many runs execute at once when config.yaml does
-// not say.
-const DefaultMaxRuns = 8
+// Defaults when config.yaml does not say: how many runs execute at once,
+// and how many firings of one workflow may wait with overlap: queue.
+const (
+	DefaultMaxRuns  = 8
+	DefaultMaxQueue = 100
+)
 
-// ErrStopping is returned by Fire once Stop has begun.
-var ErrStopping = errors.New("onq is stopping")
+// Errors from Fire. Nothing is stored for them: the sender can try again
+// (a webhook) or the item is offered again next time (a poll).
+var (
+	ErrStopping  = errors.New("onq is stopping")
+	ErrQueueFull = errors.New("too many runs of this workflow are waiting")
+	ErrBusy      = errors.New("a run of this workflow is still going (overlap: skip)")
+)
 
 // Runner starts runs for triggers through the same engine call and the
 // same recorder as `onq run`. It keeps each workflow's overlap rule and
@@ -31,6 +39,7 @@ type Runner struct {
 	log   *Logger
 	clock engine.Clock // nil: the real clock
 	slots chan struct{}
+	queue int // the most firings of one workflow that may wait
 
 	ctx    context.Context // runs stop when it is cancelled
 	cancel context.CancelFunc
@@ -58,20 +67,27 @@ type firing struct {
 	id      int64
 }
 
-// Fired says what became of a firing: its run id, and out.Running or
-// out.Skipped.
+// Queued is the status Fire gives a firing waiting its turn; the run is
+// stored as running meanwhile.
+const Queued = "queued"
+
+// Fired says what became of a firing: its run id, and out.Running, Queued
+// or out.Skipped.
 type Fired struct {
 	ID     int64  `json:"run_id"`
 	Status string `json:"status"`
 }
 
-// NewRunner returns a Runner; maxRuns below 1 means DefaultMaxRuns.
-func NewRunner(db *store.DB, m *mcp.Manager, sec secrets.Store, log *Logger, clock engine.Clock, maxRuns int) *Runner {
+// NewRunner returns a Runner; maxRuns or maxQueue below 1 means the default.
+func NewRunner(db *store.DB, m *mcp.Manager, sec secrets.Store, log *Logger, clock engine.Clock, maxRuns, maxQueue int) *Runner {
 	if maxRuns < 1 {
 		maxRuns = DefaultMaxRuns
 	}
+	if maxQueue < 1 {
+		maxQueue = DefaultMaxQueue
+	}
 	ctx, cancel := context.WithCancel(mcp.WithManager(context.Background(), m))
-	return &Runner{db: db, mcp: m, log: log, clock: clock, slots: make(chan struct{}, maxRuns),
+	return &Runner{db: db, mcp: m, log: log, clock: clock, slots: make(chan struct{}, maxRuns), queue: maxQueue,
 		ctx: ctx, cancel: cancel, sec: sec, busy: map[string]*busy{}}
 }
 
@@ -90,7 +106,10 @@ func (r *Runner) now() time.Time {
 }
 
 // Fire starts a run of wf, or queues or skips it as wf.Overlap says, and
-// returns at once. kind is the trigger: schedule, webhook or poll.
+// returns at once. kind is the trigger: schedule, webhook or poll. A firing
+// that cannot run now is stored as a skipped run for a schedule, and for a
+// webhook with overlap: skip; otherwise Fire stores nothing and returns
+// ErrBusy or ErrQueueFull.
 func (r *Runner) Fire(wf *workflow.Workflow, kind string, payload any) (Fired, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -103,14 +122,21 @@ func (r *Runner) Fire(wf *workflow.Workflow, kind string, payload any) (Fired, e
 		b = &busy{}
 		r.busy[wf.Slug] = b
 	}
-	reason := ""
+	reason, full := "", false
 	switch {
 	case b.active == 0 || wf.Overlap == workflow.OverlapAllow:
-	case wf.Overlap == workflow.OverlapQueue && len(b.queue) < workflow.MaxQueue:
+	case wf.Overlap == workflow.OverlapQueue && len(b.queue) < r.queue:
 	case wf.Overlap == workflow.OverlapQueue:
-		reason = fmt.Sprintf("%d runs of this workflow are already waiting (overlap: queue)", workflow.MaxQueue)
+		reason, full = fmt.Sprintf("%d runs of this workflow are already waiting (overlap: queue)", r.queue), true
 	default:
 		reason = "the previous run of this workflow is still going (overlap: skip)"
+	}
+	if reason != "" && (kind == workflow.Poll || (kind == workflow.Webhook && full)) {
+		r.log.Log("not-fired", "workflow", wf.Slug, "trigger", kind, "reason", reason)
+		if full {
+			return Fired{}, ErrQueueFull
+		}
+		return Fired{}, ErrBusy
 	}
 	if reason != "" {
 		id, err := rec.Skipped(wf.Slug, payload, r.now(), reason)
@@ -128,7 +154,7 @@ func (r *Runner) Fire(wf *workflow.Workflow, kind string, payload any) (Fired, e
 	if b.active > 0 && wf.Overlap == workflow.OverlapQueue {
 		b.queue = append(b.queue, f)
 		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
-		return Fired{id, out.Running}, nil
+		return Fired{id, Queued}, nil
 	}
 	b.active++
 	r.start(f)

@@ -447,7 +447,7 @@ func TestOverlapAndCatchUp(t *testing.T) {
 		catchUp bool
 		err     string
 	}{
-		{"", OverlapSkip, false, ""},
+		{"", OverlapSkip, false, ""}, // a schedule skips by default
 		{"overlap: queue\n", OverlapQueue, false, ""},
 		{"overlap: allow\ncatch_up: true\n", OverlapAllow, true, ""},
 		{"overlap: sometimes\n", "", false, "overlap: must be skip, queue or allow"},
@@ -463,6 +463,12 @@ func TestOverlapAndCatchUp(t *testing.T) {
 		}
 		if len(errs) > 0 || wf.Overlap != c.overlap || wf.CatchUp != c.catchUp {
 			t.Errorf("%q: %v %q %v", c.src, errs, wf.Overlap, wf.CatchUp)
+		}
+	}
+	for _, on := range []string{"webhook:\n    path: /hooks/x", "poll:\n    url: https://example.com\n    every: 1m\n    items: ${response.body}"} {
+		wf, errs := Parse("x.yaml", []byte("name: x\non:\n  "+on+"\nsteps:\n  - name: a\n    stop: done\n"), nil)
+		if len(errs) > 0 || wf.Overlap != OverlapQueue {
+			t.Errorf("%s: overlap %q by default, want queue (%v)", on, wf.Overlap, errs)
 		}
 	}
 	_, errs := Parse("x.yaml", []byte("catch_up: true\nname: x\non:\n  webhook:\n    path: /hooks/x\nsteps:\n  - name: a\n    stop: done\n"), nil)

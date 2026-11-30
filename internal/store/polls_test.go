@@ -23,6 +23,11 @@ func TestPollSeen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, h := range fresh {
+			if err := db.MarkSeen("feed", h, now); err != nil {
+				t.Fatal(err)
+			}
+		}
 		return fresh
 	}
 	if got := step("a", "b"); got != nil {
@@ -33,6 +38,13 @@ func TestPollSeen(t *testing.T) {
 	}
 	if got := step(); got != nil {
 		t.Fatalf("an empty poll fired %v", got)
+	}
+	// An item returned but not marked (its run could not fire) comes back.
+	if fresh, _ := db.PollSeen("feed", []string{"a", "x"}, now); !reflect.DeepEqual(fresh, []string{"x"}) {
+		t.Fatalf("got %v, want [x]", fresh)
+	}
+	if got := step("x"); !reflect.DeepEqual(got, []string{"x"}) {
+		t.Fatalf("an unmarked item: got %v, want [x]", got)
 	}
 	// Across a reopen, as after a restart.
 	db.Close()
@@ -61,16 +73,27 @@ func TestPollSeenIsBounded(t *testing.T) {
 	db.PollSeen("feed", nil, now)
 	for i := 0; i < 3; i++ {
 		now = now.Add(time.Minute)
-		if _, err := db.PollSeen("feed", batch(i*600, 600), now); err != nil {
+		fresh, err := db.PollSeen("feed", batch(i*600, 600), now)
+		if err != nil {
 			t.Fatal(err)
 		}
+		for _, h := range fresh {
+			db.MarkSeen("feed", h, now)
+		}
 	}
+	// The bound is applied when the next poll starts.
+	db.PollSeen("feed", nil, now.Add(time.Second))
 	var n int
 	db.db.QueryRow(`SELECT count(*) FROM poll_seen WHERE workflow = 'feed'`).Scan(&n)
 	if n != MaxSeen {
 		t.Errorf("kept %d hashes, want %d", n, MaxSeen)
 	}
 	// A response larger than the bound keeps every item in it.
+	now = now.Add(time.Minute)
+	fresh, _ := db.PollSeen("feed", batch(0, 1500), now)
+	for _, h := range fresh {
+		db.MarkSeen("feed", h, now)
+	}
 	now = now.Add(time.Minute)
 	db.PollSeen("feed", batch(0, 1500), now)
 	db.db.QueryRow(`SELECT count(*) FROM poll_seen WHERE workflow = 'feed'`).Scan(&n)

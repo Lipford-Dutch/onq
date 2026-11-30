@@ -54,7 +54,7 @@ Rules this gives the format (M1):
 | 7 | Retries with backoff, per-step timeout, re-run a failed run | v1 | M2 | |
 | 8 | Secrets by name, from a file or the environment; redacted in history and logs | v1 | M2 | |
 | 9 | Triggers: schedule (cron), webhook, HTTP poll for new items | v1 | M3 | `serve` runs them |
-| 10 | No overlapping runs of one workflow unless it asks for them | v1 | M3 | |
+| 10 | No overlapping runs of one workflow unless it asks for them | v1 | M3 | `overlap: skip \| queue \| allow`. A schedule skips by default; a webhook or a poll queues, so no event is lost |
 | 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1 | M4 | The connector story. Servers in `config.yaml`; `onq mcp list` |
 | 12 | Web UI: workflows, runs, a run's steps, re-run | v1 | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests |
 | 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1 | M6 | |
@@ -320,9 +320,18 @@ The maintainers' decisions. None is open.
      `127.0.0.1:8377`, overridden by `--listen`. One `serve` owns a data
      folder through a locked `serve.lock`; a second refuses and names the
      first's pid. `onq run` beside it is allowed.
-   - Overlap is one workflow-level key, `overlap: skip | queue | allow`,
-     default `skip`. A skipped firing is stored as a `skipped` run with the
-     reason in its error. A queue holds at most 10; past that, skipped.
+   - Overlap is one workflow-level key, `overlap: skip | queue | allow`.
+     Changed in review on 2026-11-30: the default depends on the trigger. A
+     schedule defaults to `skip` (its next tick comes anyway); a webhook or
+     a poll defaults to `queue`, since skipping lost events (two form posts
+     in the same second lost one, and a skipped poll item never came back).
+     A queue holds `max_queue` (config, default 100) per workflow. When a
+     firing cannot run: a schedule's is stored as a `skipped` run with the
+     reason; a webhook with `overlap: skip` is stored as `skipped` and
+     answered 202 `"skipped"`, and one past a full queue is answered 429
+     with `Retry-After` and nothing stored, so no request can fill the
+     history; a poll item is neither fired nor marked seen, so the next poll
+     offers it again.
    - `catch_up: true` (schedule only) fires one run on start for the first
      time missed since the last scheduled run; by default nothing is replayed.
    - A webhook secret travels as-is in the `X-OnQ-Secret` header, compared
@@ -330,11 +339,12 @@ The maintainers' decisions. None is open.
      which not all can do for an HMAC signature. `authorization`,
      `proxy-authorization`, `cookie` and the secret header are dropped from
      the stored payload. Bodies are capped at 1 MiB (413).
-   - A webhook answers 202 with `{"run_id", "status"}` at once: the run is
-     stored as `running` when it fires, so a queued firing has its id too.
+   - A webhook answers 202 with `{"run_id", "status"}` at once, `status`
+     being `running`, `queued` or `skipped`: the run is stored as `running`
+     when it fires, so a queued firing has its id too.
    - A poll item is "seen" by the SHA-256 of its JSON with sorted keys; no
-     key expression. The first poll records and fires nothing. Items are
-     marked seen as their runs are fired.
+     key expression. The first poll records and fires nothing. An item is
+     marked seen only once its run is fired.
    - Schedule days follow cron: when day of month and day of week are both
      set, either matches. A time a daylight-saving change skips does not
      fire; one it repeats fires once, the first time.

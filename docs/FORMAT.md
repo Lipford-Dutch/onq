@@ -38,7 +38,7 @@ A file has these keys:
 | `name` | yes | A short title, as text. |
 | `on` | yes | The one trigger that starts a run. |
 | `steps` | yes | The steps, run in order, one at a time. At least one. |
-| `overlap` | no | What happens when the workflow fires while a run of it is still going: `skip` (the default), `queue` or `allow`. See Overlap and catch-up. |
+| `overlap` | no | What happens when the workflow fires while a run of it is still going: `skip`, `queue` or `allow`. Default: `skip` for a schedule, `queue` for a webhook or a poll. See Overlap and catch-up. |
 | `catch_up` | no | `true` asks a schedule for one run on start for the times it missed while OnQ was stopped. Default `false`. |
 
 Rules that apply everywhere:
@@ -92,12 +92,13 @@ exactly that. It answers at once, without waiting for the run:
 
 | Status | When |
 |---|---|
-| `202` | The run started, or was queued or skipped (see Overlap and catch-up). The body is `{"run_id": 12, "status": "running"}`, or `"skipped"`. |
+| `202` | The run is stored. The body is `{"run_id": 12, "status": "running"}`; `"queued"` when it waits for a run of the same workflow to end; `"skipped"` when the workflow has `overlap: skip` and a run of it is going. |
 | `400` | The body says it is JSON and is not. |
 | `401` | The workflow has a `secret` and the `X-OnQ-Secret` header is missing or wrong. No run is stored. |
 | `404` | No workflow listens on the path. |
 | `405` | The path is known but the method is not `POST`. |
 | `413` | The body is over 1 MiB. |
+| `429` | The workflow's queue is full (`max_queue` in `config.yaml`). Nothing is stored; the `Retry-After` header says how many seconds to wait before sending again. |
 
 ```text
 curl -X POST http://127.0.0.1:8377/hooks/new-lead \
@@ -125,19 +126,25 @@ workflow, or every item of the latest response when it held more.
   is not what `items` expects) is logged and tried again at the next
   interval; it marks nothing seen.
 - An item is marked seen when its run is fired, so it fires once even if
-  OnQ stops while the run goes.
+  OnQ stops while the run goes. An item that is not fired, because the
+  workflow's queue is full or it has `overlap: skip` and a run is going,
+  is not marked seen: the next poll offers it again. Nothing is stored
+  for it.
 - The record is by workflow slug: editing the file keeps it, renaming the
   file starts again with a first poll.
 
 ### Overlap and catch-up
 
-By default a workflow does not overlap itself. `overlap` says what happens
-when it fires while a run of it is still going:
+A workflow does not overlap itself unless it asks to. `overlap` says what
+happens when it fires while a run of it is still going. The default
+depends on the trigger: a schedule skips, because its next time comes
+anyway; a webhook or a poll queues, because each firing is an event that
+would otherwise be lost. Setting `overlap` always wins.
 
 | `overlap` | What happens to the new firing |
 |---|---|
-| `skip` (default) | It is stored as a `skipped` run, with the reason as its error. Nothing fires silently. |
-| `queue` | It waits, stored as `running`, and starts when the run before it ends. At most 10 wait; a firing past that is stored as `skipped`. |
+| `skip` | A schedule's or a webhook's firing is stored as a `skipped` run, with the reason as its error. A poll's item is not fired and not marked seen: `skip` on a poll means "try this item again next time", not "drop it". |
+| `queue` | It waits, stored as `running`, and starts when the runs before it have ended, in the order they fired. At most `max_queue` (default 100) wait per workflow. Past that, a schedule's firing is stored as `skipped`, a webhook is answered `429` with nothing stored, and a poll's item is offered again next time. |
 | `allow` | It starts at once, beside the other. |
 
 A schedule does not replay times it missed while OnQ was stopped. With
@@ -486,6 +493,7 @@ time=2026-11-30T09:00:00.470Z event=finished workflow=new-lead run=12 status=ok 
 |---|---|---|
 | `listen` | `127.0.0.1:8377` | The address to listen on. `--listen` wins over it. |
 | `max_runs` | `8` | How many runs execute at once, across every workflow; more wait their turn. |
+| `max_queue` | `100` | How many firings of one workflow may wait with `overlap: queue`. |
 | `shutdown_grace` | `30s` | How long running steps get to finish when `serve` is stopped. |
 
 OnQ speaks plain HTTP. To take webhooks from the internet, put it behind a

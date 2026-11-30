@@ -19,6 +19,9 @@ import (
 // SecretHeader carries a webhook's shared secret.
 const SecretHeader = "X-OnQ-Secret"
 
+// retryAfter is the Retry-After, in seconds, of a 429 for a full queue.
+const retryAfter = "5"
+
 // MaxBody is the largest webhook body accepted; a larger one is 413.
 const MaxBody = 1 << 20
 
@@ -65,6 +68,11 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fired, err := s.runner.Fire(wf, workflow.Webhook, payload)
+	if errors.Is(err, ErrQueueFull) {
+		w.Header().Set("Retry-After", retryAfter)
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error() + "; try again later"})
+		return
+	}
 	if errors.Is(err, ErrStopping) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return

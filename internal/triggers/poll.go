@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -29,8 +30,10 @@ func (s *Service) poll(ctx context.Context, wf *workflow.Workflow) {
 }
 
 // pollOnce fetches once and fires one run per item not seen before, in the
-// order the list gives them; it returns how many it fired. A failed fetch
-// marks nothing seen. The first poll of a workflow fires nothing.
+// order the list gives them; it returns how many it fired. An item is
+// marked seen only once its run has fired, so a failed fetch, or an item
+// the overlap rule turns away, is offered again next time. The first poll
+// of a workflow fires nothing.
 func (s *Service) pollOnce(ctx context.Context, wf *workflow.Workflow) (int, error) {
 	t := wf.Trigger
 	vars := workflow.Vars{Secrets: s.secrets()}
@@ -73,10 +76,22 @@ func (s *Service) pollOnce(ctx context.Context, wf *workflow.Workflow) (int, err
 	if len(fresh) > 0 {
 		s.log.Log("polled", "workflow", wf.Slug, "items", len(items), "new", len(fresh))
 	}
+	fired := 0
 	for _, h := range fresh {
-		s.fire(wf, workflow.Poll, map[string]any{"item": byHash[h]})
+		if _, err := s.runner.Fire(wf, workflow.Poll, map[string]any{"item": byHash[h]}); err != nil {
+			// Not marked seen: this item and the ones after it are offered
+			// again by the next poll.
+			if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrQueueFull) && !errors.Is(err, ErrStopping) {
+				s.log.Log("fire-failed", "workflow", wf.Slug, "trigger", workflow.Poll, "error", err)
+			}
+			break
+		}
+		fired++
+		if err := s.opts.DB.MarkSeen(wf.Slug, h, s.clock.Now()); err != nil {
+			return fired, fmt.Errorf("history: %v", err)
+		}
 	}
-	return len(fresh), nil
+	return fired, nil
 }
 
 // itemHash is how a poll knows an item: the SHA-256 of its JSON, with map

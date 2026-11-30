@@ -137,7 +137,7 @@ func (p *parser) workflow(root *steps.Node) {
 	} else {
 		p.add("", "steps", root.Line, "is required: a list of steps")
 	}
-	p.wf.Overlap = OverlapSkip
+	p.wf.Overlap = DefaultOverlap(p.wf.Trigger.Kind)
 	if n, ok := root.Map["overlap"]; ok {
 		if s, ok := n.Value.(string); ok && n.Kind == steps.ScalarNode && contains(overlaps, s) {
 			p.wf.Overlap = s

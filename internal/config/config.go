@@ -24,6 +24,7 @@ type Config struct {
 	// M3: serve. Zero values mean the defaults below.
 	Listen        string `yaml:"listen"`         // the address serve listens on
 	MaxRuns       int    `yaml:"max_runs"`       // how many runs execute at once
+	MaxQueue      int    `yaml:"max_queue"`      // how many firings of one workflow may wait
 	ShutdownGrace string `yaml:"shutdown_grace"` // how long running steps get to finish on stop
 }
 
@@ -55,12 +56,16 @@ func Load(dir string) (Config, error) {
 const (
 	DefaultListen        = "127.0.0.1:8377"
 	DefaultMaxRuns       = 8
+	DefaultMaxQueue      = 100
 	DefaultShutdownGrace = 30 * time.Second
 )
 
 func (c *Config) checkServe() error {
 	if c.MaxRuns < 0 {
 		return fmt.Errorf("max_runs: must be 1 or more")
+	}
+	if c.MaxQueue < 0 {
+		return fmt.Errorf("max_queue: must be 1 or more")
 	}
 	if c.ShutdownGrace != "" {
 		if d, err := time.ParseDuration(c.ShutdownGrace); err != nil || d < 0 {
@@ -84,6 +89,14 @@ func (c Config) Runs() int {
 		return DefaultMaxRuns
 	}
 	return c.MaxRuns
+}
+
+// Queue is max_queue, or DefaultMaxQueue.
+func (c Config) Queue() int {
+	if c.MaxQueue == 0 {
+		return DefaultMaxQueue
+	}
+	return c.MaxQueue
 }
 
 // Grace is shutdown_grace, or DefaultShutdownGrace.

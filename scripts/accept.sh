@@ -235,6 +235,8 @@ hook() {
   printf 'name: Hello hook\non:\n  webhook:\n    path: %s\n    secret: hook_token\nsteps:\n  - name: say\n    command:\n      argv: [echo, "%s ${trigger.body.word}"]\n' "$1" "$2" >"$srv/workflows/hello.yaml"
 }
 hook /hooks/hello v1
+# burst keeps the default overlap for a webhook: queue.
+printf 'name: Burst\non:\n  webhook:\n    path: /hooks/burst\nsteps:\n  - name: say\n    command:\n      argv: [echo, "n ${trigger.body.word}"]\n' >"$srv/workflows/burst.yaml"
 "$bin" --data "$srv" serve --listen 127.0.0.1:0 2>"$scratch/serve.log" &
 serve_pid=$!
 # wait_for <tries of 0.1s> <command...>: retry until the command succeeds.
@@ -249,7 +251,7 @@ wait_for() {
 wait_for 100 grep -q 'event=listening' "$scratch/serve.log"
 base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve.log" | head -n 1)"
 wait_for 100 curl -fsS "$base/healthz"
-curl -fsS "$base/healthz" | grep -q '"workflows":1'
+curl -fsS "$base/healthz" | grep -q '"workflows":2'
 # post <path> <secret> <word>: prints the status code; the body goes to post.json.
 post() {
   curl -sS -o "$scratch/post.json" -w '%{http_code}' -X POST "$base$1" \
@@ -268,7 +270,20 @@ wait_for 100 run_ok "$id"
 # A wrong or missing secret is 401 and creates no run.
 test "$(post /hooks/hello wrong-secret two)" = 401
 test "$(post /hooks/hello '' two)" = 401
-test "$("$bin" --data "$srv" runs --json | grep -o '"id":' | wc -l | tr -d ' ')" -eq 1
+test "$("$bin" --data "$srv" runs hello --json | grep -o '"id":' | wc -l | tr -d ' ')" -eq 1
+# Ten webhooks at once to a workflow with the default overlap all run, one
+# after another, and none is skipped.
+pids=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$base/hooks/burst" -H 'Content-Type: application/json' \
+    -d "{\"word\": \"$i\"}" >>"$scratch/burst.txt" &
+  pids="$pids $!"
+done
+for p in $pids; do wait "$p"; done
+test "$(grep -c '^202$' "$scratch/burst.txt")" -eq 10
+burst_ok() { test "$("$bin" --data "$srv" runs burst --json | grep -o '"status":"ok"' | wc -l | tr -d ' ')" -eq 10; }
+wait_for 100 burst_ok
+if "$bin" --data "$srv" runs burst --json | grep -q '"status":"skipped"'; then echo "a burst webhook was skipped"; exit 1; fi
 # An unknown path is 404.
 test "$(post /hooks/nope "$ONQ_SECRET_HOOK_TOKEN" x)" = 404
 # Editing the workflow while serve runs takes effect: the new path answers.

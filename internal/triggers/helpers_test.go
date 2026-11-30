@@ -167,6 +167,7 @@ type fixture struct {
 	clock *fakeClock
 	log   *syncBuffer
 	svc   *Service
+	queue int // max_queue; 0 for the default
 }
 
 func newFixture(t *testing.T, files map[string]string) *fixture {
@@ -193,8 +194,15 @@ func (f *fixture) service() *Service {
 	return New(Options{
 		Dir: filepath.Join(f.dir, "workflows"), DB: f.db, MCP: mcp.NewManager(nil, testSecrets),
 		Log: NewLogger(f.log, secrets.NewRedactor(testSecrets)), Secrets: testSecrets,
-		Clock: f.clock, ScanEvery: time.Hour,
+		Clock: f.clock, ScanEvery: time.Hour, MaxQueue: f.queue,
 	})
+}
+
+// withQueue sets max_queue for a Service not started yet.
+func (f *fixture) withQueue(n int) *fixture {
+	f.queue = n
+	f.svc = f.service()
+	return f
 }
 
 func (f *fixture) write(name, src string) {

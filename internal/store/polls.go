@@ -10,9 +10,11 @@ import (
 // latest response held more: then it keeps every one of those.
 const MaxSeen = 1000
 
-// PollSeen records the hashes of the items one poll returned and returns
-// those not seen before, in order. On a workflow's first poll it records
-// them all and returns none, so adding a workflow does not flood.
+// PollSeen notes the items one poll returned that were seen before and
+// returns the others, in order, without marking them: the caller marks
+// each with MarkSeen once its run has fired, so one that cannot fire now
+// is offered again. On a workflow's first poll it marks them all and
+// returns none, so adding a workflow does not flood.
 func (d *DB) PollSeen(workflow string, hashes []string, now time.Time) ([]string, error) {
 	tx, err := d.db.Begin()
 	if err != nil {
@@ -38,11 +40,14 @@ func (d *DB) PollSeen(workflow string, hashes []string, now time.Time) ([]string
 		if n, _ := res.RowsAffected(); n > 0 {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO poll_seen (workflow, item, seen) VALUES (?, ?, ?)`, workflow, h, at); err != nil {
-			return nil, err
-		}
 		if primed {
-			fresh = append(fresh, h)
+			if !contains(fresh, h) {
+				fresh = append(fresh, h)
+			}
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO poll_seen (workflow, item, seen) VALUES (?, ?, ?)`, workflow, h, at); err != nil {
+			return nil, err
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM poll_seen WHERE workflow = ? AND item NOT IN
@@ -51,6 +56,22 @@ func (d *DB) PollSeen(workflow string, hashes []string, now time.Time) ([]string
 		return nil, err
 	}
 	return fresh, tx.Commit()
+}
+
+// MarkSeen marks one item's hash seen, once its run has fired.
+func (d *DB) MarkSeen(workflow, hash string, now time.Time) error {
+	_, err := d.db.Exec(`INSERT INTO poll_seen (workflow, item, seen) VALUES (?, ?, ?)
+		ON CONFLICT (workflow, item) DO UPDATE SET seen = excluded.seen`, workflow, hash, formatTime(now))
+	return err
+}
+
+func contains(list []string, s string) bool {
+	for _, e := range list {
+		if e == s {
+			return true
+		}
+	}
+	return false
 }
 
 // LastStarted is when the newest run of a workflow fired by trigger
