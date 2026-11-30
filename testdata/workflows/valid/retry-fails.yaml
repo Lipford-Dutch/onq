@@ -1,0 +1,17 @@
+name: A step that keeps failing
+on:
+  webhook:
+    path: /hooks/retry
+steps:
+  - name: flaky
+    retry:
+      attempts: 3
+      delay: 2s
+      backoff: exponential
+      max_delay: 1m
+    timeout: 10s
+    command:
+      argv: [sh, -c, "echo still down >&2; exit 1"]
+  - name: never
+    command:
+      argv: [echo, not reached]

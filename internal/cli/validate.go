@@ -47,7 +47,10 @@ func runValidate(c *Context) int {
 	}
 	report := validateReport{OK: true, Workflows: []string{}, Errors: []workflow.Error{}}
 	p := c.Out()
-	store := c.Secrets()
+	store, code := c.Secrets()
+	if code != exit.OK {
+		return code
+	}
 	for _, f := range files {
 		wf, errs := workflow.LoadFile(f, store)
 		report.Workflows = append(report.Workflows, wf.File)

@@ -16,11 +16,13 @@ var version string
 func main() {
 	info, _ := debug.ReadBuildInfo()
 	os.Exit(cli.Run(os.Args[1:], cli.Env{
-		Stdout:   os.Stdout,
-		Stderr:   os.Stderr,
-		Getenv:   os.Getenv,
-		Environ:  os.Environ,
-		Version:  cli.ResolveVersion(version, info),
-		Terminal: out.IsTerminal(os.Stdout),
+		Stdin:         os.Stdin,
+		StdinTerminal: out.IsTerminal(os.Stdin),
+		Stdout:        os.Stdout,
+		Stderr:        os.Stderr,
+		Getenv:        os.Getenv,
+		Environ:       os.Environ,
+		Version:       cli.ResolveVersion(version, info),
+		Terminal:      out.IsTerminal(os.Stdout),
 	}))
 }

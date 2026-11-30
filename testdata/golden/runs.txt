@@ -1,0 +1,5 @@
+STATUS   RUN  WORKFLOW       STARTED                TOOK  TRIGGER
+skipped    4  early-stop     2026-11-30 09:00:00   0.03s  manual
+ok         3  secret-echo    2026-11-30 09:00:00   0.07s  manual
+failed     2  retry-fails    2026-11-30 09:00:00   6.07s  manual
+failed     1  command-fails  2026-11-30 09:00:00   0.05s  manual

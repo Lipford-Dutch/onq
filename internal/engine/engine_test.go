@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,12 +43,22 @@ func (shout) Run(ctx context.Context, raw any) (any, error) {
 
 func init() { steps.Register("shout", shout{}) }
 
-// tickClock moves one second every time it is read.
-type tickClock struct{ t time.Time }
+// tickClock moves one second every time it is read, and notes each wait
+// without spending it.
+type tickClock struct {
+	t      time.Time
+	sleeps []time.Duration
+}
 
 func (c *tickClock) Now() time.Time {
 	c.t = c.t.Add(time.Second)
 	return c.t
+}
+
+func (c *tickClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.sleeps = append(c.sleeps, d)
+	c.t = c.t.Add(d)
+	return ctx.Err()
 }
 
 // events records what the engine reports, as one line per event.
@@ -191,5 +206,140 @@ func TestCancelledRun(t *testing.T) {
 	res := Run(ctx, load(t, head+"  - name: a\n    shout: {text: x}\n"), nil, Options{})
 	if res.Status != out.Failed || !strings.Contains(res.Error, "stopped") {
 		t.Errorf("status %s error %q", res.Status, res.Error)
+	}
+}
+
+// flaky fails the first fail_times attempts for each key, then succeeds.
+type flaky struct {
+	mu    sync.Mutex
+	tries map[string]int
+}
+
+func (*flaky) Check(cfg *steps.Node) []steps.FieldError {
+	return steps.CheckMap(cfg, map[string]steps.Field{"key": {Type: steps.Text, Required: true}, "fail_times": {Type: steps.Int, Required: true}})
+}
+
+func (*flaky) Outputs() map[string]steps.Type { return map[string]steps.Type{"tries": steps.Int} }
+
+func (f *flaky) Run(_ context.Context, raw any) (any, error) {
+	in := raw.(map[string]any)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := in["key"].(string)
+	f.tries[key]++
+	if int64(f.tries[key]) <= in["fail_times"].(int64) {
+		return nil, fmt.Errorf("try %d failed", f.tries[key])
+	}
+	return map[string]any{"tries": int64(f.tries[key])}, nil
+}
+
+func init() { steps.Register("flaky", &flaky{tries: map[string]int{}}) }
+
+func TestRetries(t *testing.T) {
+	cases := []struct {
+		name   string
+		retry  string
+		fails  int
+		status string
+		want   []string
+		sleeps []time.Duration
+	}{
+		{"fails twice then succeeds", "{attempts: 3, delay: 2s}", 2, out.OK,
+			[]string{"failed 1/3 try 1 failed", "failed 2/3 try 2 failed", "ok 3/3 "}, []time.Duration{2 * time.Second, 2 * time.Second}},
+		{"exhausts its retries", "{attempts: 3}", 5, out.Failed,
+			[]string{"failed 1/3 try 1 failed", "failed 2/3 try 2 failed", "failed 3/3 try 3 failed"}, []time.Duration{time.Second, time.Second}},
+		{"exponential backoff with a cap", "{attempts: 5, delay: 1s, backoff: exponential, max_delay: 5s}", 4, out.OK,
+			[]string{"failed 1/5 try 1 failed", "failed 2/5 try 2 failed", "failed 3/5 try 3 failed", "failed 4/5 try 4 failed", "ok 5/5 "},
+			[]time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second}},
+		{"no retry key is one attempt", "", 1, out.Failed, []string{"failed 1/1 try 1 failed"}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			retry := ""
+			if c.retry != "" {
+				retry = "    retry: " + c.retry + "\n"
+			}
+			src := fmt.Sprintf("%s  - name: a\n%s    flaky: {key: %q, fail_times: %d}\n", head, retry, c.name, c.fails)
+			var ev events
+			clock := &tickClock{}
+			res := Run(context.Background(), load(t, src), nil, Options{Clock: clock, Recorder: &ev})
+			var got []string
+			for _, s := range res.Steps {
+				got = append(got, fmt.Sprintf("%s %d/%d %s", s.Status, s.Attempt, s.Attempts, s.Error))
+			}
+			if res.Status != c.status || !reflect.DeepEqual(got, c.want) {
+				t.Errorf("status %s attempts\n%s\nwant %s\n%s", res.Status, strings.Join(got, "\n"), c.status, strings.Join(c.want, "\n"))
+			}
+			if !reflect.DeepEqual(clock.sleeps, c.sleeps) {
+				t.Errorf("waits %v, want %v", clock.sleeps, c.sleeps)
+			}
+			if len(ev) != len(c.want)+2 {
+				t.Errorf("the recorder was told %d events, want one per attempt: %v", len(ev), ev)
+			}
+		})
+	}
+}
+
+func TestRetryNotAfterResolveError(t *testing.T) {
+	src := head + "  - name: a\n    retry: {attempts: 3}\n    shout:\n      text: ${trigger.missing}\n"
+	res := Run(context.Background(), load(t, src), nil, Options{Clock: &tickClock{}})
+	if len(res.Steps) != 1 || res.Status != out.Failed {
+		t.Errorf("an expression error was retried: %+v", res.Steps)
+	}
+}
+
+func TestTimeoutKillsAndRetries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	pids := filepath.Join(t.TempDir(), "pids")
+	// The shell starts a child that would outlive it if only the shell were killed.
+	src := fmt.Sprintf(`%s  - name: slow
+    timeout: 300ms
+    retry: {attempts: 2, delay: 1s}
+    command:
+      shell: sleep 30 & echo $! >> %s; wait
+`, head, pids)
+	clock := &tickClock{}
+	began := time.Now()
+	res := Run(context.Background(), load(t, src), nil, Options{Clock: clock})
+	if took := time.Since(began); took > 10*time.Second {
+		t.Fatalf("took %s; the timeout did not stop the step", took)
+	}
+	if res.Status != out.Failed || len(res.Steps) != 2 {
+		t.Fatalf("status %s, %d attempts", res.Status, len(res.Steps))
+	}
+	for _, s := range res.Steps {
+		if !strings.Contains(s.Error, "timed out after 300ms") {
+			t.Errorf("attempt %d error %q", s.Attempt, s.Error)
+		}
+	}
+	b, err := os.ReadFile(pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Fields(string(b))
+	if len(lines) != 2 {
+		t.Fatalf("want 2 attempts to have started sleep, got %q", b)
+	}
+	for _, l := range lines {
+		pid, _ := strconv.Atoi(l)
+		deadline := time.Now().Add(5 * time.Second)
+		for processAlive(pid) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if processAlive(pid) {
+			t.Errorf("sleep %d outlived the timeout", pid)
+		}
+	}
+}
+
+func TestCancelDuringBackoffStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	src := head + "  - name: a\n    retry: {attempts: 3}\n    flaky: {key: cancel, fail_times: 5}\n"
+	res := Run(ctx, load(t, src), nil, Options{Clock: &tickClock{}})
+	if len(res.Steps) != 1 || res.Status != out.Failed {
+		t.Errorf("a stopped run kept retrying: %d attempts", len(res.Steps))
 	}
 }

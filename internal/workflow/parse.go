@@ -378,11 +378,12 @@ func (p *parser) stepShape(i int, n *steps.Node) *Step {
 func (p *parser) retry(label string, n *steps.Node) *Retry {
 	p.fieldErrs(label, "retry", steps.CheckMap(n, map[string]steps.Field{
 		"attempts": {Type: steps.Int, Required: true}, "delay": {Type: steps.Text},
+		"backoff": {Type: steps.Text}, "max_delay": {Type: steps.Text},
 	}), "retry: {attempts: 3, delay: 10s}")
 	if n.Kind != steps.MapNode {
 		return nil
 	}
-	r := &Retry{Delay: time.Second}
+	r := &Retry{Delay: DefaultDelay, Backoff: Fixed, MaxDelay: DefaultMaxDelay}
 	if a, ok := n.Map["attempts"]; ok {
 		if v, ok := a.Value.(int64); ok {
 			if v < 1 || v > maxAttempts {
@@ -393,6 +394,21 @@ func (p *parser) retry(label string, n *steps.Node) *Retry {
 	}
 	if d, ok := n.Map["delay"]; ok {
 		r.Delay = p.duration(label, "retry.delay", d)
+	}
+	if b, ok := n.Map["backoff"]; ok {
+		if s, ok := b.Value.(string); ok && (s == Fixed || s == Exponential) {
+			r.Backoff = s
+		} else if ok {
+			p.add(label, "retry.backoff", b.Line, "%q is not a backoff; write fixed or exponential", s)
+		}
+	}
+	if m, ok := n.Map["max_delay"]; ok {
+		if r.Backoff != Exponential {
+			p.add(label, "retry.max_delay", m.Line, "only applies with backoff: exponential")
+		}
+		if r.MaxDelay = p.duration(label, "retry.max_delay", m); r.MaxDelay > 0 && r.MaxDelay < r.Delay {
+			p.add(label, "retry.max_delay", m.Line, "is shorter than delay")
+		}
 	}
 	return r
 }

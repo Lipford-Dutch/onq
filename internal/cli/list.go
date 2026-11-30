@@ -33,7 +33,10 @@ func runList(c *Context) int {
 	if code != exit.OK {
 		return code
 	}
-	store := c.Secrets()
+	store, code := c.Secrets()
+	if code != exit.OK {
+		return code
+	}
 	entries := []listEntry{}
 	for _, f := range files {
 		wf, errs := workflow.LoadFile(f, store)

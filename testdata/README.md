@@ -9,8 +9,8 @@ The valid fixtures use three secrets, set by the tests and the acceptance:
 
 ## workflows/valid
 
-Each validates. `command-fails`, `secret-echo` and `early-stop` also run
-with no network; the acceptance runs the first two.
+Each validates. `command-fails`, `retry-fails`, `secret-echo` and
+`early-stop` also run with no network; the acceptance runs all four.
 
 - `form-to-chat.yaml`: webhook; an `http` GET, then a POST if it was 200.
 - `webhook-post-json.yaml`: webhook with a secret; POST JSON. FORMAT.md example.
@@ -21,6 +21,8 @@ with no network; the acceptance runs the first two.
 - `http-form.yaml`: a `form` body, `retry`, `timeout`, `allow_failure`.
 - `shell-command.yaml`: `shell` with `dir` and `env`, a literal `$${`.
 - `command-fails.yaml`: the second step exits 3, so the run fails.
+- `retry-fails.yaml`: a step that always fails, tried 3 times with
+  exponential backoff, so the run fails.
 - `secret-echo.yaml`: prints a secret, which must come out redacted.
 - `early-stop.yaml`: stops unless the payload is a lead.
 
@@ -35,3 +37,7 @@ prints for each; rewrite the goldens with `go test ./internal/cli -update`.
 
 - `validate/<name>.json`: `onq validate --json` for each invalid fixture.
 - `list.json`: `onq list --json` for a data folder holding the valid fixtures.
+- `runs.json`, `runs.txt`, `show-2.json`, `show-2.txt`, `show-3.json`: the
+  history after running `command-fails`, `retry-fails`, `secret-echo` and
+  `early-stop` in that order, under the fixed clock `ONQ_TEST_CLOCK` sets;
+  the text ones with local time in UTC.

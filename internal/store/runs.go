@@ -1,0 +1,284 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/engine"
+	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/steps"
+)
+
+// Run is one stored run.
+type Run struct {
+	ID       int64
+	Workflow string
+	Trigger  string // schedule, webhook, poll or manual
+	Status   string
+	Started  time.Time
+	Finished time.Time // zero while running
+	Payload  any       // redacted
+	Error    string
+	RerunOf  int64     // the run this one re-ran; 0 if none
+	Steps    []Attempt // every attempt, in order; filled by Get only
+}
+
+// Attempt is one stored attempt of one step (or a skipped step).
+type Attempt struct {
+	Name     string
+	Kind     string
+	Status   string
+	Attempt  int
+	Attempts int
+	Stopped  bool
+	Started  time.Time
+	Duration time.Duration
+	Input    any // redacted and truncated
+	Output   any
+	Error    string
+}
+
+// Meta is what the store needs about a run that the engine does not know.
+type Meta struct {
+	Trigger string // schedule, webhook, poll or manual
+	RerunOf int64  // 0 unless this run re-runs another
+}
+
+// Recorder stores a run as the engine reports it. Every value passes
+// through the redactor, then is truncated, before it is written.
+type Recorder struct {
+	db   *DB
+	red  *secrets.Redactor
+	meta Meta
+
+	mu  sync.Mutex
+	seq int
+	err error
+}
+
+// Recorder returns a recorder for one run.
+func (d *DB) Recorder(red *secrets.Redactor, meta Meta) *Recorder {
+	return &Recorder{db: d, red: red, meta: meta}
+}
+
+// Err is the first error writing the run, if any.
+func (r *Recorder) Err() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
+}
+
+// RunStarted inserts the run and sets its ID.
+func (r *Recorder) RunStarted(res *engine.Result) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var rerun any
+	if r.meta.RerunOf != 0 {
+		rerun = r.meta.RerunOf
+	}
+	resID, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, payload, rerun_of, pid)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		res.Workflow, r.meta.Trigger, out.Running, formatTime(res.Started), r.encode(res.Payload), rerun, os.Getpid())
+	if err != nil {
+		r.err = fmt.Errorf("history: %v", err)
+		return
+	}
+	res.ID, r.err = resID.LastInsertId()
+}
+
+// StepFinished stores one attempt.
+func (r *Recorder) StepFinished(res *engine.Result, s engine.StepResult) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil || res.ID == 0 {
+		return
+	}
+	r.seq++
+	input, output := "null", "null"
+	if s.Input != nil {
+		input = r.encode(s.Input)
+	}
+	if s.Output != nil {
+		output = r.encode(s.Output)
+	}
+	_, err := r.db.db.Exec(`INSERT INTO step_results
+		(run_id, seq, step, kind, status, attempt, attempts, stopped, started, duration_ns, input, output, error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		res.ID, r.seq, s.Name, s.Kind, s.Status, s.Attempt, s.Attempts, s.Stopped,
+		formatTime(s.Started), int64(s.Duration), input, output, r.text(s.Error))
+	if err != nil {
+		r.err = fmt.Errorf("history: %v", err)
+	}
+}
+
+// RunFinished stores the run's status and end.
+func (r *Recorder) RunFinished(res *engine.Result) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil || res.ID == 0 {
+		return
+	}
+	_, err := r.db.db.Exec(`UPDATE runs SET status = ?, finished = ?, error = ? WHERE id = ?`,
+		res.Status, formatTime(res.Finished), r.text(res.Error), res.ID)
+	if err != nil {
+		r.err = fmt.Errorf("history: %v", err)
+	}
+}
+
+// encode redacts v, truncates it and returns it as JSON.
+func (r *Recorder) encode(v any) string {
+	v = shrink(r.red.Value(v))
+	b, err := json.Marshal(v)
+	if err != nil {
+		b, _ = json.Marshal(r.red.String(fmt.Sprint(v)))
+	}
+	if len(b) > MaxValue {
+		b, _ = json.Marshal(cut(string(b), MaxValue))
+	}
+	return string(b)
+}
+
+// text redacts and truncates one string.
+func (r *Recorder) text(s string) string { return cut(r.red.String(s), MaxText) }
+
+// Sizes past which history keeps only the start of a value (after
+// redaction), with a note of the original size: each text in a step's
+// input, output or a payload, and the whole value as JSON.
+const (
+	MaxText  = 64 << 10
+	MaxValue = 1 << 20
+)
+
+// shrink cuts every long text in a tree of maps and lists.
+func shrink(v any) any {
+	switch t := v.(type) {
+	case string:
+		return cut(t, MaxText)
+	case map[string]any:
+		for k, e := range t {
+			t[k] = shrink(e)
+		}
+	case []any:
+		for i, e := range t {
+			t[i] = shrink(e)
+		}
+	}
+	return v
+}
+
+// cut keeps the first max bytes of s, on a character boundary, and notes
+// the original size.
+func cut(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	n := max
+	for n > 0 && !isRuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + fmt.Sprintf("\n[cut at %s of %s]", size(int64(max)), size(int64(len(s))))
+}
+
+func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
+
+// size prints a byte count short: 812 B, 64 KiB, 1.5 MiB.
+func size(n int64) string {
+	switch {
+	case n < 1<<10:
+		return fmt.Sprintf("%d B", n)
+	case n < 1<<20:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/(1<<10)), ".0") + " KiB"
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/(1<<20)), ".0") + " MiB"
+}
+
+// Runs lists runs newest first, of one workflow or ("") of all, at most limit.
+func (d *DB) Runs(workflow string, limit int) ([]Run, error) {
+	q := `SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of FROM runs`
+	var args []any
+	if workflow != "" {
+		q += ` WHERE workflow = ?`
+		args = append(args, workflow)
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := d.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	runs := []Run{}
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, rows.Err()
+}
+
+// Get returns one run with every attempt of its steps, or ErrNotFound.
+func (d *DB) Get(id int64) (*Run, error) {
+	row := d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of FROM runs WHERE id = ?`, id)
+	r, err := scanRun(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.db.Query(`SELECT step, kind, status, attempt, attempts, stopped, started, duration_ns, input, output, error
+		FROM step_results WHERE run_id = ? ORDER BY seq`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	r.Steps = []Attempt{}
+	for rows.Next() {
+		var a Attempt
+		var started, input, output string
+		var dur int64
+		if err := rows.Scan(&a.Name, &a.Kind, &a.Status, &a.Attempt, &a.Attempts, &a.Stopped, &started, &dur, &input, &output, &a.Error); err != nil {
+			return nil, err
+		}
+		a.Started, a.Duration = parseTime(started), time.Duration(dur)
+		a.Input, a.Output = decode(input), decode(output)
+		r.Steps = append(r.Steps, a)
+	}
+	return &r, rows.Err()
+}
+
+type scanner interface{ Scan(...any) error }
+
+func scanRun(s scanner) (Run, error) {
+	var r Run
+	var started, payload string
+	var finished sql.NullString
+	var rerun sql.NullInt64
+	if err := s.Scan(&r.ID, &r.Workflow, &r.Trigger, &r.Status, &started, &finished, &payload, &r.Error, &rerun); err != nil {
+		return r, err
+	}
+	r.Started, r.RerunOf, r.Payload = parseTime(started), rerun.Int64, decode(payload)
+	if finished.Valid {
+		r.Finished = parseTime(finished.String)
+	}
+	return r, nil
+}
+
+// decode reads stored JSON the way a payload file is read, so a rerun
+// sees the same types.
+func decode(s string) any {
+	v, err := steps.DecodeJSON(strings.NewReader(s))
+	if err != nil {
+		return s
+	}
+	return v
+}

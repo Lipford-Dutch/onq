@@ -111,7 +111,83 @@ if grep -q 'never' "$scratch/out.txt"; then echo "a step after the failure ran";
 "$bin" run secret-echo --json >>"$scratch/out.txt"
 if grep -qF "$ONQ_SECRET_API_TOKEN" "$scratch/out.txt"; then echo "a secret appears in run output"; exit 1; fi
 grep -qF '•••• ${secrets.api_token}' "$scratch/out.txt"
-# M2: retries then exit 5, secrets redacted in history.
+# M2: run history, retries and secrets.
+# History goldens. ONQ_TEST_CLOCK, set only by the tests and this script,
+# starts every run at a fixed time and moves 10ms per clock read, so times
+# and durations are the same on every machine and a retry's wait takes no
+# real time; TZ=UTC fixes the local time the text output shows.
+hist="$scratch/hist"
+mkdir -p "$hist/workflows"
+cp testdata/workflows/valid/*.yaml "$hist/workflows/"
+for run in command-fails:5 retry-fails:5 secret-echo:0 early-stop:0; do
+  code=0
+  ONQ_TEST_CLOCK=2026-11-30T09:00:00Z "$bin" --data "$hist" run "${run%%:*}" >/dev/null || code=$?
+  if [ "$code" -ne "${run##*:}" ]; then echo "run ${run%%:*} exited $code, want ${run##*:}"; exit 1; fi
+done
+"$bin" --data "$hist" runs --json >"$scratch/got.json"
+diff -u testdata/golden/runs.json "$scratch/got.json"
+for id in 2 3; do
+  "$bin" --data "$hist" show "$id" --json >"$scratch/got.json"
+  diff -u "testdata/golden/show-$id.json" "$scratch/got.json"
+done
+TZ=UTC "$bin" --data "$hist" runs >"$scratch/got.txt"
+diff -u testdata/golden/runs.txt "$scratch/got.txt"
+TZ=UTC "$bin" --data "$hist" show 2 >"$scratch/got.txt"
+diff -u testdata/golden/show-2.txt "$scratch/got.txt"
+# An unknown run id exits 3.
+code=0
+"$bin" --data "$hist" show 99 >/dev/null 2>&1 || code=$?
+test "$code" -eq 3
+# A step that always fails is tried the set number of times, on the real
+# clock (2s, then 4s), and the run exits 5.
+code=0
+"$bin" run retry-fails >"$scratch/out.txt" || code=$?
+test "$code" -eq 5
+test "$(grep -c 'exit code 1: still down' "$scratch/out.txt")" -eq 3
+grep -q 'attempt 3 of 3' "$scratch/out.txt"
+if grep -q 'never' "$scratch/out.txt"; then echo "a step after the failure ran"; exit 1; fi
+# A secret set with onq secrets set and echoed by a command step is absent
+# from run and show output and from the database file.
+sec="$scratch/sec"
+mkdir -p "$sec/workflows"
+cat >"$sec/workflows/leak.yaml" <<'YAML'
+name: Echo a secret
+on:
+  webhook:
+    path: /hooks/leak
+steps:
+  - name: echo
+    command:
+      shell: echo "out $V"; echo "err $V" >&2; exit 1
+      env:
+        V: ${secrets.planted}
+YAML
+planted="accept-planted-9f2c71"
+printf '%s\n' "$planted" | "$bin" --data "$sec" secrets set planted >/dev/null
+"$bin" --data "$sec" secrets list | grep -qx planted
+"$bin" --data "$sec" run leak >"$scratch/out.txt" 2>&1 || true
+"$bin" --data "$sec" --json run leak >>"$scratch/out.txt" 2>&1 || true
+"$bin" --data "$sec" show 1 >>"$scratch/out.txt"
+"$bin" --data "$sec" show 1 --json >>"$scratch/out.txt"
+if grep -qF "$planted" "$scratch/out.txt"; then echo "a secret appears in run or show output"; exit 1; fi
+grep -qF '•••• ${secrets.planted}' "$scratch/out.txt"
+if command -v strings >/dev/null 2>&1; then
+  if cat "$sec"/onq.db* | strings | grep -qF "$planted"; then echo "a secret is in the database"; exit 1; fi
+fi
+if grep -aqF "$planted" "$sec"/onq.db*; then echo "a secret is in the database"; exit 1; fi
+# The secrets file is refused when other users can read it.
+chmod 644 "$sec/secrets"
+code=0
+"$bin" --data "$sec" secrets list >/dev/null 2>"$scratch/err.txt" || code=$?
+test "$code" -eq 1
+grep -q 'chmod 600' "$scratch/err.txt"
+# Four runs started at once are all stored.
+par="$scratch/par"
+mkdir -p "$par/workflows"
+cp testdata/workflows/valid/early-stop.yaml "$par/workflows/"
+for i in 1 2 3 4; do "$bin" --data "$par" run early-stop >/dev/null & done
+wait
+test "$("$bin" --data "$par" runs --json | grep -o '"id":' | wc -l | tr -d ' ')" -eq 4
 # M3: a webhook posted to a running serve produces a run.
 
 echo "accept: ok"

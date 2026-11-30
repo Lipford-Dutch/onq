@@ -1,7 +1,7 @@
 # OnQ — Build Plan
 
-Status: **draft**; M0 and M1 are built (2026-11-30): the workflow format is
-fixed in `docs/FORMAT.md`. Written from the research in
+Status: **draft**; M0, M1 and M2 are built (2026-11-30): the workflow format,
+run history, retries and secrets are fixed in `docs/FORMAT.md`. Written from the research in
 `docs/RESEARCH.md`, which says what was checked and what was not. The decisions in §9
 are made.
 `docs/DESIGN.md` sets how the web UI, the CLI output and the docs look and read.
@@ -97,8 +97,9 @@ Rules:
   declares its outputs and runs. The engine and the validator know no kind by
   name; M4 adds `mcp` by registering it.
 - The engine reports through a `Recorder` interface (run started, step attempt
-  finished, run finished) and reads time through a `Clock`; M2 stores history
-  by implementing the recorder.
+  finished, run finished) and reads time through a `Clock`; `internal/store`
+  stores history by implementing the recorder. M2 added `Sleep` to `Clock`
+  so the wait between retries goes through it and tests spend no real time.
 - Every value written to history or a log passes through redaction first.
 
 ### Dependencies and why
@@ -127,10 +128,13 @@ the release archives.
 ## 5. Data model
 
 - **Workflow**: identified by its file name slug (`new-lead-to-crm.yaml`).
-- **Run**: integer id, workflow slug, trigger kind, started, finished, status
-  (`running`, `ok`, `failed`, `skipped`), the redacted trigger payload.
-- **Step result**: run id, step name, attempt number, redacted input and output,
-  duration, error.
+- **Run**: integer id, workflow slug, trigger kind (`schedule`, `webhook`,
+  `poll` or `manual`), started, finished, status (`running`, `ok`, `failed`,
+  `skipped`), the redacted trigger payload, the error, the run it re-ran if
+  any, and the id of the process running it.
+- **Step result**: one row per attempt: run id, step name and kind, status,
+  attempt number and the most attempts allowed, whether it stopped the run,
+  started, duration, redacted input and output, error.
 - **Cursor**: workflow slug and the last item a poll trigger saw.
 
 The workflow file format is fixed in `docs/FORMAT.md` (M1).
@@ -234,6 +238,28 @@ The maintainers' decisions. None is open.
    - A redacted value prints as `•••• ${secrets.<name>}`.
    - Expressions are limited by CEL's cost limit (1,000,000) and a size limit
      of 4096 characters, so none can hang a run.
+
+7. **History, retries and secrets, decided on 2026-11-30** (M2):
+   - Backoff is one key, `retry.backoff: fixed | exponential`, with
+     `retry.max_delay` (default 5m) capping exponential waits. A step's
+     `timeout` applies to each attempt and defaults to 10m.
+   - Only a failure of the step itself is retried; an `if` or an expression
+     that fails is not, since it would fail the same way again.
+   - Secrets come from `<data>/secrets` (JSON, mode 0600, owned by the user,
+     else refused) and from `ONQ_SECRET_*`; the environment wins, as in the
+     config precedence of §6. Secrets shorter than 8 characters are refused
+     by `secrets set` and ignored with a warning from the environment.
+   - Redaction finds a value as written, URL-escaped, JSON-escaped and
+     inside base64 at any alignment; FORMAT.md lists what it does not find.
+   - History cuts each text at 64 KiB and each value at 1 MiB of JSON,
+     after redaction, with a note of the original size.
+   - A run left `running` by a process that no longer exists is marked
+     `failed` when the history is next opened; each run stores its pid.
+   - `rerun` uses the stored, redacted payload and the workflow file as it
+     is now; the new run records the run it re-ran.
+   - History goldens use a fixed clock set by `ONQ_TEST_CLOCK`, which only
+     the tests and `scripts/accept.sh` set, so goldens need no normalising
+     and retry waits take no real time.
 
 ## 10. Process
 

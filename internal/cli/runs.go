@@ -1,0 +1,249 @@
+package cli
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/store"
+)
+
+func init() {
+	Register("runs", runRuns)
+	Register("show", runShow)
+}
+
+// localTime is how text output shows a time (DESIGN §2).
+func localTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") }
+
+// utcTime is how --json shows a time (PLAN §6).
+func utcTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// runSummary is one run in runs --json, and the head of show --json.
+type runSummary struct {
+	ID         int64   `json:"id"`
+	Workflow   string  `json:"workflow"`
+	Trigger    string  `json:"trigger"`
+	Status     string  `json:"status"`
+	Started    string  `json:"started"`
+	Finished   *string `json:"finished"`    // null while running
+	DurationMS *int64  `json:"duration_ms"` // null while running
+	Error      string  `json:"error"`
+	RerunOf    *int64  `json:"rerun_of"` // null unless a rerun
+}
+
+func summarize(r store.Run) runSummary {
+	s := runSummary{ID: r.ID, Workflow: r.Workflow, Trigger: r.Trigger, Status: r.Status, Started: utcTime(r.Started), Error: r.Error}
+	if !r.Finished.IsZero() {
+		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
+		s.Finished, s.DurationMS = &f, &ms
+	}
+	if r.RerunOf != 0 {
+		s.RerunOf = &r.RerunOf
+	}
+	return s
+}
+
+// openHistory opens the run history, printing why when it cannot.
+func (c *Context) openHistory() (*store.DB, int) {
+	db, err := store.Open(c.DataDir())
+	if err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: history: %v\n", err)
+		return nil, exit.Error
+	}
+	return db, exit.OK
+}
+
+// runRuns lists runs, newest first.
+func runRuns(c *Context) int {
+	limit := 20
+	args, err := c.Parse("runs", func(fs *flag.FlagSet) {
+		fs.IntVar(&limit, "limit", limit, "show at most this many runs")
+	})
+	if err != nil || len(args) > 1 || limit < 1 {
+		return usage(c, "runs [<workflow>] [--limit <n>] [--json]")
+	}
+	slug := ""
+	if len(args) == 1 {
+		slug = args[0]
+	}
+	db, code := c.openHistory()
+	if code != exit.OK {
+		return code
+	}
+	defer db.Close()
+	runs, err := db.Runs(slug, limit)
+	if err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: history: %v\n", err)
+		return exit.Error
+	}
+	if c.JSON {
+		list := []runSummary{}
+		for _, r := range runs {
+			list = append(list, summarize(r))
+		}
+		c.writeJSON(map[string]any{"runs": list})
+		return exit.OK
+	}
+	if len(runs) == 0 {
+		if slug != "" {
+			fmt.Fprintf(c.Env.Stdout, "No runs of %s yet. Start one with: onq run %s\n", slug, slug)
+		} else {
+			fmt.Fprintln(c.Env.Stdout, "No runs yet. Start one with: onq run <workflow>")
+		}
+		return exit.OK
+	}
+	p := c.Out()
+	idw, wfw := len("RUN"), len("WORKFLOW")
+	for _, r := range runs {
+		idw = max(idw, len(strconv.FormatInt(r.ID, 10)))
+		wfw = max(wfw, len(r.Workflow))
+	}
+	head := fmt.Sprintf("%-7s  %*s  %-*s  %-19s  %6s  %s", "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
+	fmt.Fprintln(p.Writer(), head)
+	for _, r := range runs {
+		took := ""
+		if !r.Finished.IsZero() {
+			took = Duration(r.Finished.Sub(r.Started))
+		}
+		trigger := r.Trigger
+		if r.RerunOf != 0 {
+			trigger += fmt.Sprintf(", rerun of %d", r.RerunOf)
+		}
+		pad := strings.Repeat(" ", len("skipped")-len(r.Status))
+		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, r.Workflow, localTime(r.Started), took, trigger)
+	}
+	return exit.OK
+}
+
+// attemptJSON is one attempt in show --json.
+type attemptJSON struct {
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	Attempt    int    `json:"attempt"`
+	Attempts   int    `json:"attempts"`
+	Stopped    bool   `json:"stopped"`
+	Started    string `json:"started"`
+	DurationMS int64  `json:"duration_ms"`
+	Input      any    `json:"input"`
+	Output     any    `json:"output"`
+	Error      string `json:"error"`
+}
+
+// showJSON is show --json.
+type showJSON struct {
+	runSummary
+	Payload any           `json:"payload"`
+	Steps   []attemptJSON `json:"steps"`
+}
+
+// runID parses a run id argument.
+func runID(s string) (int64, bool) {
+	id, err := strconv.ParseInt(strings.TrimPrefix(s, "#"), 10, 64)
+	return id, err == nil && id > 0
+}
+
+// getRun loads one run, printing why and returning exit 3 when it does not exist.
+func (c *Context) getRun(arg string) (*store.Run, int) {
+	id, ok := runID(arg)
+	if !ok {
+		fmt.Fprintf(c.Env.Stderr, "onq: %q is not a run id; run ids are numbers, as onq runs lists them\n", arg)
+		return nil, exit.Usage
+	}
+	db, code := c.openHistory()
+	if code != exit.OK {
+		return nil, code
+	}
+	defer db.Close()
+	run, err := db.Get(id)
+	if errors.Is(err, store.ErrNotFound) {
+		fmt.Fprintf(c.Env.Stderr, "onq: no run %d; onq runs lists the runs there are\n", id)
+		return nil, exit.NotFound
+	}
+	if err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: history: %v\n", err)
+		return nil, exit.Error
+	}
+	return run, exit.OK
+}
+
+// runShow prints one run and every attempt of its steps. History is stored
+// redacted, so nothing here needs the secrets.
+func runShow(c *Context) int {
+	args, err := c.Parse("show", nil)
+	if err != nil || len(args) != 1 {
+		return usage(c, "show <run-id> [--json]")
+	}
+	run, code := c.getRun(args[0])
+	if code != exit.OK {
+		return code
+	}
+	if c.JSON {
+		j := showJSON{runSummary: summarize(*run), Payload: run.Payload, Steps: []attemptJSON{}}
+		for _, a := range run.Steps {
+			j.Steps = append(j.Steps, attemptJSON{
+				Name: a.Name, Kind: a.Kind, Status: a.Status, Attempt: a.Attempt, Attempts: a.Attempts, Stopped: a.Stopped,
+				Started: utcTime(a.Started), DurationMS: a.Duration.Milliseconds(), Input: a.Input, Output: a.Output, Error: a.Error,
+			})
+		}
+		c.writeJSON(j)
+		return exit.OK
+	}
+	p := c.Out()
+	w := p.Writer()
+	fmt.Fprintf(w, "run %d  %s  %s\n", run.ID, run.Workflow, p.Status(run.Status))
+	trigger := run.Trigger
+	if run.RerunOf != 0 {
+		trigger += fmt.Sprintf(", rerun of run %d", run.RerunOf)
+	}
+	fmt.Fprintf(w, "trigger  %s\n", trigger)
+	fmt.Fprintf(w, "started  %s\n", localTime(run.Started))
+	if !run.Finished.IsZero() {
+		fmt.Fprintf(w, "took     %s\n", Duration(run.Finished.Sub(run.Started)))
+	}
+	if run.Error != "" {
+		fmt.Fprintf(w, "error    %s\n", oneLine(run.Error))
+	}
+	fmt.Fprintf(w, "payload  %s\n", brief(run.Payload))
+	if len(run.Steps) > 0 {
+		fmt.Fprintln(w)
+	}
+	width := 0
+	for _, a := range run.Steps {
+		width = max(width, len(a.Name))
+	}
+	indent := strings.Repeat(" ", len("skipped")+2)
+	for _, a := range run.Steps {
+		line := stepLine{a.Name, a.Status, a.Attempt, a.Attempts, a.Duration, a.Error, ""}
+		if m, ok := a.Output.(map[string]any); ok && a.Stopped {
+			line.stopped = fmt.Sprint(m["reason"])
+		}
+		printSteps(p, []stepLine{line}, nil, width)
+		if a.Input != nil {
+			fmt.Fprintf(w, "%sinput   %s\n", indent, brief(a.Input))
+		}
+		if a.Output != nil && !a.Stopped {
+			fmt.Fprintf(w, "%soutput  %s\n", indent, brief(a.Output))
+		}
+	}
+	return exit.OK
+}
+
+// brief is v as one line of JSON, cut to fit a terminal line.
+func brief(v any) string {
+	b, err := marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	const max = 160
+	s := string(b)
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max]) + "…"
+	}
+	return s
+}
