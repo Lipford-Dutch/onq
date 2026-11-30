@@ -16,7 +16,21 @@ func init() { Register("init", runInit) }
 //go:embed sample/hello.yaml
 var sampleWorkflow []byte
 
-const sampleConfig = "# OnQ settings. There are none yet; later versions add them here.\n"
+// sampleConfig is all comments: every key is optional, and docs/FORMAT.md
+// describes them.
+const sampleConfig = `# OnQ settings. Every key is optional; docs/FORMAT.md describes them.
+# Changes need a restart of onq serve.
+#
+# listen: 127.0.0.1:8377        # where onq serve listens
+# max_runs: 8                   # runs executing at once
+# max_queue: 100                # firings of one workflow that may wait
+# shutdown_grace: 30s           # how long running steps get when serve stops
+#
+# MCP servers that mcp steps may call:
+# mcp_servers:
+#   everything:
+#     command: [npx, -y, "@modelcontextprotocol/server-everything"]
+`
 
 // runInit creates a data folder: config.yaml and workflows/hello.yaml.
 func runInit(c *Context) int {

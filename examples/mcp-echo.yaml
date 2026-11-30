@@ -1,0 +1,27 @@
+# MCP echo: calls a tool on an MCP server and uses its answer in the next
+# step. The server is the reference "everything" server, free to run locally
+# (it needs Node.js for npx). Add it to config.yaml in the data folder first:
+#
+#   mcp_servers:
+#     everything:
+#       command: [npx, -y, "@modelcontextprotocol/server-everything"]
+#
+# examples/config/config.yaml holds that snippet. `onq mcp list everything` shows its tools.
+# Triggers: webhook. Steps: mcp, command.
+#
+# Needs: npx (Node.js) and the config above; no account, no network after the first npx download
+# Try it: onq run examples/mcp-echo.yaml --payload examples/payloads/mcp-echo.json
+name: MCP echo
+on:
+  webhook:
+    path: /hooks/mcp-echo
+steps:
+  - name: say
+    mcp:
+      server: everything
+      tool: echo
+      arguments:
+        message: ${trigger.body.word}
+  - name: show
+    command:
+      argv: [echo, "the server said: ${steps.say.text}"]

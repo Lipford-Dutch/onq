@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"runtime/debug"
+	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
 )
@@ -18,7 +19,8 @@ func runVersion(c *Context) int {
 }
 
 // ResolveVersion returns the version set at link time, or "dev" plus the
-// short VCS revision from the build info when there is one.
+// short VCS revision from the build info when there is one, or the module
+// version of a `go install ...@v0.1.0` (without its v), else "dev".
 func ResolveVersion(linked string, info *debug.BuildInfo) string {
 	if linked != "" {
 		return linked
@@ -36,6 +38,9 @@ func ResolveVersion(linked string, info *debug.BuildInfo) string {
 		}
 	}
 	if rev == "" {
+		if v := info.Main.Version; v != "" && v != "(devel)" {
+			return strings.TrimPrefix(v, "v")
+		}
 		return "dev"
 	}
 	if len(rev) > 7 {

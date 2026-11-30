@@ -1,0 +1,28 @@
+# Weather alert: at 07:00 London time, reads the current temperature from
+# open-meteo.com (free, no account, no key) and sends a push notification
+# through ntfy.sh when it is 3 degrees Celsius or lower. Change the latitude
+# and longitude in the url to your own.
+# Triggers: schedule (with a time zone). Steps: http, stop, http.
+#
+# Needs: network, and a secret ntfy_topic as in disk-alert.yaml
+# Try it: onq run examples/weather-alert.yaml
+name: Weather alert
+on:
+  schedule:
+    cron: "0 7 * * *"
+    timezone: Europe/London
+steps:
+  - name: forecast
+    http:
+      url: "https://api.open-meteo.com/v1/forecast?latitude=51.51&longitude=-0.13&current=temperature_2m"
+  - name: mild
+    if: ${steps.forecast.body.current.temperature_2m > 3.0}
+    stop: it is above 3 degrees
+  - name: alert
+    http:
+      method: POST
+      url: https://ntfy.sh
+      json:
+        topic: ${secrets.ntfy_topic}
+        title: Cold morning
+        message: "It is ${steps.forecast.body.current.temperature_2m} degrees in London."

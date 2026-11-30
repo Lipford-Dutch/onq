@@ -1,7 +1,7 @@
 # OnQ — Build Plan
 
-Status: **draft**; M0, M1, M2, M3 and M4 are built (2026-11-30): the workflow format,
-run history, retries, secrets, triggers and `serve` are fixed in `docs/FORMAT.md`. M5's web UI
+Status: **draft**; M0 to M6 are built (2026-11-30), so v1 is complete and not yet tagged:
+the workflow format, run history, retries, secrets, triggers and `serve` are fixed in `docs/FORMAT.md`. M5's web UI
 is mounted on `serve`. Written from the research in
 `docs/RESEARCH.md`, which says what was checked and what was not. The decisions in §9
 are made.
@@ -42,23 +42,23 @@ Rules this gives the format (M1):
 
 ## 3. Feature matrix
 
-**v1** = in scope now. **Later** = after v1. **Drop** = deliberately never.
+**v1** = in scope now; **v1, done** = built and passing `scripts/accept.sh` (all of them, as of M6). **Later** = after v1. **Drop** = deliberately never.
 
 | # | Feature | Decision | Milestone | Notes |
 |---|---|---|---|---|
-| 1 | Workflow files: one trigger, ordered steps, inputs taken from the trigger and earlier steps | v1 | M1 | One file per workflow in the data folder |
-| 2 | `validate`: every error named with file, step and field | v1 | M1 | What lets an agent fix its own workflow. Error shape in DESIGN §2 |
-| 3 | Steps: HTTP request, shell command | v1 | M1 | |
-| 4 | Conditions: skip a step or stop the run on an expression | v1 | M1 | |
-| 5 | `run`: fire a workflow by hand with a sample payload | v1 | M1 | |
-| 6 | Run history in SQLite: each step's input, output, duration and error | v1 | M2 | |
-| 7 | Retries with backoff, per-step timeout, re-run a failed run | v1 | M2 | |
-| 8 | Secrets by name, from a file or the environment; redacted in history and logs | v1 | M2 | |
-| 9 | Triggers: schedule (cron), webhook, HTTP poll for new items | v1 | M3 | `serve` runs them |
-| 10 | No overlapping runs of one workflow unless it asks for them | v1 | M3 | `overlap: skip \| queue \| allow`. A schedule skips by default; a webhook or a poll queues, so no event is lost |
-| 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1 | M4 | The connector story. Servers in `config.yaml`; `onq mcp list` |
-| 12 | Web UI: workflows, runs, a run's steps, re-run | v1 | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests |
-| 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1 | M6 | |
+| 1 | Workflow files: one trigger, ordered steps, inputs taken from the trigger and earlier steps | v1, done | M1 | One file per workflow in the data folder |
+| 2 | `validate`: every error named with file, step and field | v1, done | M1 | What lets an agent fix its own workflow. Error shape in DESIGN §2 |
+| 3 | Steps: HTTP request, shell command | v1, done | M1 | |
+| 4 | Conditions: skip a step or stop the run on an expression | v1, done | M1 | |
+| 5 | `run`: fire a workflow by hand with a sample payload | v1, done | M1 | |
+| 6 | Run history in SQLite: each step's input, output, duration and error | v1, done | M2 | |
+| 7 | Retries with backoff, per-step timeout, re-run a failed run | v1, done | M2 | |
+| 8 | Secrets by name, from a file or the environment; redacted in history and logs | v1, done | M2 | |
+| 9 | Triggers: schedule (cron), webhook, HTTP poll for new items | v1, done | M3 | `serve` runs them |
+| 10 | No overlapping runs of one workflow unless it asks for them | v1, done | M3 | `overlap: skip \| queue \| allow`. A schedule skips by default; a webhook or a poll queues, so no event is lost |
+| 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1, done | M4 | The connector story. Servers in `config.yaml`; `onq mcp list` |
+| 12 | Web UI: workflows, runs, a run's steps, re-run | v1, done | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests. Differs from the draft: a workflow can also be fired by hand from its page, and beyond loopback a login is required (§9.10) |
+| 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1, done | M6 | Built (2026-11-30). Differs from the draft: archives are `.tar.gz` for Linux and macOS only, built by `scripts/build-release.sh`; the Docker image has no shell, so `command` steps need `--build-arg RUNTIME=alpine:3.22`; the systemd unit leaves out `ProtectSystem=strict` and `MemoryDenyWriteExecute`, which break command steps |
 | 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | Later | | Optional, never required; see §9 |
 | 15 | Own MCP server so an agent can list, validate, run and read runs | Later | | Agents can already write files and call the CLI |
 | 16 | Loops over a list, parallel branches | Later | | |
@@ -88,6 +88,9 @@ internal/secrets/     named secrets (a Store interface) and redaction
 internal/web/         HTTP handlers and templates
 internal/web/static/  onq.css and fonts, embedded with embed.FS
 testdata/             fixture workflows and goldens
+examples/             example workflows, each checked by scripts/accept.sh
+deploy/               the systemd unit and the Compose file (the Dockerfile is at the root)
+scripts/              accept.sh, and build-release.sh that the release workflow runs
 ```
 
 Rules:
@@ -410,6 +413,36 @@ The maintainers' decisions. None is open.
      component stylesheet, the Lucide icons inline, the logo mark in the
      header and the app icon as favicon. Light and dark follow the system;
      no manual switch. Recorded in DESIGN §9.
+
+11. **Packaging, decided on 2026-11-30** (M6, the simpler reading where the
+    issue left a choice):
+    - A release is built by `scripts/build-release.sh <version>`, which the
+      release workflow and `accept.sh` both run. The version is the tag
+      without its `v`, so `onq version` prints `onq 0.1.0` and the archive is
+      `onq_0.1.0_linux_amd64.tar.gz` holding one folder with the binary,
+      `LICENSE`, `README.md` and `licenses/` (the Geist fonts' OFL and the
+      Lucide icons' ISC text). `go install ...@v0.1.0` prints the same.
+    - The release workflow runs on a `v*` tag, runs `accept.sh` on Linux and
+      macOS first, uses only `actions/*` actions pinned by commit and the `gh`
+      CLI, and has write permission only in the job that creates the release.
+      A tag with a `-` in it is a pre-release. The maintainers tag; nothing
+      else does.
+    - The Docker image is distroless static with CA certificates and time
+      zone data, as a non-root user, and holds only `onq`. So `command` steps
+      find no programs in it: the final base is a build argument
+      (`--build-arg RUNTIME=alpine:3.22`) for those who need them. It listens
+      on `0.0.0.0`, so it needs the web password (§9.10), which Compose reads
+      from `deploy/onq.env`, never from the image or the Compose file.
+    - The systemd unit runs as a dedicated user with `StateDirectory` and
+      leaves out `ProtectSystem=strict` and `MemoryDenyWriteExecute`, which
+      break programs that write outside the data folder or use a JIT.
+    - Each example opens with `Needs:` and `Try it:` comment lines; the ones
+      that need nothing but OnQ are run by `accept.sh` with that exact
+      command. Every yaml block in the install guide, the guide for agents
+      and the README follows a marker that says which check it gets.
+    - The install guide tells people to pass only `/hooks/` through a
+      proxy: on a loopback address the web UI has no login, and a proxy on
+      the same machine reaches it there.
 
 ## 10. Process
 

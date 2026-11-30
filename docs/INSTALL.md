@@ -1,0 +1,443 @@
+# Install OnQ
+
+OnQ is one binary, `onq`. This guide takes you from nothing to a workflow
+that a webhook fires, then covers secrets, MCP servers, running it as a
+service, putting it on the internet, backups and upgrades. The file format
+is in [FORMAT.md](FORMAT.md); ready-made workflows are in
+[`examples/`](../examples).
+
+## Get `onq`
+
+### Download a release
+
+Releases are on <https://github.com/Lipford-Dutch/onq/releases>, one archive
+per system: `onq_<version>_<os>_<arch>.tar.gz`, for `linux` and `darwin`
+(macOS) on `amd64` and `arm64`. Each holds the binary, `LICENSE`, `README.md`
+and `licenses/` with the texts for the fonts (`OFL-Geist.txt`) and icons
+(`ISC-Lucide.txt`) the web UI embeds. `checksums.txt` lists their SHA-256
+hashes.
+
+```text
+VERSION=0.1.0 OS=linux ARCH=amd64        # darwin for macOS; arm64 for Apple silicon and ARM servers
+BASE=https://github.com/Lipford-Dutch/onq/releases/download/v$VERSION
+curl -fsSLO $BASE/onq_${VERSION}_${OS}_${ARCH}.tar.gz
+curl -fsSLO $BASE/checksums.txt
+grep " onq_${VERSION}_${OS}_${ARCH}.tar.gz\$" checksums.txt | sha256sum -c -    # macOS: shasum -a 256 -c -
+tar -xzf onq_${VERSION}_${OS}_${ARCH}.tar.gz
+sudo install -m 0755 onq_${VERSION}_${OS}_${ARCH}/onq /usr/local/bin/onq
+onq version                              # onq 0.1.0
+```
+
+`sha256sum -c` must print `OK`. The binaries are not signed or notarized.
+A file downloaded with a browser on macOS is quarantined; `curl` does not
+quarantine it, and `xattr -d com.apple.quarantine onq` clears it.
+
+### Build from source
+
+You need Git and Go (the version in `go.mod`, 1.27 or later). Nothing else:
+OnQ is pure Go and builds without a C compiler.
+
+```text
+git clone https://github.com/Lipford-Dutch/onq.git
+cd onq
+CGO_ENABLED=0 go build -o onq ./cmd/onq
+./onq version                            # onq dev+<commit>
+```
+
+Copy `onq` somewhere on your `PATH`, or use `./onq` in what follows. To
+build a release the way the maintainers do, run
+`scripts/build-release.sh 0.1.0`. `go install github.com/Lipford-Dutch/onq/cmd/onq@latest`
+also works and puts `onq` in `$(go env GOPATH)/bin`.
+
+## First run
+
+A data folder holds everything OnQ keeps: workflows, `config.yaml`, secrets
+and the run history. Make one, and tell `onq` where it is.
+
+```text
+$ onq init ~/onq-data
+Created /home/you/onq-data with a sample workflow, /home/you/onq-data/workflows/hello.yaml.
+$ export ONQ_DATA=~/onq-data
+$ onq validate
+hello.yaml: ok
+$ onq run hello
+ok       greet          0.00s
+skipped  nothing_said
+ok       repeat         0.00s
+run hello: ok in 0.00s (onq show 1)
+$ onq runs
+STATUS   RUN  WORKFLOW  STARTED                TOOK  TRIGGER
+ok         1  hello     2026-11-30 06:40:19   0.00s  manual
+```
+
+Without `ONQ_DATA` or `--data <dir>`, `onq` looks in `~/.local/share/onq` on
+Linux and `~/Library/Application Support/onq` on macOS. Every run is kept:
+`onq show 1` prints its steps with their input and output, and
+`onq show 1 --json` the same for a program to read.
+
+### A workflow fired by a webhook
+
+A workflow is a file in the `workflows` folder. Save this one as
+`~/onq-data/workflows/hello-webhook.yaml` (it is also `examples/hello-webhook.yaml`):
+
+<!-- example: examples/hello-webhook.yaml -->
+```yaml
+# Hello webhook: answers each POST to /hooks/hello by running a command.
+# A body without a name stops the run early, as a success (skipped).
+# Triggers: webhook. Steps: stop, command.
+#
+# Needs: nothing
+# Try it: onq run examples/hello-webhook.yaml --payload examples/payloads/hello-webhook.json
+# Live:   copy it into the workflows folder of the data folder, run onq serve, then
+#         curl -X POST localhost:8377/hooks/hello -H 'Content-Type: application/json' -d '{"name": "Ada"}'
+name: Hello webhook
+on:
+  webhook:
+    path: /hooks/hello
+steps:
+  - name: need_a_name
+    if: ${!has(trigger.body.name)}
+    stop: the body has no name
+  - name: greet
+    command:
+      argv: [echo, "Hello, ${trigger.body.name}!"]
+```
+
+Check it, try it by hand with a sample payload, then start the server and
+post to it from another terminal:
+
+```text
+$ onq validate hello-webhook
+hello-webhook.yaml: ok
+$ echo '{"body": {"name": "Ada"}}' > payload.json
+$ onq run hello-webhook --payload payload.json
+skipped  need_a_name
+ok       greet         0.01s
+run hello-webhook: ok in 0.01s (onq show 2)
+
+$ onq serve
+time=2026-11-30T11:40:25.540Z event=listening addr=127.0.0.1:8377 version=0.1.0 workflows=2 invalid=0
+
+$ curl -X POST localhost:8377/hooks/hello -H 'Content-Type: application/json' -d '{"name": "Ada"}'
+{"run_id":3,"status":"running"}
+$ onq show 3
+```
+
+`onq serve` keeps running; stop it with Ctrl-C. While it runs it reads the
+workflows folder every 2 seconds, so a file you add or edit takes effect
+without a restart, and an edit that does not validate is logged while the
+last good version keeps running. It listens on `127.0.0.1:8377` only. To
+change that, set `listen` in `config.yaml` or pass `--listen`.
+
+The webhook trigger can also require a secret in the `X-OnQ-Secret` header;
+see Secrets below and `examples/forward-webhook.yaml`.
+
+### Writing your own
+
+1. Copy an example from [`examples/`](../examples) or start from the
+   [format](FORMAT.md): a `name`, one trigger under `on`, and `steps`.
+2. `onq validate <workflow>` prints every mistake with its file, step and
+   field, and exits 4 when there is one. Fix them from what it says.
+3. `onq run <workflow> --payload payload.json` runs it by hand, with the
+   trigger's data from the file. `onq show <run-id>` shows what each step
+   got and gave.
+4. Leave the file in the `workflows` folder of a running `onq serve`: that
+   is the whole of "enabling" it.
+
+Agents can follow the same loop; [AGENTS-GUIDE.md](AGENTS-GUIDE.md) writes it
+out.
+
+## Secrets
+
+A workflow names a secret and never holds its value:
+`${secrets.chat_webhook}`. A secret comes from the secrets file or from the
+environment.
+
+```text
+$ printf '%s' 'https://chat.example.com/hook/abc123' | onq secrets set chat_webhook
+secret chat_webhook set in /home/you/onq-data/secrets
+$ onq secrets list
+chat_webhook
+$ onq secrets rm chat_webhook
+```
+
+`set` reads the value from standard input, so it stays out of your shell
+history. The file `secrets` in the data folder is written with mode `0600`,
+and OnQ refuses to read it if other users can. The environment also works,
+and wins: `ONQ_SECRET_CHAT_WEBHOOK=... onq serve` defines `chat_webhook`. A
+value must be at least 8 characters. Wherever OnQ would print or store a
+secret's value, in run output, history and logs, it prints
+`•••• ${secrets.chat_webhook}` instead.
+
+The `ONQ_SECRET_*` variables are not passed on to `command` steps or MCP
+servers; hand one on through the step's `env`.
+
+## Connect an MCP server
+
+An `mcp` step calls a tool on an MCP server you already have. List the
+servers under `mcp_servers` in `config.yaml` in the data folder. This one is
+the reference "everything" server, free and local; it needs Node.js for
+`npx`:
+
+<!-- config: examples/config/config.yaml -->
+```yaml
+# The config.yaml that examples/mcp-echo.yaml needs. Copy the mcp_servers
+# block into the config.yaml in your data folder.
+mcp_servers:
+  everything:
+    command: [npx, -y, "@modelcontextprotocol/server-everything"]
+```
+
+Then copy `examples/mcp-echo.yaml` into the `workflows` folder and try it:
+
+```text
+$ onq mcp list
+SERVER      TRANSPORT  STARTS
+everything  stdio      npx -y @modelcontextprotocol/server-everything
+$ onq mcp list everything          # starts it and lists its tools
+echo
+  Echoes back the input string
+  message  string  required  Message to echo
+...
+$ onq validate --online mcp-echo   # also checks the tool and its arguments
+mcp-echo.yaml: ok
+$ echo '{"body": {"word": "hello"}}' > payload.json
+$ onq run mcp-echo --payload payload.json
+ok       say    3.04s
+ok       show   0.00s
+run mcp-echo: ok in 3.05s (onq show 4)
+```
+
+`onq mcp list <server>` shows the tool names and arguments to write in a step. A server over HTTP is a `url`
+instead of a `command`, with `headers` that may hold `${secrets.<name>}`;
+FORMAT.md has the whole table. Config changes need a restart of `onq serve`.
+
+## The web UI
+
+`onq serve` also serves a web UI on the same address, at
+<http://127.0.0.1:8377/>. It shows the workflows (each with its file path,
+its trigger and any validation errors), the runs, and one run with every
+step's input, output, duration and attempts. A workflow's page has a button
+to fire it by hand, and a run's page has Re-run. It does not edit anything:
+where another tool would show an edit button, it shows the file's path.
+
+![The run page](screenshots/run-light.png)
+
+Who can open it depends on where `onq serve` listens:
+
+- **On this machine only** (`127.0.0.1`, the default): there is no login.
+- **On any other address** (`--listen 0.0.0.0:8377`, or `listen` in
+  `config.yaml`): `onq serve` refuses to start until a password is set, as
+  the secret `web_password` (at least 8 characters), and then every page
+  asks for it. `/hooks/` and `/healthz` stay open; a webhook has its own
+  secret.
+
+```text
+$ onq serve --listen 0.0.0.0:8377
+onq: serve listens on [::]:8377, beyond this machine, so the web UI needs a password and none is set.
+Set one with: onq secrets set web_password (or the variable ONQ_SECRET_WEB_PASSWORD), or listen on 127.0.0.1.
+$ printf '%s' 'choose-a-long-password' | onq secrets set web_password
+$ onq serve --listen 0.0.0.0:8377
+```
+
+A login lasts 30 days, until Log out, or until `serve` restarts. After 5
+wrong passwords from one address, each try waits a second, then longer, up
+to 5 minutes. Treat it as a shared password for one trusted owner, not as an
+account system.
+
+## Run it as a service
+
+### systemd
+
+[`deploy/onq.service`](../deploy/onq.service) runs `onq serve` as a dedicated
+user, keeps its data in `/var/lib/onq`, restarts it on failure and turns on
+the hardening that leaves `command` steps working.
+
+```text
+sudo useradd --system --home-dir /var/lib/onq --shell /usr/sbin/nologin onq
+sudo install -m 0755 onq /usr/local/bin/onq
+sudo install -d -o onq -g onq -m 0700 /var/lib/onq
+sudo -u onq onq init /var/lib/onq
+sudo install -m 0644 deploy/onq.service /etc/systemd/system/onq.service
+sudo systemctl enable --now onq
+journalctl -u onq -f
+```
+
+Put workflows in `/var/lib/onq/workflows/` (owned by `onq`). Secrets:
+`printf '%s' "$VALUE" | sudo -u onq onq --data /var/lib/onq secrets set name`,
+or lines of `ONQ_SECRET_<NAME>=value` in `/etc/onq/env` (mode `0600`, owned
+by root), which the unit reads when the file exists; `ONQ_SECRET_WEB_PASSWORD`
+goes there too if you change `listen` to an address beyond this machine (the
+default needs no password). `command` steps run as
+the `onq` user, so they can read and write only what that user can.
+
+### Docker
+
+The [`Dockerfile`](../Dockerfile) builds `onq` and puts it on a minimal base
+(distroless, with CA certificates and time zone data) as a non-root user.
+The data folder is the volume `/data` (`ONQ_DATA=/data`), and the default
+command is `serve --listen 0.0.0.0:8377`.
+
+**The container listens beyond localhost, so the web UI needs a password
+and `onq` will not start without one.** Put it in a file only you can read
+and hand the file to Docker; it is never in the image or in a Compose file:
+
+```text
+install -m 0600 /dev/null onq.env
+echo "ONQ_SECRET_WEB_PASSWORD=choose-a-long-password" >> onq.env
+docker build -t onq .
+docker run -d --name onq -p 127.0.0.1:8377:8377 -v onq-data:/data --env-file onq.env onq
+docker cp my-workflow.yaml onq:/data/workflows/
+docker exec onq /onq runs
+printf '%s' "$VALUE" | docker exec -i onq /onq secrets set name
+```
+
+Other `ONQ_SECRET_<NAME>` lines in the same file are secrets for workflows.
+Instead of the file, `printf '%s' "$PASSWORD" | docker run --rm -i -v onq-data:/data onq secrets set web_password`
+stores the password in the volume before the first start.
+
+With Compose, [`deploy/compose.yaml`](../deploy/compose.yaml) does the same
+with a named volume, a port bound to localhost and the password from
+`deploy/onq.env` (Git ignores it):
+
+```text
+install -m 0600 /dev/null deploy/onq.env
+echo "ONQ_SECRET_WEB_PASSWORD=choose-a-long-password" >> deploy/onq.env
+docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml cp my-workflow.yaml onq:/data/workflows/
+```
+
+**The default image has no shell and no programs, so `command` steps cannot
+run in it** (`exec: "echo": executable file not found`). `http` steps and
+MCP servers reached by `url` work. For `command` steps, build on a base
+that has what you need, with one line:
+
+```text
+docker build --build-arg RUNTIME=alpine:3.22 -t onq .
+```
+
+In Compose, uncomment the `args` lines under `build`. A base with a shell is
+also what an MCP server started with `npx` or `uvx` needs, plus Node.js or
+Python in it. `onq init /data` in a new volume writes the sample
+`hello.yaml`, which uses `echo`, so it fails in the default image.
+
+The image keeps `LICENSE` and the font and icon licences in `/licenses`,
+as the release archives do.
+
+## Put it on the internet
+
+OnQ speaks plain HTTP. To take webhooks from a service on the internet, put
+a reverse proxy or a tunnel in front of it that gives it HTTPS: a webhook
+secret travels in a header, so without HTTPS anyone on the path can read it.
+Webhook bodies are limited to 1 MiB whichever way they arrive.
+
+**Send only `/hooks/` through.** When OnQ listens on `127.0.0.1`, which is
+where a proxy on the same machine reaches it, the web UI has no login, so
+everything the proxy passes on is open to anyone who can reach the proxy.
+Pass `/hooks/` and keep the web UI on the machine (reach it over an SSH
+tunnel: `ssh -L 8377:127.0.0.1:8377 yourserver`).
+
+Caddy gets its certificate by itself:
+
+```text
+onq.example.com {
+	@hooks path /hooks/*
+	reverse_proxy @hooks 127.0.0.1:8377
+}
+```
+
+nginx, with a certificate you already have:
+
+```text
+server {
+    listen 443 ssl;
+    server_name onq.example.com;
+    ssl_certificate     /etc/ssl/onq.example.com.pem;
+    ssl_certificate_key /etc/ssl/onq.example.com.key;
+
+    location /hooks/ {
+        proxy_pass http://127.0.0.1:8377;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        client_max_body_size 1m;
+    }
+}
+```
+
+A tunnel (a Cloudflare Tunnel, Tailscale Funnel, ngrok and the like) needs
+no open port: point it at `http://127.0.0.1:8377`, restricted to `/hooks/`
+where it lets you, and it gives you an HTTPS address.
+
+### The web UI behind a proxy
+
+To open the web UI through the proxy too, OnQ must ask for the password, and
+it asks only when it listens beyond this machine. So listen on an address
+the proxy reaches and the internet does not (a private network address,
+or `0.0.0.0` behind a firewall), set `web_password`, and tell OnQ to trust
+the proxy's headers, in `config.yaml`:
+
+```text
+listen: 10.0.0.5:8377      # an address only the proxy can reach
+trust_proxy: true
+```
+
+```text
+onq.example.com {
+	reverse_proxy 10.0.0.5:8377
+}
+```
+
+- **`X-Forwarded-Proto: https`** is the header that tells OnQ the request
+  arrived over TLS. With `trust_proxy: true` OnQ believes it and marks the
+  login's cookies `Secure`; without `trust_proxy` they are not `Secure`.
+  Caddy sets the header itself; the nginx block above does.
+- **`X-Forwarded-For`** is read the same way: wrong passwords are counted by
+  the browser's address, not the proxy's.
+- Set `trust_proxy` only when a proxy you control is the one reaching OnQ,
+  since anyone who can reach OnQ directly could send these headers.
+- The proxy must pass the original `Host` header (both snippets do), or the
+  web UI's form checks refuse the posts.
+
+## Back up the data folder
+
+Everything OnQ keeps is in the data folder:
+
+| What | Where | Back it up? |
+|---|---|---|
+| Workflows | `workflows/` | Yes. They are the whole of what you wrote; keep them in Git too. |
+| Settings | `config.yaml` | Yes. |
+| Secrets | `secrets` (mode `0600`) | Yes, somewhere private. Or keep them in your password manager and set them again. |
+| Run history and poll cursors | `onq.db` (and `onq.db-wal`, `onq.db-shm` while running) | If you want the past. Deleting it loses history, never a workflow, but a poll then starts again with a first poll. |
+| Lock | `serve.lock` | No. |
+
+The database can be copied while OnQ runs only in a safe way: ask SQLite
+for a consistent copy, or stop `onq serve` and copy the files.
+
+```text
+sqlite3 "$ONQ_DATA/onq.db" ".backup '/backups/onq-$(date +%F).db'"
+cp -R "$ONQ_DATA/workflows" "$ONQ_DATA/config.yaml" /backups/
+```
+
+To restore, put the files back in an empty data folder, name the copy
+`onq.db`, and make `secrets` mode `0600`; `onq runs` shows the history.
+`examples/backup-workflows.yaml` packs the workflows and `config.yaml` each night.
+
+## Upgrade
+
+1. Take a backup (above).
+2. Replace the binary with the new release's (or build the new source) and
+   restart: `sudo systemctl restart onq`, or `docker compose up -d --build`.
+3. Run `onq validate`. The history database updates itself when it is first
+   opened, and an older `onq` may not open a newer database, so keep the
+   backup until you are sure.
+
+[CHANGELOG.md](../CHANGELOG.md) lists what each version changed.
+
+## Who can do what
+
+One trusted owner writes every workflow, and a `command` step runs anything,
+as the user OnQ runs as. So anyone who can write a file in the `workflows`
+folder can run commands on that machine: guard the data folder and whatever
+reaches OnQ's port as you would a shell. The web UI's password lets whoever holds it fire and
+re-run the workflows that exist, so keep it long and private.

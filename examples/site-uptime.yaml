@@ -1,0 +1,27 @@
+# Site uptime: every 5 minutes, fetches a page; a page that does not answer
+# 200 after three tries sends a push notification through ntfy.sh. Change the
+# url to your own site.
+# Triggers: schedule. Steps: http (retry, timeout, allow_failure), http.
+#
+# Needs: network, and a secret ntfy_topic as in disk-alert.yaml
+# Try it: onq run examples/site-uptime.yaml
+name: Site uptime
+on:
+  schedule:
+    cron: "*/5 * * * *"
+steps:
+  - name: fetch
+    retry: {attempts: 3, delay: 5s, backoff: exponential}
+    timeout: 20s
+    http:
+      url: https://example.com
+      allow_failure: true
+  - name: alert
+    if: ${!steps.fetch.ok}
+    http:
+      method: POST
+      url: https://ntfy.sh
+      json:
+        topic: ${secrets.ntfy_topic}
+        title: Site down
+        message: "https://example.com answered ${steps.fetch.status}"

@@ -1,0 +1,19 @@
+# Hello webhook: answers each POST to /hooks/hello by running a command.
+# A body without a name stops the run early, as a success (skipped).
+# Triggers: webhook. Steps: stop, command.
+#
+# Needs: nothing
+# Try it: onq run examples/hello-webhook.yaml --payload examples/payloads/hello-webhook.json
+# Live:   copy it into the workflows folder of the data folder, run onq serve, then
+#         curl -X POST localhost:8377/hooks/hello -H 'Content-Type: application/json' -d '{"name": "Ada"}'
+name: Hello webhook
+on:
+  webhook:
+    path: /hooks/hello
+steps:
+  - name: need_a_name
+    if: ${!has(trigger.body.name)}
+    stop: the body has no name
+  - name: greet
+    command:
+      argv: [echo, "Hello, ${trigger.body.name}!"]
