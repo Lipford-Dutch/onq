@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -205,5 +206,103 @@ func TestServeBeyondLoopback(t *testing.T) {
 	resp, body := get(t, b, base+"/")
 	if resp.StatusCode != 200 || !strings.Contains(body, "Say hi") || !strings.Contains(body, "Log out") {
 		t.Errorf("after the login: %d", resp.StatusCode)
+	}
+}
+
+// TestWebAccess is the rule for who may open the web UI, for every case.
+func TestWebAccess(t *testing.T) {
+	loop := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8377}
+	loop6 := &net.TCPAddr{IP: net.IPv6loopback, Port: 8377}
+	beyond := &net.TCPAddr{IP: net.IPv4zero, Port: 8377}
+	cases := []struct {
+		name     string
+		addr     net.Addr
+		password string
+		proxy    bool
+		mode     string
+		problem  string // a substring
+	}{
+		{"loopback, no password", loop, "", false, "open-loopback", ""},
+		{"loopback v6, no password", loop6, "", false, "open-loopback", ""},
+		{"loopback with a password", loop, "pw", false, "password", ""},
+		{"loopback with a password and a proxy", loop, "pw", true, "password", ""},
+		{"beyond with a password", beyond, "pw", false, "password", ""},
+		{"beyond, no password", beyond, "", false, "", "beyond this machine"},
+		{"loopback, trust_proxy, no password", loop, "", true, "", "trust_proxy is set"},
+		{"beyond, trust_proxy, no password", beyond, "", true, "", "beyond this machine"},
+	}
+	for _, c := range cases {
+		mode, problem := webAccess(c.addr, c.password, c.proxy)
+		if mode != c.mode || (c.problem == "") != (problem == "") || !strings.Contains(problem, c.problem) {
+			t.Errorf("%s: mode %q problem %q, want %q and %q", c.name, mode, problem, c.mode, c.problem)
+		}
+		if problem != "" && !strings.Contains(problem, "onq secrets set web_password") {
+			t.Errorf("%s: the message does not say how to set a password: %s", c.name, problem)
+		}
+	}
+}
+
+// TestServeLoopbackModes starts serve on loopback in each mode: open with no
+// password, behind the login with one, and not at all with trust_proxy and no
+// password. /healthz and /hooks/ answer in every mode that starts.
+func TestServeLoopbackModes(t *testing.T) {
+	skipWithoutShell(t)
+	data := webData(t)
+	hook := func(base string) int {
+		req, _ := http.NewRequest("POST", base+"/hooks/hi", strings.NewReader(`{"word":"x"}`))
+		req.Header.Set("X-OnQ-Secret", fixtureSecrets["ONQ_SECRET_HOOK_TOKEN"])
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	env := func(kv ...string) map[string]string {
+		m := map[string]string{}
+		for k, v := range fixtureSecrets {
+			m[k] = v
+		}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+
+	// No password on loopback: open, and the log says so.
+	base, logs, stop := startServe(t, data, env())
+	if resp, _ := get(t, browser(), base+"/"); resp.StatusCode != 200 {
+		t.Errorf("loopback without a password: %d, want 200", resp.StatusCode)
+	}
+	if !strings.Contains(logs.String(), "web=open-loopback") || hook(base) != 202 {
+		t.Errorf("open mode: hook %d\n%s", hook(base), logs)
+	}
+	stop()
+
+	// A password on loopback: every page wants the login.
+	base, logs, stop = startServe(t, data, env("ONQ_SECRET_WEB_PASSWORD", "correct-horse-battery"))
+	for _, p := range []string{"/", "/runs", "/runs/1", "/workflows/hi"} {
+		resp, _ := get(t, browser(), base+p)
+		if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/login") {
+			t.Errorf("%s on loopback with a password: %d %s, want a redirect to the login", p, resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+	if resp, _ := get(t, browser(), base+"/healthz"); resp.StatusCode != 200 {
+		t.Errorf("/healthz: %d", resp.StatusCode)
+	}
+	if !strings.Contains(logs.String(), "web=password") || hook(base) != 202 {
+		t.Errorf("password mode: hook %d\n%s", hook(base), logs)
+	}
+
+	stop()
+
+	// trust_proxy without a password does not start.
+	os.WriteFile(filepath.Join(data, "config.yaml"), []byte("trust_proxy: true\n"), 0o644)
+	errs := &lockedBuffer{}
+	c := &Context{Args: []string{"--listen", "127.0.0.1:0"}, DataFlag: data, Env: testEnv(env(), errs)}
+	if code := c.serve(make(chan os.Signal)); code != exit.Error || !strings.Contains(errs.String(), "trust_proxy") ||
+		!strings.Contains(errs.String(), "onq secrets set web_password") {
+		t.Errorf("trust_proxy without a password: exit %d\n%s", code, errs)
 	}
 }

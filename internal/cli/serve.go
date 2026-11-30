@@ -82,15 +82,11 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		return exit.Error
 	}
 	password, _ := sec.Get(webPassword)
-	if !isLoopback(ln.Addr()) {
-		if password == "" {
-			ln.Close()
-			fmt.Fprintf(c.Env.Stderr, "onq: serve listens on %s, beyond this machine, so the web UI needs a password and none is set.\n"+
-				"Set one with: onq secrets set %s (or the variable %s), or listen on 127.0.0.1.\n", ln.Addr(), webPassword, secrets.EnvName(webPassword))
-			return exit.Error
-		}
-	} else {
-		password = "" // loopback: no login
+	mode, problem := webAccess(ln.Addr(), password, cfg.TrustProxy)
+	if problem != "" {
+		ln.Close()
+		fmt.Fprint(c.Env.Stderr, problem)
+		return exit.Error
 	}
 	fromServe := &web.Served{DB: db, Service: svc}
 	ui := web.New(web.Options{
@@ -102,7 +98,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	h := svc.Health()
-	log.Log("listening", "addr", ln.Addr(), "version", c.Env.Version, "workflows", h.Workflows, "invalid", h.Invalid)
+	log.Log("listening", "addr", ln.Addr(), "version", c.Env.Version, "workflows", h.Workflows, "invalid", h.Invalid, "web", mode)
 
 	code = exit.OK
 	select {
@@ -140,6 +136,31 @@ func (c *Context) loadSecrets() (secrets.Store, error) {
 
 // webPassword is the secret that holds the web UI's password.
 const webPassword = "web_password"
+
+// Web access modes, as the listening log line names them.
+const (
+	webPassworded = "password"      // every page asks for the password
+	webOpen       = "open-loopback" // no login: only this machine can reach it
+)
+
+// webAccess decides who may open the web UI. A password protects every page,
+// whatever the address, since a tunnel or a proxy on this machine reaches a
+// loopback address for the whole internet. With no password the UI is open
+// only when serve listens on loopback and no proxy is trusted; otherwise
+// problem is the message that stops serve from starting.
+func webAccess(addr net.Addr, password string, trustProxy bool) (mode, problem string) {
+	if password != "" {
+		return webPassworded, ""
+	}
+	set := fmt.Sprintf("Set one with: onq secrets set %s (or the variable %s)", webPassword, secrets.EnvName(webPassword))
+	if !isLoopback(addr) {
+		return "", fmt.Sprintf("onq: serve listens on %s, beyond this machine, so the web UI needs a password and none is set.\n%s, or listen on 127.0.0.1.\n", addr, set)
+	}
+	if trustProxy {
+		return "", fmt.Sprintf("onq: trust_proxy is set, so requests arrive through a proxy from elsewhere and the web UI needs a password; none is set.\n%s, or remove trust_proxy from config.yaml.\n", set)
+	}
+	return webOpen, ""
+}
 
 // isLoopback reports whether a listener's address reaches this machine only.
 func isLoopback(a net.Addr) bool {

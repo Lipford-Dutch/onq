@@ -258,6 +258,8 @@ wait_for 100 grep -q 'event=listening' "$scratch/serve.log"
 base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve.log" | head -n 1)"
 wait_for 100 curl -fsS "$base/healthz"
 curl -fsS "$base/healthz" | grep -q '"workflows":2'
+grep -q 'web=open-loopback' "$scratch/serve.log"
+test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/")" = 200
 # post <path> <secret> <word>: prints the status code; the body goes to post.json.
 post() {
   curl -sS -o "$scratch/post.json" -w '%{http_code}' -X POST "$base$1" \
@@ -352,6 +354,27 @@ code=0
 wait "$serve_pid" || code=$?
 serve_pid=""
 test "$code" -eq 0
+
+# Loopback with a password: the pages want the login there too, since a tunnel
+# or a proxy on this machine reaches loopback for the whole internet.
+ONQ_SECRET_WEB_PASSWORD="accept-web-password-1" "$bin" --data "$srv" serve --listen 127.0.0.1:0 2>"$scratch/serve3.log" &
+serve_pid=$!
+wait_for 100 grep -q 'event=listening' "$scratch/serve3.log"
+grep -q 'web=password' "$scratch/serve3.log"
+base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve3.log" | head -n 1)"
+wait_for 100 curl -fsS "$base/healthz"
+test "$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "$base/")" = "303 $base/login"
+test "$(post /hooks/burst "" six)" = 202
+kill -TERM "$serve_pid"
+wait "$serve_pid" || true
+serve_pid=""
+# Trusting a proxy with no password does not start.
+printf 'trust_proxy: true\n' >"$srv/config.yaml"
+code=0
+"$bin" --data "$srv" serve --listen 127.0.0.1:0 >/dev/null 2>"$scratch/err.txt" || code=$?
+test "$code" -eq 1
+grep -q 'trust_proxy' "$scratch/err.txt"
+rm "$srv/config.yaml"
 
 # M6: packaging and docs. The examples validate, and those that need nothing
 # but OnQ run; the yaml in the docs validates; no relative link is dead; a

@@ -15,7 +15,9 @@ StateDirectoryMode=0700
 Environment=ONQ_DATA=/var/lib/onq
 # Tools that command steps start (npx, git, ...) keep their caches here.
 Environment=HOME=/var/lib/onq
-# Optional file of ONQ_SECRET_<NAME>=value lines; see "Secrets" in docs/INSTALL.md.
+# Optional file of ONQ_SECRET_<NAME>=value lines (mode 0600): workflow secrets and
+# ONQ_SECRET_WEB_PASSWORD, which the web UI needs behind a proxy or tunnel.
+# See "Secrets" and "Put it on the internet" in docs/INSTALL.md.
 EnvironmentFile=-/etc/onq/env
 ExecStart=/usr/local/bin/onq serve
 Restart=on-failure

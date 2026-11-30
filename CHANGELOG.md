@@ -22,7 +22,10 @@ The first version.
   output and logs.
 - `onq serve` runs the triggers, takes webhooks, reloads edited workflows,
   keeps workflows from overlapping themselves, and serves the web UI.
-- A web UI for workflows and runs, with the fonts and styles embedded.
+- A web UI for workflows and runs, with the fonts and styles embedded. It is
+  behind a login whenever `web_password` is set, on any address; open only
+  on a loopback address with no password; and `serve` refuses to start on
+  another address, or with `trust_proxy`, without one.
 - Release archives for Linux and macOS on amd64 and arm64 with checksums, a
   Dockerfile and Compose file, a systemd unit, an install guide, a guide for
   agents and eight example workflows.

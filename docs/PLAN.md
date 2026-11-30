@@ -202,7 +202,7 @@ GET  /runs                         runs, newest first; ?status=, ?workflow=, ?be
 GET  /runs/<id>                    one run and its steps
 POST /runs/<id>/rerun              a new run with the stored payload
 GET  /static/<hash>/<file>         the stylesheet, fonts and icons, cached for a year
-GET  /login, POST /login           the login form, when serve listens beyond loopback
+GET  /login, POST /login           the login form, when web_password is set
 POST /logout
 ```
 
@@ -400,10 +400,14 @@ The maintainers' decisions. None is open.
      A busy workflow with `overlap: skip` stores the firing as a skipped run
      with the reason, as a schedule does. `web.Folder` stays for the
      development server only.
-   - Access: bound to a loopback address there is no login. Bound beyond
-     it, `serve` refuses to start unless the secret `web_password` is set,
-     and every page but `/hooks/`, `/healthz`, `/login` and the static files
-     wants a login. Sessions are in memory (a random 32-byte token, 30 days,
+   - Access (changed in M6 review on 2026-11-30): with `web_password` set,
+     every page but `/hooks/`, `/healthz`, `/login` and the static files
+     wants a login, on any address, loopback included, because a tunnel or a
+     same-machine proxy reaches loopback for the whole internet. With no
+     password the UI is open only when `serve` is bound to loopback and
+     `trust_proxy` is off; bound beyond loopback, or with `trust_proxy`,
+     `serve` refuses to start. The `listening` log line says `web=password`
+     or `web=open-loopback`. Sessions are in memory (a random 32-byte token, 30 days,
      ended by Log out or a restart). After 5 wrong passwords from one
      address each try waits 1s, doubling, at most 5 minutes, so the right
      password is never locked out for good. `trust_proxy: true` in
@@ -440,9 +444,10 @@ The maintainers' decisions. None is open.
       that need nothing but OnQ are run by `accept.sh` with that exact
       command. Every yaml block in the install guide, the guide for agents
       and the README follows a marker that says which check it gets.
-    - The install guide tells people to pass only `/hooks/` through a
-      proxy: on a loopback address the web UI has no login, and a proxy on
-      the same machine reaches it there.
+    - The install guide's recipe for the internet is: set `web_password`,
+      keep `listen: 127.0.0.1:8377`, set `trust_proxy: true`, point the proxy
+      or tunnel at it. Passing only `/hooks/` through stays as the option
+      for no web UI on the internet at all.
 
 ## 10. Process
 

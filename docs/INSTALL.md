@@ -223,21 +223,26 @@ where another tool would show an edit button, it shows the file's path.
 
 ![The run page](screenshots/run-light.png)
 
-Who can open it depends on where `onq serve` listens:
+Who can open it follows one rule:
 
-- **On this machine only** (`127.0.0.1`, the default): there is no login.
-- **On any other address** (`--listen 0.0.0.0:8377`, or `listen` in
-  `config.yaml`): `onq serve` refuses to start until a password is set, as
-  the secret `web_password` (at least 8 characters), and then every page
-  asks for it. `/hooks/` and `/healthz` stay open; a webhook has its own
-  secret.
+- **A password is set** (the secret `web_password`, at least 8 characters):
+  every page asks for it, on any address, `127.0.0.1` included.
+- **No password and `onq serve` on `127.0.0.1`** (the default): no login;
+  only this machine can reach it.
+- **No password and any other address, or `trust_proxy: true`** (below):
+  `onq serve` refuses to start.
+
+`/hooks/` and `/healthz` stay open in every mode; a webhook has its own
+secret. The `listening` log line says which mode is in force:
+`web=open-loopback` or `web=password`.
 
 ```text
 $ onq serve --listen 0.0.0.0:8377
 onq: serve listens on [::]:8377, beyond this machine, so the web UI needs a password and none is set.
 Set one with: onq secrets set web_password (or the variable ONQ_SECRET_WEB_PASSWORD), or listen on 127.0.0.1.
 $ printf '%s' 'choose-a-long-password' | onq secrets set web_password
-$ onq serve --listen 0.0.0.0:8377
+$ onq serve
+time=... event=listening addr=127.0.0.1:8377 version=0.1.0 workflows=2 invalid=0 web=password
 ```
 
 A login lasts 30 days, until Log out, or until `serve` restarts. After 5
@@ -267,8 +272,8 @@ Put workflows in `/var/lib/onq/workflows/` (owned by `onq`). Secrets:
 `printf '%s' "$VALUE" | sudo -u onq onq --data /var/lib/onq secrets set name`,
 or lines of `ONQ_SECRET_<NAME>=value` in `/etc/onq/env` (mode `0600`, owned
 by root), which the unit reads when the file exists; `ONQ_SECRET_WEB_PASSWORD`
-goes there too if you change `listen` to an address beyond this machine (the
-default needs no password). `command` steps run as
+goes there too, for the web UI's password (see "Put it on the internet").
+`command` steps run as
 the `onq` user, so they can read and write only what that user can.
 
 ### Docker
@@ -293,6 +298,8 @@ printf '%s' "$VALUE" | docker exec -i onq /onq secrets set name
 ```
 
 Other `ONQ_SECRET_<NAME>` lines in the same file are secrets for workflows.
+Behind a proxy, add `trust_proxy: true` to `config.yaml` in the volume (see
+"Put it on the internet").
 Instead of the file, `printf '%s' "$PASSWORD" | docker run --rm -i -v onq-data:/data onq secrets set web_password`
 stores the password in the volume before the first start.
 
@@ -326,23 +333,35 @@ as the release archives do.
 
 ## Put it on the internet
 
-OnQ speaks plain HTTP. To take webhooks from a service on the internet, put
-a reverse proxy or a tunnel in front of it that gives it HTTPS: a webhook
-secret travels in a header, so without HTTPS anyone on the path can read it.
-Webhook bodies are limited to 1 MiB whichever way they arrive.
+OnQ speaks plain HTTP. To take webhooks, or the web UI, from the internet,
+put a reverse proxy or a tunnel in front of it that gives it HTTPS: a
+webhook secret and the web password travel in headers and forms, so without
+HTTPS anyone on the path can read them. Webhook bodies are limited to 1 MiB
+whichever way they arrive.
 
-**Send only `/hooks/` through.** When OnQ listens on `127.0.0.1`, which is
-where a proxy on the same machine reaches it, the web UI has no login, so
-everything the proxy passes on is open to anyone who can reach the proxy.
-Pass `/hooks/` and keep the web UI on the machine (reach it over an SSH
-tunnel: `ssh -L 8377:127.0.0.1:8377 yourserver`).
+### The whole site: webhooks and the web UI
+
+A proxy or tunnel on the same machine reaches OnQ on `127.0.0.1`, so keep
+`listen` at its default, set a password, and tell OnQ to trust the proxy's
+headers:
+
+```text
+printf '%s' 'choose-a-long-password' | onq secrets set web_password
+```
+
+```text
+trust_proxy: true      # in config.yaml; restart onq serve
+```
+
+Then point the proxy or tunnel at `http://127.0.0.1:8377` and pass everything
+through. Every page is behind the login; `/hooks/` and `/healthz` stay open.
+`onq serve` refuses to start with `trust_proxy: true` and no password.
 
 Caddy gets its certificate by itself:
 
 ```text
 onq.example.com {
-	@hooks path /hooks/*
-	reverse_proxy @hooks 127.0.0.1:8377
+	reverse_proxy 127.0.0.1:8377
 }
 ```
 
@@ -355,7 +374,7 @@ server {
     ssl_certificate     /etc/ssl/onq.example.com.pem;
     ssl_certificate_key /etc/ssl/onq.example.com.key;
 
-    location /hooks/ {
+    location / {
         proxy_pass http://127.0.0.1:8377;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
@@ -366,38 +385,38 @@ server {
 ```
 
 A tunnel (a Cloudflare Tunnel, Tailscale Funnel, ngrok and the like) needs
-no open port: point it at `http://127.0.0.1:8377`, restricted to `/hooks/`
-where it lets you, and it gives you an HTTPS address.
-
-### The web UI behind a proxy
-
-To open the web UI through the proxy too, OnQ must ask for the password, and
-it asks only when it listens beyond this machine. So listen on an address
-the proxy reaches and the internet does not (a private network address,
-or `0.0.0.0` behind a firewall), set `web_password`, and tell OnQ to trust
-the proxy's headers, in `config.yaml`:
-
-```text
-listen: 10.0.0.5:8377      # an address only the proxy can reach
-trust_proxy: true
-```
-
-```text
-onq.example.com {
-	reverse_proxy 10.0.0.5:8377
-}
-```
+no open port: point it at `http://127.0.0.1:8377` and it gives you an HTTPS
+address.
 
 - **`X-Forwarded-Proto: https`** is the header that tells OnQ the request
   arrived over TLS. With `trust_proxy: true` OnQ believes it and marks the
   login's cookies `Secure`; without `trust_proxy` they are not `Secure`.
-  Caddy sets the header itself; the nginx block above does.
+  Caddy sets the header itself; the nginx block above does; check what your
+  tunnel sends.
 - **`X-Forwarded-For`** is read the same way: wrong passwords are counted by
   the browser's address, not the proxy's.
 - Set `trust_proxy` only when a proxy you control is the one reaching OnQ,
-  since anyone who can reach OnQ directly could send these headers.
+  since anyone who can reach OnQ directly could send these headers. Keep
+  OnQ's port closed to the outside.
 - The proxy must pass the original `Host` header (both snippets do), or the
   web UI's form checks refuse the posts.
+
+### Webhooks only
+
+If the web UI should not be on the internet at all, pass only `/hooks/`
+through, and the password is optional. Caddy:
+
+```text
+onq.example.com {
+	@hooks path /hooks/*
+	reverse_proxy @hooks 127.0.0.1:8377
+}
+```
+
+For nginx, change `location /` to `location /hooks/` in the block above. In
+that setup, leave `trust_proxy` off, and reach the web UI over an SSH tunnel
+from your own machine: `ssh -L 8377:127.0.0.1:8377 yourserver`, then open
+<http://127.0.0.1:8377/>.
 
 ## Back up the data folder
 
