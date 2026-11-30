@@ -1,4 +1,4 @@
-# on-cue
+# OnQ
 
 Self-hosted workflow automation: when this happens, do that. Workflows are
 plain files you or an agent can write, triggers are a schedule, a webhook or a

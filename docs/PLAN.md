@@ -1,23 +1,22 @@
-# on-cue — Build Plan
+# OnQ — Build Plan
 
-Status: **draft**, no code yet (2026-11-28). Written from the idea brief in
-`project-ideas/ideas/workflow-automation/` and the research in `docs/RESEARCH.md`,
+Status: **draft**, no code yet (2026-11-28). Written from the research in `docs/RESEARCH.md`,
 which says what was checked and what was not. Some decisions in §9 are still open.
 
 ## 1. Goal
 
 One Go binary that runs workflows on your own machine or server. A workflow is a
-file with one trigger and a list of steps; on-cue fires it, runs the steps in order,
+file with one trigger and a list of steps; OnQ fires it, runs the steps in order,
 passes values between them, retries what fails and keeps a history of every run.
 It is for a person or small team who wants Zapier's "when this happens, do that"
 without the subscription, and without n8n's learning curve: the file format is
 simple enough that an agent can write a working workflow from a sentence. It stands
-alone and needs no other tool of Keith's. v1 is done when every row marked **v1** in
+alone and needs no other project. v1 is done when every row marked **v1** in
 §3 works on Linux and macOS and `scripts/accept.sh` passes from a clean clone.
 
 ## 2. Inspirations and what to skip
 
-From `docs/RESEARCH.md`. Keith used n8n for about a year and found it difficult.
+From `docs/RESEARCH.md`. One maintainer used n8n for about a year and found it difficult.
 n8n's own licence file confirms it is under the Sustainable Use License, which is
 source-available and not open source. Other licences below are unchecked.
 
@@ -64,12 +63,12 @@ Rules this gives the format (M1):
 | 19 | Several users and permissions | Later | | |
 | 20 | Hand-built integration per service | Drop | | MCP servers and HTTP cover it |
 | 21 | OAuth broker for third-party services | Drop | | Needs registered apps per service |
-| 22 | Hosted service, billing, marketplace | Drop | | |
+| 22 | Hosted service, billing, marketplace | Later | | Not part of the first version |
 
 ## 4. Architecture
 
 ```
-cmd/on-cue/           main, flag parsing, command dispatch
+cmd/onq/           main, flag parsing, command dispatch
 internal/workflow/    file format, parsing, validation, expressions
 internal/engine/      runs one workflow: steps, conditions, retries, timeouts
 internal/steps/       http, command, mcp
@@ -128,16 +127,16 @@ steps:
 ## 6. CLI and HTTP contract
 
 ```
-on-cue serve                       run triggers and the web UI
-on-cue init <dir>                  create a data folder with a sample workflow
-on-cue validate [<workflow>]       check one or every workflow
-on-cue list [--json]               list workflows and their triggers
-on-cue run <workflow> [--payload <file>]   fire by hand
-on-cue runs [<workflow>] [--json]  list runs
-on-cue show <run-id> [--json]      one run and its steps
-on-cue rerun <run-id>
-on-cue secrets set|list|rm <name>
-on-cue version
+onq serve                       run triggers and the web UI
+onq init <dir>                  create a data folder with a sample workflow
+onq validate [<workflow>]       check one or every workflow
+onq list [--json]               list workflows and their triggers
+onq run <workflow> [--payload <file>]   fire by hand
+onq runs [<workflow>] [--json]  list runs
+onq show <run-id> [--json]      one run and its steps
+onq rerun <run-id>
+onq secrets set|list|rm <name>
+onq version
 
 POST /hooks/<path>                 webhook trigger
 GET  /                             workflows
@@ -156,7 +155,7 @@ worktree. `Depends on` tells the orchestrator which milestones can run in parall
 
 | M | Deliverable | Depends on | Done when |
 |---|---|---|---|
-| M0 | Scaffold, CI on Linux and macOS, fixture workflows, `scripts/accept.sh` passing | – | `accept.sh` passes with `on-cue version` |
+| M0 | Scaffold, CI on Linux and macOS, fixture workflows, `scripts/accept.sh` passing | – | `accept.sh` passes with `onq version` |
 | M1 | Workflow format, validation, engine, HTTP and command steps, `run` | M0 | §3 rows 1–5 |
 | M2 | Run history, retries, secrets | M1 | §3 rows 6–8 |
 | M3 | Triggers and `serve` | M2 | §3 rows 9–10 |
@@ -180,32 +179,29 @@ reaches the internet.
 
 ## 9. Open decisions
 
-These are Keith's to make before M1.
+These are the maintainers' to make before M1.
 
 1. **File format.** YAML as drafted, because nested steps read naturally and it is
    what people expect from workflow tools. TOML matches `penciled` but handles
    nested lists of steps badly. Research supports YAML with a deliberately small
    schema; the rules in §2 are what keep it from becoming the thing people
    complain about in the others.
-2. **Agent step: decided by Keith on 2026-11-28.** on-cue must never force anyone
+2. **Agent step: decided on 2026-11-28.** OnQ must never force anyone
    to run a local model. v1 has no model in it at all. If an agent step is added
    later it is optional, and it points at whatever the user already has: any
    OpenAI-compatible endpoint or an installed agent CLI.
-3. **Trust model.** Command steps run anything, as the user on-cue runs as. v1
+3. **Trust model.** Command steps run anything, as the user OnQ runs as. v1
    assumes one trusted owner writes every workflow. Is that acceptable, with
    sandboxing left for later?
-4. **Licence: MIT, decided by Keith on 2026-11-28.** He does not want to restrict
-   anything he does not have to.
-5. **Visibility.** The repo is private until Keith says to publish it.
+4. **Licence: MIT, decided on 2026-11-28.** Nothing is restricted that does not
+   have to be.
+5. **Visibility: public, decided on 2026-11-30.** The repo lives at
+   `github.com/Lipford-Dutch/onq`, which is also the Go module path.
 
 ## 10. Process
 
-- One milestone per worker thread (`worker-brief`), draft PR, orchestrator reads the
-  full diff and reruns `scripts/accept.sh`, `pr-stress` when the diff touches its
-  table, then `gh pr ready` and squash merge.
-- Before the tag: `skeptic-review` on main from a fresh session per platform; one
-  labelled issue per confirmed bug.
-- Release through `ship`.
-- Tracking: GitHub issues are the truth; the Basecamp card for this repo has one
-  step per milestone.
-- The orchestrator writes the worklog entry after each merge; workers report only.
+- One milestone = one issue = one branch = one draft PR. The reviewer reads the
+  full diff and reruns `scripts/accept.sh` before the squash merge.
+- Before the tag: a review of main from a fresh session on each platform that
+  tries to break it; one labelled issue per confirmed bug.
+- Tracking: GitHub issues are the truth.

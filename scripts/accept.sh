@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")/.."
 scratch="$(mktemp -d)"
 trap 'rm -r "$scratch"' EXIT
-bin="$scratch/on-cue"
+bin="$scratch/onq"
 
 echo "== gate"
 go test -race ./...
@@ -16,13 +16,13 @@ go vet ./...
 staticcheck ./...
 
 echo "== build"
-go build -trimpath -o "$bin" ./cmd/on-cue
+go build -trimpath -o "$bin" ./cmd/onq
 "$bin" version
 
 echo "== fixture"
 # Isolate everything that could touch real user data.
 export HOME="$scratch/home" XDG_CACHE_HOME="$scratch/cache" XDG_CONFIG_HOME="$scratch/config"
-export ON_CUE_DATA="$scratch/data"
+export ONQ_DATA="$scratch/data"
 mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
 
 echo "== goldens"
