@@ -1,0 +1,7 @@
+name: Bad webhook
+on:
+  webhook: /hooks/form
+steps:
+  - name: greet
+    command:
+      argv: [echo, hi]

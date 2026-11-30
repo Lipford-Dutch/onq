@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["bad-webhook.yaml"],"errors":[{"file":"bad-webhook.yaml","step":"","field":"on.webhook","line":3,"message":"must be a map; its keys are path and secret; write it like webhook: {path: /hooks/new-lead}"}]}

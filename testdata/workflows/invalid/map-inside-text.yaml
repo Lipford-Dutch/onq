@@ -1,0 +1,11 @@
+name: Map inside text
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: lookup
+    http:
+      url: https://example.com/people
+  - name: post
+    command:
+      argv: [echo, "headers: ${steps.lookup.headers}"]

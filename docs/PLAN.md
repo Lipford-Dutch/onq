@@ -1,6 +1,7 @@
 # OnQ — Build Plan
 
-Status: **draft**; the M0 scaffold is built (2026-11-30). Written from the research in
+Status: **draft**; M0 and M1 are built (2026-11-30): the workflow format is
+fixed in `docs/FORMAT.md`. Written from the research in
 `docs/RESEARCH.md`, which says what was checked and what was not. The decisions in §9
 are made.
 `docs/DESIGN.md` sets how the web UI, the CLI output and the docs look and read.
@@ -74,12 +75,13 @@ cmd/onq/           main: wires the process to internal/cli
 internal/cli/         command dispatch, global flags, usage text; one file per command
 internal/exit/        the exit codes of §6, as named constants
 internal/out/         CLI output: status words and color rules (DESIGN §7)
+internal/config/      config.yaml in the data folder, loaded strictly
 internal/workflow/    file format, parsing, validation, expressions
 internal/engine/      runs one workflow: steps, conditions, retries, timeouts
-internal/steps/       http, command, mcp
+internal/steps/       the step kind registry: http, command, stop, mcp
 internal/triggers/    schedule, webhook, poll
 internal/store/       SQLite: runs, step results, poll cursors
-internal/secrets/     named secrets and redaction
+internal/secrets/     named secrets (a Store interface) and redaction
 internal/web/         HTTP handlers and templates
 internal/web/static/  onq.css and fonts, embedded with embed.FS
 testdata/             fixture workflows and goldens
@@ -91,6 +93,12 @@ Rules:
 - `internal/engine` knows nothing about triggers. A trigger produces a payload and
   asks the engine to run; `run` from the CLI does the same thing.
 - `internal/store` alone imports `database/sql`.
+- Step kinds are a registry in `internal/steps`: each checks its own config,
+  declares its outputs and runs. The engine and the validator know no kind by
+  name; M4 adds `mcp` by registering it.
+- The engine reports through a `Recorder` interface (run started, step attempt
+  finished, run finished) and reads time through a `Clock`; M2 stores history
+  by implementing the recorder.
 - Every value written to history or a log passes through redaction first.
 
 ### Dependencies and why
@@ -107,7 +115,10 @@ still proposals. Only the tests need cgo, for `-race`.
 | A cron parser, chosen in M3 | `robfig/cron` is the well-known one but has had no commits since 2024; `netresearch/go-cron` is maintained but small. Parsing five fields may not need a dependency at all |
 | `cel.dev/cel-go` (pinned v0.33.4) | Expressions and conditions. CEL is built to evaluate input it does not trust and always terminates. The import path is `cel.dev/cel-go`, not `github.com/google/cel-go`: that path stops at v0.32.0 and its `go.mod` declares the new one, so `go get` refuses it |
 
-HTTP, templates and process execution use the standard library.
+HTTP, templates and process execution use the standard library. The binary
+embeds `time/tzdata` (standard library, about 450 KB) so a schedule's time
+zone resolves on a machine with no zoneinfo database, such as a scratch
+container.
 
 One bundled asset that is not a Go module: the Geist and Geist Mono fonts (SIL
 Open Font License), embedded in M5. Their licence text ships beside them and in
@@ -122,19 +133,7 @@ the release archives.
   duration, error.
 - **Cursor**: workflow slug and the last item a poll trigger saw.
 
-A sketch of a workflow file, to be fixed in M1:
-
-```yaml
-name: New form answer to chat
-on:
-  webhook: /hooks/form
-steps:
-  - name: post
-    http:
-      method: POST
-      url: ${secrets.chat_webhook}
-      json: { text: "New answer from ${trigger.body.name}" }
-```
+The workflow file format is fixed in `docs/FORMAT.md` (M1).
 
 ## 6. CLI and HTTP contract
 
@@ -211,6 +210,29 @@ The maintainers' decisions. None is open.
    have to be.
 5. **Visibility: public, decided on 2026-11-30.** The repo lives at
    `github.com/Lipford-Dutch/onq`, which is also the Go module path.
+
+6. **Workflow format details, decided on 2026-11-30** (M1, within the rules of §2):
+   - Each trigger is a map, never a shorthand string: `webhook: {path, secret}`,
+     `schedule: {cron, timezone}`, `poll: {url, headers, every, items}`. In
+     `on`, only `poll.url` and `poll.headers` may use an expression (secrets
+     only), and `poll.items` (the name `response` only).
+   - Stopping a run early is a step kind, `stop: <reason>`, combined with `if`.
+     It sits in the registry like any kind; the engine sees only the
+     `steps.ErrStop` it returns.
+   - A run is `skipped` when no step did any work: every step was skipped by
+     its `if`, or a `stop` step ended the run before any other step ran.
+   - Accepting a failure is one key in both kinds: `allow_failure: true` (an
+     `http` status outside 2xx, a `command` exit code other than 0).
+   - `command` takes `argv` (a list, no shell) or `shell` (one line for
+     `/bin/sh -c`), never both. It does not inherit `ONQ_SECRET_*` variables.
+   - Response and output caps: 10 MiB for an `http` body, 1 MiB for each of
+     `stdout` and `stderr`; going over fails the step rather than truncating.
+   - Validation errors print as DESIGN §2 with the line added at the end:
+     `file: step "x": field: message (line N)`. The field is the full path in
+     the step (`http.url`, `command.argv[1]`), not the last key alone.
+   - A redacted value prints as `•••• ${secrets.<name>}`.
+   - Expressions are limited by CEL's cost limit (1,000,000) and a size limit
+     of 4096 characters, so none can hang a run.
 
 ## 10. Process
 

@@ -1,0 +1,12 @@
+name: Bad retry and timeout
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: post
+    retry:
+      attempts: 0
+      delay: soon
+    timeout: 5
+    http:
+      url: https://example.com/hook

@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["bad-yaml.yaml"],"errors":[{"file":"bad-yaml.yaml","step":"","field":"","line":3,"message":"not valid YAML: did not find expected ',' or ']'"}]}

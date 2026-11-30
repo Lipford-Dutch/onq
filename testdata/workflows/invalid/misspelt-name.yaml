@@ -1,0 +1,10 @@
+name: Misspelt name
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: post
+    http:
+      method: POST
+      url: https://example.com/hook
+      json: { text: "${trigerr.body.name}" }

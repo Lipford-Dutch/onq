@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["wrong-type.yaml"],"errors":[{"file":"wrong-type.yaml","step":"greet","field":"command.argv","line":8,"message":"must be a list of text, not text"}]}

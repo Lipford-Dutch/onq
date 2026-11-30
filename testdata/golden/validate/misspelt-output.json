@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["misspelt-output.yaml"],"errors":[{"file":"misspelt-output.yaml","step":"post","field":"if","line":10,"message":"step \"lookup\" has no output \"stauts\" (did you mean \"status\"?); http steps give body, headers, ok and status"}]}

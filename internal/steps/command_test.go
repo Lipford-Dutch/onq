@@ -1,0 +1,122 @@
+package steps
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func skipOnWindows(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX tools")
+	}
+}
+
+func TestCommandRun(t *testing.T) {
+	skipOnWindows(t)
+	t.Setenv("ONQ_SECRET_HIDDEN", "must-not-leak")
+	dir := t.TempDir()
+	c := &Command{MaxOutput: 64}
+	cases := []struct {
+		name     string
+		in       map[string]any
+		wantErr  string
+		wantCode int64
+		stdout   string
+		stderr   string
+	}{
+		{"argv passed unchanged, no shell", map[string]any{
+			"argv": []any{"printf", "%s|", "a b", `c"d`, "'e'", "$HOME", "*"},
+		}, "", 0, `a b|c"d|'e'|$HOME|*|`, ""},
+		{"shell line", map[string]any{"shell": "echo $((1+2)) | tr 3 x"}, "", 0, "x\n", ""},
+		{"exit code fails", map[string]any{"argv": []any{"sh", "-c", "echo oops >&2; exit 3"}}, "exit code 3: oops", 3, "", "oops\n"},
+		{"exit code allowed", map[string]any{"argv": []any{"sh", "-c", "exit 4"}, "allow_failure": true}, "", 4, "", ""},
+		{"working directory", map[string]any{"argv": []any{"pwd", "-P"}, "dir": dir}, "", 0, "", ""},
+		{"environment", map[string]any{
+			"shell": `echo "$GREETING:${ONQ_SECRET_HIDDEN:-unset}"`, "env": map[string]any{"GREETING": "hi"},
+		}, "", 0, "hi:unset\n", ""},
+		{"output over the cap", map[string]any{"shell": "head -c 100 /dev/zero"}, "stdout is over the 64 bytes limit", 0, "", ""},
+		{"no such program", map[string]any{"argv": []any{"onq-no-such-program"}}, "not found", 0, "", ""},
+		{"argv item not text", map[string]any{"argv": []any{"echo", int64(1)}}, "argv[1]: must be text", 0, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := c.Run(context.Background(), tc.in)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("error: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("error %v, want %q", err, tc.wantErr)
+			}
+			out, _ := raw.(map[string]any)
+			if out == nil {
+				return
+			}
+			if out["exit_code"] != tc.wantCode {
+				t.Errorf("exit_code = %v, want %d", out["exit_code"], tc.wantCode)
+			}
+			if tc.stdout != "" && out["stdout"] != tc.stdout {
+				t.Errorf("stdout = %q, want %q", out["stdout"], tc.stdout)
+			}
+			if tc.stderr != "" && out["stderr"] != tc.stderr {
+				t.Errorf("stderr = %q, want %q", out["stderr"], tc.stderr)
+			}
+			if tc.name == "working directory" {
+				want, _ := filepath.EvalSymlinks(dir)
+				if got := strings.TrimSpace(out["stdout"].(string)); got != want {
+					t.Errorf("pwd = %q, want %q", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCommandCancelledKillsProcess(t *testing.T) {
+	skipOnWindows(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := (&Command{MaxOutput: 1024}).Run(ctx, map[string]any{"argv": []any{"sleep", "30"}})
+	if err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Fatalf("error %v, want stopped", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s; the process was not killed", d)
+	}
+}
+
+func TestStop(t *testing.T) {
+	k, _ := Lookup("stop")
+	out, err := k.Run(context.Background(), "not a lead")
+	if !errors.Is(err, ErrStop) {
+		t.Fatalf("error %v, want ErrStop", err)
+	}
+	if out.(map[string]any)["reason"] != "not a lead" {
+		t.Errorf("out = %v", out)
+	}
+}
+
+func TestCheckMap(t *testing.T) {
+	cfg := &Node{Kind: MapNode, Line: 1, Keys: []string{"url", "nope", "headers"}, Map: map[string]*Node{
+		"url":     {Value: int64(3), Line: 2},
+		"nope":    {Value: "x", Line: 3},
+		"headers": {Kind: MapNode, Line: 4, Keys: []string{"A"}, Map: map[string]*Node{"A": {Value: true, Line: 5}}},
+	}}
+	errs := (&HTTP{}).Check(cfg)
+	var got []string
+	for _, e := range errs {
+		got = append(got, e.Field+": "+e.Message)
+	}
+	want := []string{
+		"url: must be text, not a number; put it in quotes",
+		`nope: unknown key "nope"; the keys are allow_failure, form, headers, json, method and url`,
+		"headers.A: must be text, not true or false; put it in quotes",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

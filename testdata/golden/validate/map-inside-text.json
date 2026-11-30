@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["map-inside-text.yaml"],"errors":[{"file":"map-inside-text.yaml","step":"post","field":"command.argv[1]","line":11,"message":"${steps.lookup.headers} gives a map, but an expression inside text must give text, a number or true or false"}]}

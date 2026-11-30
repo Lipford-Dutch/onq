@@ -1,0 +1,12 @@
+name: If is not true or false
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: check
+    command:
+      argv: ["true"]
+  - name: post
+    if: ${steps.check.exit_code}
+    command:
+      argv: [echo, hi]

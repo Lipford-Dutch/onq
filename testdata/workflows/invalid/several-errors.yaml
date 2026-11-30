@@ -1,0 +1,18 @@
+name: Several errors
+colour: blue
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: lookup
+    http:
+      url: https://example.com/people/${trigger.body.id}
+  - name: post
+    if: ${steps.lookup.status == "200"}
+    http:
+      method: POST
+      url: ${secrets.missing}
+      json: { text: "${steps.later.stdout}" }
+  - name: later
+    command:
+      argv: [echo, "${step.lookup.body}"]

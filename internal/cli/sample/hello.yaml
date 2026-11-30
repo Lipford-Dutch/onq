@@ -1,0 +1,16 @@
+# A sample workflow. Run it by hand: onq run hello
+# Every key is described in docs/FORMAT.md.
+name: Hello
+on:
+  schedule:
+    cron: "0 9 * * 1-5"
+steps:
+  - name: greet
+    command:
+      argv: [echo, Hello from OnQ]
+  - name: nothing_said
+    if: ${steps.greet.stdout == ""}
+    stop: the greeting was empty
+  - name: repeat
+    command:
+      argv: [echo, "greet printed ${size(steps.greet.stdout)} characters"]

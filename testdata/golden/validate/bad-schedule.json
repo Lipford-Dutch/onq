@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["bad-schedule.yaml"],"errors":[{"file":"bad-schedule.yaml","step":"","field":"on.schedule.cron","line":4,"message":"hour field \"25\": 25 is outside 0-23"},{"file":"bad-schedule.yaml","step":"","field":"on.schedule.timezone","line":5,"message":"\"Mars/Olympus\" is not a time zone; use a name like Europe/Paris or UTC"}]}

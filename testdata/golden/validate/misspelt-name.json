@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["misspelt-name.yaml"],"errors":[{"file":"misspelt-name.yaml","step":"post","field":"http.json.text","line":10,"message":"unknown name \"trigerr\" (did you mean \"trigger\"?); the names are trigger, steps and secrets"}]}

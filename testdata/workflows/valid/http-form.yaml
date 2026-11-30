@@ -1,0 +1,28 @@
+name: Sign-up to mailing list
+on:
+  webhook:
+    path: /hooks/sign-up
+steps:
+  - name: subscribe
+    retry:
+      attempts: 3
+      delay: 10s
+    timeout: 30s
+    http:
+      method: POST
+      url: https://lists.example.com/subscribe
+      headers:
+        Authorization: Bearer ${secrets.api_token}
+      form:
+        email: ${trigger.body.email}
+        list: news
+      allow_failure: true
+  - name: already_on_it
+    if: ${steps.subscribe.status == 409}
+    stop: already subscribed
+  - name: failed
+    if: ${!steps.subscribe.ok}
+    command:
+      argv: [sh, -c, 'echo "subscribe gave $STATUS" >&2; exit 1']
+      env:
+        STATUS: ${string(steps.subscribe.status)}

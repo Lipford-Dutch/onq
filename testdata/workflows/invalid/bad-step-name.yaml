@@ -1,0 +1,8 @@
+name: Bad step name
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: Post-Message
+    http:
+      url: https://example.com/hook

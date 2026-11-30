@@ -1,0 +1,12 @@
+name: Bad command config
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: greet
+    command:
+      argv: [echo, hi]
+      shell: echo hi
+      env:
+        2BAD: x
+        PORT: 8080

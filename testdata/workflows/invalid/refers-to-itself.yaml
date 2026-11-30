@@ -1,0 +1,9 @@
+name: Refers to itself
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: post
+    if: ${steps.post.ok}
+    http:
+      url: https://example.com/hook

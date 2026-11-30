@@ -1,0 +1,17 @@
+name: Disk space check
+on:
+  schedule:
+    cron: "0 7 * * *"
+    timezone: Europe/London
+steps:
+  - name: check
+    command:
+      shell: test "$(df -P / | awk 'NR==2 {print $5}' | tr -d %)" -lt 90
+      allow_failure: true
+  - name: alert
+    if: ${steps.check.exit_code != 0}
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: The disk on the server is over 90% full

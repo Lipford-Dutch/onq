@@ -1,0 +1,12 @@
+name: Misspelt output
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: lookup
+    http:
+      url: https://example.com/people
+  - name: post
+    if: ${steps.lookup.stauts == 200}
+    http:
+      url: https://example.com/hook

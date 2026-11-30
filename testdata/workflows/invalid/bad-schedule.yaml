@@ -1,0 +1,9 @@
+name: Bad schedule
+on:
+  schedule:
+    cron: "0 25 * * *"
+    timezone: Mars/Olympus
+steps:
+  - name: greet
+    command:
+      argv: [echo, hi]

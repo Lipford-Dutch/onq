@@ -1,0 +1,10 @@
+name: Two step kinds
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: post
+    http:
+      url: https://example.com/hook
+    command:
+      argv: [echo, hi]

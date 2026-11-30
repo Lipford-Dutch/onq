@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["bad-poll.yaml"],"errors":[{"file":"bad-poll.yaml","step":"","field":"on.poll.every","line":5,"message":"must be at least 10s"},{"file":"bad-poll.yaml","step":"","field":"on.poll.items","line":6,"message":"unknown name \"trigger\"; the only name here is response"}]}

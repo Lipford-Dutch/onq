@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["two-step-kinds.yaml"],"errors":[{"file":"two-step-kinds.yaml","step":"post","field":"command","line":10,"message":"a step has exactly one kind; this one has http and command"}]}

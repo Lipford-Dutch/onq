@@ -1,0 +1,8 @@
+name: Wrong type
+on:
+  webhook:
+    path: /hooks/form
+steps:
+  - name: greet
+    command:
+      argv: echo hello

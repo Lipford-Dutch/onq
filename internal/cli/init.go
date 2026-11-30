@@ -1,0 +1,64 @@
+package cli
+
+import (
+	_ "embed"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/exit"
+)
+
+func init() { Register("init", runInit) }
+
+//go:embed sample/hello.yaml
+var sampleWorkflow []byte
+
+const sampleConfig = "# OnQ settings. There are none yet; later versions add them here.\n"
+
+// runInit creates a data folder: config.yaml and workflows/hello.yaml.
+func runInit(c *Context) int {
+	args, err := c.Parse("init", nil)
+	if err != nil || len(args) != 1 {
+		return usage(c, "init <dir>")
+	}
+	dir := args[0]
+	cfg := filepath.Join(dir, config.FileName)
+	if _, err := os.Stat(cfg); err == nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %s is already a data folder (it has %s)\n", dir, config.FileName)
+		return exit.Error
+	}
+	wfDir := filepath.Join(dir, workflowsDir)
+	sample := filepath.Join(wfDir, "hello.yaml")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Error
+	}
+	if err := writeNew(cfg, []byte(sampleConfig)); err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Error
+	}
+	if err := writeNew(sample, sampleWorkflow); err != nil && !errors.Is(err, os.ErrExist) {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Error
+	}
+	w := c.Env.Stdout
+	fmt.Fprintf(w, "Created %s with a sample workflow, %s.\n", dir, sample)
+	fmt.Fprintf(w, "Try it: onq --data %s run hello\n", dir)
+	return exit.OK
+}
+
+// writeNew writes a file that must not exist yet.
+func writeNew(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
