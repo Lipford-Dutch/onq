@@ -1,6 +1,6 @@
-// Package steps holds the step kinds (HTTP request, command, stop; M4 adds
-// the MCP tool call) and the registry the validator and the engine use to
-// find them. Neither knows a kind by name.
+// Package steps holds the step kinds (HTTP request, command, stop and MCP
+// tool call) and the registry the validator and the engine use to find
+// them. Neither knows a kind by name.
 package steps
 
 import (

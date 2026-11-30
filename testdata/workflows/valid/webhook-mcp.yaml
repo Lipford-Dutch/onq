@@ -1,0 +1,19 @@
+name: Bug report to the tracker
+on:
+  webhook:
+    path: /hooks/bug-report
+steps:
+  - name: file_issue
+    mcp:
+      server: tracker
+      tool: create_issue
+      arguments:
+        title: "Bug: ${trigger.body.title}"
+        body: ${trigger.body.details}
+        labels: [bug, from-website]
+  - name: tell_chat
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "Filed: ${steps.file_issue.text}"

@@ -1,6 +1,6 @@
 # OnQ — Build Plan
 
-Status: **draft**; M0, M1 and M2 are built (2026-11-30): the workflow format,
+Status: **draft**; M0, M1, M2 and M4 are built (2026-11-30): the workflow format,
 run history, retries and secrets are fixed in `docs/FORMAT.md`. Written from the research in
 `docs/RESEARCH.md`, which says what was checked and what was not. The decisions in §9
 are made.
@@ -55,7 +55,7 @@ Rules this gives the format (M1):
 | 8 | Secrets by name, from a file or the environment; redacted in history and logs | v1 | M2 | |
 | 9 | Triggers: schedule (cron), webhook, HTTP poll for new items | v1 | M3 | `serve` runs them |
 | 10 | No overlapping runs of one workflow unless it asks for them | v1 | M3 | |
-| 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1 | M4 | The connector story |
+| 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1 | M4 | The connector story. Servers in `config.yaml`; `onq mcp list` |
 | 12 | Web UI: workflows, runs, a run's steps, re-run | v1 | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests |
 | 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1 | M6 | |
 | 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | Later | | Optional, never required; see §9 |
@@ -79,6 +79,8 @@ internal/config/      config.yaml in the data folder, loaded strictly
 internal/workflow/    file format, parsing, validation, expressions
 internal/engine/      runs one workflow: steps, conditions, retries, timeouts
 internal/steps/       the step kind registry: http, command, stop, mcp
+internal/mcp/         MCP client: the Manager that starts, reuses and stops servers
+internal/mcp/mcpfake/ a fake MCP server for tests (fakemcp serves it over stdio)
 internal/triggers/    schedule, webhook, poll
 internal/store/       SQLite: runs, step results, poll cursors
 internal/secrets/     named secrets (a Store interface) and redaction
@@ -95,7 +97,13 @@ Rules:
 - `internal/store` alone imports `database/sql`.
 - Step kinds are a registry in `internal/steps`: each checks its own config,
   declares its outputs and runs. The engine and the validator know no kind by
-  name; M4 adds `mcp` by registering it.
+  name; M4 adds `mcp` by registering it. A kind that must also check a step
+  against what lies outside the file implements `steps.Linker`, which
+  `workflow.Link` calls; `mcp` uses it to check its server against
+  `config.yaml` and, with `validate --online`, against the live server.
+- What a kind needs at run time from outside the file travels in the run's
+  context: the `mcp` kind finds the `mcp.Manager` there, so the engine
+  passes it along without knowing it exists.
 - The engine reports through a `Recorder` interface (run started, step attempt
   finished, run finished) and reads time through a `Clock`; `internal/store`
   stores history by implementing the recorder. M2 added `Sleep` to `Clock`
@@ -112,9 +120,29 @@ still proposals. Only the tests need cgo, for `-race`.
 |---|---|
 | `modernc.org/sqlite` (pinned v1.63.0) | SQLite without CGO, so one command cross-compiles |
 | `go.yaml.in/yaml/v4` (pinned v4.0.0) | Workflow files. `gopkg.in/yaml.v3` was the first choice but its repository is archived |
-| `github.com/modelcontextprotocol/go-sdk` | MCP client for tool steps |
+| `github.com/modelcontextprotocol/go-sdk` (pinned v1.8.0) | MCP client for tool steps. The official SDK, import path `github.com/modelcontextprotocol/go-sdk/mcp`. Checked in M4 (2026-11-30): see below |
 | A cron parser, chosen in M3 | `robfig/cron` is the well-known one but has had no commits since 2024; `netresearch/go-cron` is maintained but small. Parsing five fields may not need a dependency at all |
 | `cel.dev/cel-go` (pinned v0.33.4) | Expressions and conditions. CEL is built to evaluate input it does not trust and always terminates. The import path is `cel.dev/cel-go`, not `github.com/google/cel-go`: that path stops at v0.32.0 and its `go.mod` declares the new one, so `go get` refuses it |
+
+The MCP SDK, checked in M4 (2026-11-30) at v1.8.0, the current release:
+
+- It works as a client over stdio and over streamable HTTP, and builds with
+  `CGO_ENABLED=0`. The tests run both against a fake server built from the
+  same SDK (`internal/mcp/mcpfake`).
+- It adds about 3 MB to the binary and these modules to the build:
+  `google/jsonschema-go`, `segmentio/encoding` and `segmentio/asm`,
+  `yosida95/uritemplate/v3`, `golang.org/x/oauth2`, `golang.org/x/time` and
+  `golang.org/x/sync`. All are pure Go.
+- Its `CommandTransport` starts a stdio server but signals only that one
+  process and waits 5 seconds before SIGTERM. OnQ starts the process itself,
+  in its own process group, and gives the SDK the pipes (`IOTransport`), so a
+  server and anything it started are stopped together, as `command` steps are.
+- v1.8.0 speaks the 2026-07-28 protocol first: a client opens with
+  `server/discover` and falls back to `initialize` for older servers. Over
+  streamable HTTP it sends both to a v1.8.0 server. The fake counts
+  `server/discover` to count connections.
+- `ClientSession.Close` waits for calls in flight, so OnQ bounds it and kills
+  a stdio server that does not stop.
 
 HTTP, templates and process execution use the standard library. The binary
 embeds `time/tzdata` (standard library, about 450 KB) so a schedule's time
@@ -144,13 +172,14 @@ The workflow file format is fixed in `docs/FORMAT.md` (M1).
 ```
 onq serve                       run triggers and the web UI
 onq init <dir>                  create a data folder with a sample workflow
-onq validate [<workflow>]       check one or every workflow
+onq validate [<workflow>] [--online]   check one or every workflow; --online asks MCP servers
 onq list [--json]               list workflows and their triggers
 onq run <workflow> [--payload <file>]   fire by hand
 onq runs [<workflow>] [--json]  list runs
 onq show <run-id> [--json]      one run and its steps
 onq rerun <run-id>
 onq secrets set|list|rm <name>
+onq mcp list [<server>] [--json]   MCP servers in config.yaml, or one server's tools
 onq version
 
 POST /hooks/<path>                 webhook trigger
@@ -260,6 +289,28 @@ The maintainers' decisions. None is open.
    - History goldens use a fixed test clock, set by a variable that only
      the tests and `scripts/accept.sh` set, so goldens need no normalising
      and retry waits take no real time.
+
+8. **MCP step details, decided on 2026-11-30** (M4, the simpler reading where
+   the issue left a choice):
+   - Servers live in `config.yaml` under `mcp_servers`, each with `command`
+     (plus optional `env` and `dir`) for stdio or `url` (plus optional
+     `headers`) for streamable HTTP. Values may use `${secrets.<name>}` and
+     nothing else. Unknown keys are errors.
+   - An `mcp` step's `server` and `tool` are written out, never expressions,
+     so `validate` can check them. `arguments` may hold any expressions.
+   - Outputs: `content` (as returned), `text` (text items joined with
+     newlines), `structured` (null when absent) and `is_error`. A result
+     marked as an error fails the step with the tool's text.
+   - A server must finish starting within 30 seconds. One that exits is
+     started again on the next call. When a step is stopped while it waits
+     on a stdio server, that server is stopped too, and started again by the
+     next step that needs it.
+   - A stdio server does not inherit the `ONQ_SECRET_*` variables, as a
+     `command` step does not.
+   - `validate` checks the server is configured and its secrets defined;
+     `--online` also checks the tool and the top-level arguments: required,
+     unknown when the schema sets `additionalProperties: false`, and types
+     known before a run.
 
 ## 10. Process
 

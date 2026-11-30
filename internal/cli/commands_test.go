@@ -73,10 +73,11 @@ func TestValidateGoldens(t *testing.T) {
 	if len(files) < 15 {
 		t.Fatalf("want at least 15 invalid fixtures, have %d", len(files))
 	}
+	env := withData(fixtureSecrets, dataDir(t))
 	for _, f := range files {
 		name := strings.TrimSuffix(filepath.Base(f), ".yaml")
 		t.Run(name, func(t *testing.T) {
-			code, stdout, stderr := runEnv(t, fixtureSecrets, "validate", "--json", f)
+			code, stdout, stderr := runEnv(t, env, "validate", "--json", f)
 			if code != exit.Invalid {
 				t.Errorf("exit %d, want %d (%s)", code, exit.Invalid, stderr)
 			}
@@ -85,12 +86,29 @@ func TestValidateGoldens(t *testing.T) {
 	}
 }
 
-// dataDir makes a data folder holding the valid fixtures.
+// withData returns env plus ONQ_DATA=dir.
+func withData(env map[string]string, dir string) map[string]string {
+	out := map[string]string{"ONQ_DATA": dir}
+	for k, v := range env {
+		out[k] = v
+	}
+	return out
+}
+
+// dataDir makes a data folder holding the valid fixtures and the config
+// that names the MCP servers they use.
 func dataDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	wfDir := filepath.Join(dir, "workflows")
 	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.ReadFile(repo("testdata", "config", "mcp-servers.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), cfg, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob(repo("testdata", "workflows", "valid", "*.yaml"))

@@ -1,0 +1,15 @@
+name: Echo through the fake MCP server
+on:
+  webhook:
+    path: /hooks/echo
+steps:
+  - name: say
+    mcp:
+      server: fake
+      tool: echo
+      arguments:
+        text: ${trigger.word}
+        times: 2
+  - name: shout
+    command:
+      argv: [echo, "heard: ${steps.say.text}"]

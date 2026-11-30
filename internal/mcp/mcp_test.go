@@ -1,0 +1,237 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/mcp/mcpfake"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
+)
+
+var fakeBin string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "onq-mcp-test")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fakeBin, err = mcpfake.Build(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.RemoveAll(dir)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// stdioServer returns a config for the fake over stdio, logging to a file
+// in a temp dir, and the log's path.
+func stdioServer(t *testing.T, flags ...string) (config.MCPServer, string) {
+	log := filepath.Join(t.TempDir(), "fake.log")
+	return config.MCPServer{Command: append([]string{fakeBin, "-log", log}, flags...)}, log
+}
+
+// logged returns the pids on lines of the log that start with what.
+func logged(t *testing.T, log, what string) []int {
+	t.Helper()
+	b, _ := os.ReadFile(log)
+	var pids []int
+	for _, line := range strings.Split(string(b), "\n") {
+		if w, pid, ok := strings.Cut(line, " "); ok && w == what {
+			n, _ := strconv.Atoi(pid)
+			pids = append(pids, n)
+		}
+	}
+	return pids
+}
+
+// assertGone fails unless every process started under log has exited.
+func assertGone(t *testing.T, log string) {
+	t.Helper()
+	pids := logged(t, log, "start")
+	if len(pids) == 0 {
+		t.Fatal("the fake never started")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for _, pid := range pids {
+		for alive(pid) {
+			if time.Now().After(deadline) {
+				t.Fatalf("process %d is still running", pid)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+func TestStdioCallsReuseOneSession(t *testing.T) {
+	srv, log := stdioServer(t)
+	m := NewManager(map[string]config.MCPServer{"fake": srv}, nil)
+	ctx := context.Background()
+	res, err := m.Call(ctx, "fake", "echo", map[string]any{"text": "hi", "times": 2})
+	if err != nil || res.Text != "hi hi" || res.IsError {
+		t.Fatalf("echo: %+v, %v", res, err)
+	}
+	if got := string(res.Content); got != `[{"type":"text","text":"hi hi"}]` {
+		t.Errorf("content %s", got)
+	}
+	res, err = m.Call(ctx, "fake", "structured", map[string]any{"n": 21})
+	if err != nil || string(res.Structured) != `{"double":42,"n":21}` {
+		t.Fatalf("structured: %+v, %v", res, err)
+	}
+	if n := len(logged(t, log, "handshake")); n != 1 {
+		t.Errorf("%d handshakes, want 1", n)
+	}
+	tools, err := m.Tools(ctx, "fake")
+	if err != nil || len(tools) != 7 || tools[0].Name != "echo" || tools[0].InputSchema["type"] != "object" {
+		t.Fatalf("tools: %+v, %v", tools, err)
+	}
+	m.Close()
+	assertGone(t, log)
+	if _, err := m.Call(ctx, "fake", "echo", map[string]any{"text": "x"}); err == nil {
+		t.Error("a call after Close worked")
+	}
+}
+
+func TestHTTPHeaderFromSecret(t *testing.T) {
+	fake := &mcpfake.Fake{}
+	ts := httptest.NewServer(fake.Handler())
+	defer ts.Close()
+	store := secrets.FromEnv([]string{"ONQ_SECRET_FAKE_TOKEN=s3cret-value-91"})
+	srv := config.MCPServer{URL: ts.URL, Headers: map[string]string{mcpfake.TokenHeader: "${secrets.fake_token}"}}
+	m := NewManager(map[string]config.MCPServer{"remote": srv}, store)
+	defer m.Close()
+	ctx := context.Background()
+	res, err := m.Call(ctx, "remote", "needs_header", nil)
+	if err != nil || res.IsError {
+		t.Fatalf("needs_header: %+v, %v", res, err)
+	}
+	if fake.LastToken() != "s3cret-value-91" {
+		t.Errorf("the server saw %q", fake.LastToken())
+	}
+	if strings.Contains(string(res.Content)+res.Text, "s3cret") {
+		t.Error("the secret is in the result")
+	}
+	if _, err := m.Call(ctx, "remote", "echo", map[string]any{"text": "again"}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.Handshakes() != 1 {
+		t.Errorf("%d handshakes, want 1", fake.Handshakes())
+	}
+
+	// Without the header the tool reports an error.
+	bare := NewManager(map[string]config.MCPServer{"remote": {URL: ts.URL}}, nil)
+	defer bare.Close()
+	res, err = bare.Call(ctx, "remote", "needs_header", nil)
+	if err != nil || !res.IsError || !strings.Contains(res.Text, "missing") {
+		t.Errorf("no header: %+v, %v", res, err)
+	}
+}
+
+func TestFailures(t *testing.T) {
+	cases := []struct {
+		name    string
+		flags   []string
+		command []string // instead of the fake
+		url     bool     // an http server that is not listening
+		tool    string
+		want    string
+	}{
+		{name: "not configured", tool: "echo", want: `MCP server "nope" is not in config.yaml`},
+		{name: "no such program", command: []string{"/no/such/program-onq"}, tool: "echo", want: `MCP server "s" did not start: fork/exec /no/such/program-onq`},
+		{name: "crashes", flags: []string{"-crash"}, tool: "echo", want: `MCP server "s" did not start: it exited: exit status 1: fakemcp: crashing on purpose`},
+		{name: "hangs", flags: []string{"-hang", "-spawn"}, tool: "echo", want: `MCP server "s" did not finish starting within 500ms`},
+		{name: "exits mid-call", tool: "exit", want: `MCP server "s" exited during the call: exit status 3: fakemcp: exiting mid-call on purpose`},
+		{name: "unknown tool", tool: "nope", want: `MCP server "s": `},
+		{name: "http not listening", url: true, tool: "echo", want: `MCP server "s" did not start: `},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv, log := stdioServer(t, c.flags...)
+			if c.command != nil {
+				srv = config.MCPServer{Command: c.command}
+			}
+			if c.url {
+				ts := httptest.NewServer(nil)
+				ts.Close()
+				srv = config.MCPServer{URL: ts.URL}
+			}
+			name := "s"
+			if c.name == "not configured" {
+				name = "nope"
+			}
+			m := NewManager(map[string]config.MCPServer{"s": srv}, nil)
+			m.StartTimeout = 500 * time.Millisecond
+			start := time.Now()
+			_, err := m.Call(context.Background(), name, c.tool, map[string]any{"text": "x"})
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error %v, want %q", err, c.want)
+			}
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("took %s", d)
+			}
+			m.Close()
+			if c.command == nil && !c.url && name == "s" {
+				assertGone(t, log)
+			}
+		})
+	}
+}
+
+func TestRestartAfterExit(t *testing.T) {
+	srv, log := stdioServer(t)
+	m := NewManager(map[string]config.MCPServer{"s": srv}, nil)
+	defer m.Close()
+	ctx := context.Background()
+	if _, err := m.Call(ctx, "s", "exit", nil); err == nil {
+		t.Fatal("exit worked")
+	}
+	res, err := m.Call(ctx, "s", "echo", map[string]any{"text": "back"})
+	if err != nil || res.Text != "back" {
+		t.Fatalf("after restart: %+v, %v", res, err)
+	}
+	if n := len(logged(t, log, "handshake")); n != 2 {
+		t.Errorf("%d handshakes, want 2", n)
+	}
+}
+
+func TestCancelStopsTheServer(t *testing.T) {
+	srv, log := stdioServer(t, "-spawn")
+	m := NewManager(map[string]config.MCPServer{"s": srv}, nil)
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := m.Call(ctx, "s", "sleep", map[string]any{"seconds": 30})
+	if err == nil || !strings.HasPrefix(err.Error(), "stopped: ") {
+		t.Fatalf("error %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s to stop", d)
+	}
+	assertGone(t, log)
+}
+
+func TestMissingSecrets(t *testing.T) {
+	store := secrets.FromEnv([]string{"ONQ_SECRET_HAVE=x"})
+	m := NewManager(map[string]config.MCPServer{
+		"s": {URL: "https://example.com/${secrets.have}", Headers: map[string]string{"A": "${secrets.gone}"}},
+	}, store)
+	if got := m.MissingSecrets("s"); len(got) != 1 || got[0] != "gone" {
+		t.Errorf("missing %v", got)
+	}
+	_, err := m.Call(context.Background(), "s", "echo", nil)
+	if err == nil || !strings.Contains(err.Error(), `secret "gone" is not defined`) {
+		t.Errorf("error %v", err)
+	}
+}

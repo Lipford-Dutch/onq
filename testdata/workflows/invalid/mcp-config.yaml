@@ -1,0 +1,14 @@
+name: Bad mcp config
+on:
+  webhook:
+    path: /hooks/bug-report
+steps:
+  - name: file_issue
+    mcp:
+      server: tracker
+      tool: ${trigger.body.tool}
+      arguments: [title]
+      args: { title: x }
+  - name: use_it
+    command:
+      argv: [echo, "${steps.file_issue.txt}"]

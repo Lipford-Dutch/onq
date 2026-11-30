@@ -20,6 +20,8 @@ staticcheck ./...
 
 echo "== build"
 CGO_ENABLED=0 go build -trimpath -o "$bin" ./cmd/onq
+# M4: the fake MCP server the live checks call. Built here, before HOME moves.
+CGO_ENABLED=0 go build -o "$scratch/fakemcp" ./internal/mcp/mcpfake/fakemcp
 ver="$("$bin" version)"
 echo "$ver"
 case "$ver" in "onq "?*) ;; *) echo "version output is not 'onq <version>'"; exit 1 ;; esac
@@ -36,6 +38,8 @@ export ONQ_SECRET_API_TOKEN="token-for-tests-7f3a"
 export ONQ_SECRET_HOOK_TOKEN="hook-token-for-tests"
 mkdir -p "$ONQ_DATA/workflows"
 cp testdata/workflows/valid/*.yaml "$ONQ_DATA/workflows/"
+# M4: the MCP servers the valid fixtures name.
+cp testdata/config/mcp-servers.yaml "$ONQ_DATA/config.yaml"
 
 echo "== goldens"
 # validate --json for every invalid fixture, list --json for the valid set.
@@ -56,22 +60,29 @@ diff -u testdata/golden/list.json "$scratch/got.json"
 echo "== FORMAT.md examples"
 # Every yaml block in the doc follows a fixture marker, matches that file
 # byte for byte and validates, so the doc cannot drift from the format.
+# A config marker (M4) is a config.yaml example: it must load.
 mkdir "$scratch/doc"
 awk -v dir="$scratch/doc" '
-  /^<!-- fixture: .* -->$/ { fixture = $3; next }
+  /^<!-- (fixture|config): .* -->$/ { kind = $2; fixture = $3; next }
   /^```yaml$/ {
     if (fixture == "") { print "FORMAT.md line " NR ": a yaml block without a fixture marker"; exit 1 }
-    i++; out = dir "/" i ".yaml"; print fixture > (dir "/" i ".path"); inblock = 1; next
+    i++; out = dir "/" i ".yaml"; print kind " " fixture > (dir "/" i ".path"); inblock = 1; next
   }
   /^```$/ && inblock { inblock = 0; close(out); fixture = ""; next }
   inblock { print > out }
 ' docs/FORMAT.md
 n=0
 for f in "$scratch"/doc/*.yaml; do
-  fixture="$(cat "${f%.yaml}.path")"
+  read -r kind fixture <"${f%.yaml}.path"
   cmp "$f" "$fixture" || { echo "FORMAT.md example differs from $fixture"; exit 1; }
-  "$bin" validate "$f" >/dev/null
-  n=$((n + 1))
+  if [ "$kind" = "config:" ]; then
+    mkdir -p "$scratch/doc-config/workflows"
+    cp "$f" "$scratch/doc-config/config.yaml"
+    "$bin" --data "$scratch/doc-config" validate >/dev/null
+  else
+    "$bin" validate "$f" >/dev/null
+    n=$((n + 1))
+  fi
 done
 if [ "$n" -lt 4 ]; then echo "want at least 4 examples in FORMAT.md, have $n"; exit 1; fi
 
@@ -188,6 +199,32 @@ cp testdata/workflows/valid/early-stop.yaml "$par/workflows/"
 for i in 1 2 3 4; do "$bin" --data "$par" run early-stop >/dev/null & done
 wait
 test "$("$bin" --data "$par" runs --json | grep -o '"id":' | wc -l | tr -d ' ')" -eq 4
+# M4: the fake MCP server over stdio: its tools match a golden, a workflow
+# calls echo and the next step uses the output, and no server is left.
+mkdir -p "$scratch/mcp/workflows"
+cp testdata/workflows/mcp/*.yaml "$scratch/mcp/workflows/"
+printf 'mcp_servers:\n  fake:\n    command: ["%s", -log, "%s"]\n' "$scratch/fakemcp" "$scratch/fakemcp.log" >"$scratch/mcp/config.yaml"
+"$bin" --data "$scratch/mcp" mcp list fake --json >"$scratch/got.json"
+diff -u testdata/golden/mcp-list-fake.json "$scratch/got.json"
+"$bin" --data "$scratch/mcp" validate --online >/dev/null
+printf '{"word": "hello"}' >"$scratch/payload.json"
+"$bin" --data "$scratch/mcp" run echo-chain --payload "$scratch/payload.json" >"$scratch/out.txt"
+"$bin" --data "$scratch/mcp" run echo-chain --payload "$scratch/payload.json" --json >>"$scratch/out.txt"
+grep -q 'run echo-chain: ok in ' "$scratch/out.txt"
+grep -q 'heard: hello hello' "$scratch/out.txt"
+# The history shows the mcp step with its output.
+"$bin" --data "$scratch/mcp" show 1 --json >"$scratch/show.json"
+grep -qF '"name":"say","kind":"mcp","status":"ok"' "$scratch/show.json"
+grep -qF '"text":"hello hello"' "$scratch/show.json"
+"$bin" --data "$scratch/mcp" show 1 | grep -q 'say'
+for pid in $(awk '$1 == "start" {print $2}' "$scratch/fakemcp.log"); do
+  tries=0
+  while kill -0 "$pid" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 30 ]; then echo "fakemcp $pid is still running"; exit 1; fi
+    sleep 0.1
+  done
+done
 # M3: a webhook posted to a running serve produces a run.
 
 echo "accept: ok"

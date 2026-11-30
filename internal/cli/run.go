@@ -11,6 +11,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -63,8 +64,21 @@ func runRun(c *Context) int {
 }
 
 // fire runs wf, stores the run in the history, prints it and returns the
-// exit code: 5 when the run failed.
+// exit code: 4 when an mcp step's server is not usable, 5 when the run failed.
 func (c *Context) fire(wf *workflow.Workflow, payload any, sec secrets.Store, meta store.Meta) int {
+	m, code := c.mcpManager(sec)
+	if code != exit.OK {
+		return code
+	}
+	defer m.Close()
+	ctx, stop := signal.NotifyContext(mcp.WithManager(context.Background(), m), os.Interrupt)
+	defer stop()
+	if errs := workflow.Link(ctx, wf, false); len(errs) > 0 {
+		for _, e := range errs {
+			fmt.Fprintln(c.Env.Stderr, e.String())
+		}
+		return exit.Invalid
+	}
 	db, err := store.Open(c.DataDir())
 	if err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: history: %v\n", err)
@@ -73,8 +87,6 @@ func (c *Context) fire(wf *workflow.Workflow, payload any, sec secrets.Store, me
 	defer db.Close()
 	red := secrets.NewRedactor(sec)
 	rec := db.Recorder(red, meta)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	res := engine.Run(ctx, wf, payload, engine.Options{Secrets: sec, Recorder: rec, Clock: c.clock()})
 	printRun(c, res, red, meta.RerunOf)
 	if res.Status == out.Failed {
