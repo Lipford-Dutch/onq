@@ -236,6 +236,40 @@ func TestRunsList(t *testing.T) {
 	}
 }
 
+func TestListFilters(t *testing.T) {
+	db := open(t, t.TempDir())
+	ok := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: s\n    command: {argv: [sh, -c, 'exit 0']}\n"
+	bad := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: s\n    command: {argv: [sh, -c, 'exit 1']}\n"
+	for _, c := range []struct{ slug, src string }{{"a", ok}, {"a", bad}, {"b", bad}, {"a", ok}, {"b", ok}} {
+		wf := load(t, c.src, nil)
+		wf.Slug = c.slug
+		record(t, db, wf, nil, secrets.Map{})
+	}
+	cases := []struct {
+		f    Filter
+		want string
+	}{
+		{Filter{}, "5,4,3,2,1"},
+		{Filter{Status: out.Failed}, "3,2"},
+		{Filter{Workflow: "a", Status: out.OK}, "4,1"},
+		{Filter{Before: 4, Limit: 2}, "3,2"},
+		{Filter{Workflow: "b", Before: 5}, "3"},
+	}
+	for _, c := range cases {
+		runs, err := db.List(c.f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, r := range runs {
+			ids = append(ids, strconv.FormatInt(r.ID, 10))
+		}
+		if got := strings.Join(ids, ","); got != c.want {
+			t.Errorf("%+v: %s, want %s", c.f, got, c.want)
+		}
+	}
+}
+
 func TestDeadRunIsFailed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no process check")

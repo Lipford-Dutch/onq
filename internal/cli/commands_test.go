@@ -259,20 +259,6 @@ func TestRunFailedAndPayload(t *testing.T) {
 	}
 }
 
-func TestDuration(t *testing.T) {
-	cases := map[time.Duration]string{
-		40 * time.Millisecond:          "0.04s",
-		2310 * time.Millisecond:        "2.31s",
-		4*time.Minute + 12*time.Second: "4m 12s",
-		65 * time.Minute:               "1h 5m",
-	}
-	for d, want := range cases {
-		if got := Duration(d); got != want {
-			t.Errorf("Duration(%s) = %q, want %q", d, got, want)
-		}
-	}
-}
-
 func TestEmptySecretIsUndefined(t *testing.T) {
 	env := map[string]string{"ONQ_SECRET_CHAT": ""}
 	code, stdout, _ := runEnv(t, env, "validate", repo("testdata", "workflows", "invalid", "undefined-secret.yaml"))

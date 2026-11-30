@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/store"
 )
 
@@ -16,9 +17,6 @@ func init() {
 	Register("runs", runRuns)
 	Register("show", runShow)
 }
-
-// localTime is how text output shows a time (DESIGN §2).
-func localTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") }
 
 // utcTime is how --json shows a time (PLAN §6).
 func utcTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -108,14 +106,14 @@ func runRuns(c *Context) int {
 	for _, r := range runs {
 		took := ""
 		if !r.Finished.IsZero() {
-			took = Duration(r.Finished.Sub(r.Started))
+			took = out.Duration(r.Finished.Sub(r.Started))
 		}
 		trigger := r.Trigger
 		if r.RerunOf != 0 {
 			trigger += fmt.Sprintf(", rerun of %d", r.RerunOf)
 		}
 		pad := strings.Repeat(" ", len("skipped")-len(r.Status))
-		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, r.Workflow, localTime(r.Started), took, trigger)
+		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, r.Workflow, out.Time(r.Started), took, trigger)
 	}
 	return exit.OK
 }
@@ -202,9 +200,9 @@ func runShow(c *Context) int {
 		trigger += fmt.Sprintf(", rerun of run %d", run.RerunOf)
 	}
 	fmt.Fprintf(w, "trigger  %s\n", trigger)
-	fmt.Fprintf(w, "started  %s\n", localTime(run.Started))
+	fmt.Fprintf(w, "started  %s\n", out.Time(run.Started))
 	if !run.Finished.IsZero() {
-		fmt.Fprintf(w, "took     %s\n", Duration(run.Finished.Sub(run.Started)))
+		fmt.Fprintf(w, "took     %s\n", out.Duration(run.Finished.Sub(run.Started)))
 	}
 	if run.Error != "" {
 		fmt.Fprintf(w, "error    %s\n", oneLine(run.Error))

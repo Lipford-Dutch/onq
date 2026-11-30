@@ -1,0 +1,131 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/engine"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/workflow"
+)
+
+// Folder gives the UI a data folder: its workflow files, its history and
+// a way to start runs, the way the CLI's run and rerun do. It satisfies
+// History, Workflows and Runner.
+type Folder struct {
+	*store.DB
+	Data    string        // the data folder
+	Secrets secrets.Store // what workflows may use; also what is redacted
+	Clock   engine.Clock  // nil: the real clock
+
+	wg sync.WaitGroup
+}
+
+// Dir is the folder that holds the workflow files.
+func (f *Folder) Dir() string { return filepath.Join(f.Data, "workflows") }
+
+// Workflows loads and validates every workflow file, sorted by slug. A
+// missing folder holds no workflows.
+func (f *Folder) Workflows() ([]File, error) {
+	entries, err := os.ReadDir(f.Dir())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	m, err := f.manager()
+	if err != nil {
+		return nil, err
+	}
+	defer m.Close()
+	ctx := mcp.WithManager(context.Background(), m)
+	var files []File
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+			continue
+		}
+		path := filepath.Join(f.Dir(), e.Name())
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		wf, errs := workflow.Parse(e.Name(), src, f.Secrets)
+		errs = workflow.Merge(errs, workflow.Link(ctx, wf, false))
+		files = append(files, File{Path: path, Source: src, Workflow: wf, Errors: errs})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Workflow.Slug < files[j].Workflow.Slug })
+	return files, nil
+}
+
+// Start loads the workflow file as it is now and starts a run of it in the
+// background, returning the run's id once it is stored.
+func (f *Folder) Start(slug string, payload any, rerunOf int64) (int64, error) {
+	if slug == "" || strings.ContainsAny(slug, `/\`) || strings.HasPrefix(slug, ".") {
+		return 0, ErrNoWorkflow
+	}
+	path := filepath.Join(f.Dir(), slug+".yaml")
+	src, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, ErrNoWorkflow
+	}
+	if err != nil {
+		return 0, err
+	}
+	m, err := f.manager()
+	if err != nil {
+		return 0, err
+	}
+	ctx := mcp.WithManager(context.Background(), m)
+	wf, errs := workflow.Parse(filepath.Base(path), src, f.Secrets)
+	errs = workflow.Merge(errs, workflow.Link(ctx, wf, false))
+	if len(errs) > 0 {
+		m.Close()
+		return 0, &InvalidError{Errors: errs}
+	}
+	rec := f.DB.Recorder(secrets.NewRedactor(f.Secrets), store.Meta{Trigger: "manual", RerunOf: rerunOf})
+	started := &startSignal{Recorder: rec, id: make(chan int64, 1)}
+	f.wg.Add(1)
+	go func() {
+		defer f.wg.Done()
+		defer m.Close()
+		engine.Run(ctx, wf, payload, engine.Options{Secrets: f.Secrets, Recorder: started, Clock: f.Clock})
+	}()
+	id := <-started.id
+	if err := rec.Err(); err != nil || id == 0 {
+		return 0, errors.Join(errors.New("the run could not be stored"), err)
+	}
+	return id, nil
+}
+
+// manager starts no server: it reads the MCP servers from config.yaml, and
+// a step starts the one it needs.
+func (f *Folder) manager() (*mcp.Manager, error) {
+	cfg, err := config.Load(f.Data)
+	if err != nil {
+		return nil, err
+	}
+	return mcp.NewManager(cfg.MCPServers, f.Secrets), nil
+}
+
+// Wait waits for every run Start began.
+func (f *Folder) Wait() { f.wg.Wait() }
+
+// startSignal passes the run's id on as soon as the recorder has stored it.
+type startSignal struct {
+	*store.Recorder
+	id chan int64
+}
+
+func (s *startSignal) RunStarted(res *engine.Result) {
+	s.Recorder.RunStarted(res)
+	s.id <- res.ID
+}

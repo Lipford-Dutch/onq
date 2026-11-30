@@ -1,0 +1,525 @@
+package web
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/steps"
+	"github.com/Lipford-Dutch/onq/internal/store"
+)
+
+//go:embed templates/*.html templates/onq-mark.svg
+var templateFiles embed.FS
+
+// funcs are what the templates may call besides the built-ins.
+var funcs = template.FuncMap{
+	"icon":        icon,
+	"mark":        func() template.HTML { return markSVG },
+	"triggerIcon": func(kind string) string { return iconFor(triggerIcons, kind, "play") },
+	"kindIcon":    func(kind string) string { return iconFor(kindIcons, kind, "list") },
+	"statusIcon":  func(status string) string { return iconFor(statusIcons, status, "circle-x") },
+}
+
+// parsePages parses each page with the layout. It panics, failing the
+// build's tests, on a template error or an icon name no file has.
+func parsePages() map[string]*template.Template {
+	for _, m := range []map[string]string{triggerIcons, kindIcons, statusIcons} {
+		for _, n := range m {
+			if _, ok := icons[n]; !ok {
+				panic(fmt.Sprintf("no icon %q in static/icons", n))
+			}
+		}
+	}
+	pages := map[string]*template.Template{}
+	for _, name := range []string{"workflows", "workflow", "runs", "run", "error"} {
+		files := []string{"templates/layout.html", "templates/" + name + ".html"}
+		for _, f := range files {
+			b, err := templateFiles.ReadFile(f)
+			if err != nil {
+				panic(err)
+			}
+			checkIcons(f, string(b))
+		}
+		pages[name] = template.Must(template.New(name).Funcs(funcs).ParseFS(templateFiles, files...))
+	}
+	return pages
+}
+
+// Page sizes.
+const (
+	runsPerPage   = 50
+	recentRuns    = 10
+	maxPayload    = 1 << 20 // a pasted payload, in bytes
+	runningReload = 2       // seconds between reloads of a running run's page
+)
+
+// statuses are the run statuses in the order the filter offers them.
+var statuses = []string{out.Running, out.OK, out.Failed, out.Skipped}
+
+// runRow is one run as a table row or a run's header shows it.
+type runRow struct {
+	ID         int64
+	Workflow   string
+	Trigger    string
+	RerunOf    int64
+	Status     string
+	Started    string // local time, as the CLI shows it
+	StartedISO string
+	Took       string      // how long it took, or has taken while running
+	Chain      []chainStep // the small chain of a table row; nil elsewhere
+}
+
+// chainStep is one marker in a step chain.
+type chainStep struct {
+	Name, Kind, Status string // Status "" for a step not reached
+}
+
+func (s *server) runRow(r store.Run) runRow {
+	end := r.Finished
+	if end.IsZero() {
+		end = s.Now()
+	}
+	return runRow{
+		ID: r.ID, Workflow: s.clean(r.Workflow), Trigger: s.clean(r.Trigger), RerunOf: r.RerunOf,
+		Status: status(r.Status), Started: out.Time(r.Started), StartedISO: r.Started.UTC().Format(time.RFC3339),
+		Took: out.Duration(max(end.Sub(r.Started), 0)),
+	}
+}
+
+// tableRow is a run as a table row shows it, with the small chain of its
+// steps; a run that cannot be read shows without one.
+func (s *server) tableRow(r store.Run) runRow {
+	row := s.runRow(r)
+	if full, err := s.History.Get(r.ID); err == nil {
+		for _, v := range s.stepViews(full.Steps) {
+			row.Chain = append(row.Chain, chainStep{Name: v.Name, Kind: v.Kind, Status: v.Status})
+		}
+	}
+	return row
+}
+
+// status keeps a status word to the four there are, so the pill's class
+// and word always agree.
+func status(word string) string {
+	for _, s := range statuses {
+		if word == s {
+			return s
+		}
+	}
+	return out.Failed
+}
+
+// wfRow is one workflow file as the list and its page show it.
+type wfRow struct {
+	Slug, Name, Trigger, Path string
+	Kind                      string // the trigger's kind, for its icon
+	Valid                     bool
+	Errors                    []string
+	Last                      *runRow
+}
+
+func (s *server) wfRow(f File) wfRow {
+	row := wfRow{Slug: s.clean(f.Workflow.Slug), Name: s.clean(f.Workflow.Name), Path: s.clean(f.Path), Valid: len(f.Errors) == 0}
+	if row.Valid {
+		row.Kind = f.Workflow.Trigger.Kind
+		row.Trigger = s.clean(strings.TrimSpace(f.Workflow.Trigger.Kind + " " + f.Workflow.Trigger.Detail()))
+	}
+	for _, e := range f.Errors {
+		row.Errors = append(row.Errors, s.clean(e.String()))
+	}
+	return row
+}
+
+// pretty is v as indented JSON, redacted, in pieces for the payload viewer.
+func (s *server) pretty(v any) []seg {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(s.Redactor.Value(v)); err != nil {
+		return segments(s.clean(fmt.Sprint(v)))
+	}
+	return segments(s.clean(strings.TrimSuffix(b.String(), "\n")))
+}
+
+// seg is a piece of a payload: plain text, a key (k) or a redacted value.
+type seg struct{ Class, Text string }
+
+var (
+	keyRE      = regexp.MustCompile(`^(\s*)("(?:[^"\\]|\\.)*")(: )`)
+	redactedRE = regexp.MustCompile(`•••• \$\{secrets\.[a-z0-9_]+\}`)
+)
+
+// segments splits redacted text into pieces: the key at the start of each
+// JSON line, and every redaction mark.
+func segments(text string) []seg {
+	var out []seg
+	for i, line := range strings.Split(text, "\n") {
+		if i > 0 {
+			out = append(out, seg{Text: "\n"})
+		}
+		if m := keyRE.FindStringSubmatch(line); m != nil {
+			out = append(out, seg{Text: m[1]}, seg{Class: "k", Text: m[2]}, seg{Text: m[3]})
+			line = line[len(m[0]):]
+		}
+		at := 0
+		for _, r := range redactedRE.FindAllStringIndex(line, -1) {
+			if r[0] > at {
+				out = append(out, seg{Text: line[at:r[0]]})
+			}
+			out = append(out, seg{Class: "redacted", Text: line[r[0]:r[1]]})
+			at = r[1]
+		}
+		if at < len(line) {
+			out = append(out, seg{Text: line[at:]})
+		}
+	}
+	return out
+}
+
+type workflowsPage struct {
+	base
+	Dir       string
+	Workflows []wfRow
+}
+
+// workflows is GET /: every workflow, its trigger and its last run.
+func (s *server) workflows(w http.ResponseWriter, r *http.Request) {
+	files, err := s.Workflows.Workflows()
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	p := workflowsPage{base: s.base(w, r, "workflows"), Dir: s.clean(s.Workflows.Dir())}
+	for _, f := range files {
+		row := s.wfRow(f)
+		last, err := s.History.List(store.Filter{Workflow: f.Workflow.Slug, Limit: 1})
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		if len(last) == 1 {
+			lr := s.tableRow(last[0])
+			row.Last = &lr
+		}
+		p.Workflows = append(p.Workflows, row)
+	}
+	s.page(w, http.StatusOK, "workflows", p)
+}
+
+type stepRow struct{ Name, Kind string }
+
+type workflowPage struct {
+	base
+	WF           wfRow
+	Steps        []stepRow
+	Source       []seg
+	Runs         []runRow
+	Payload      string
+	PayloadError string
+}
+
+// findWorkflow returns the file with this slug, or false.
+func (s *server) findWorkflow(slug string) (File, bool, error) {
+	files, err := s.Workflows.Workflows()
+	if err != nil {
+		return File{}, false, err
+	}
+	for _, f := range files {
+		if f.Workflow.Slug == slug {
+			return f, true, nil
+		}
+	}
+	return File{}, false, nil
+}
+
+// workflow is GET /workflows/<slug>.
+func (s *server) workflow(w http.ResponseWriter, r *http.Request) {
+	s.workflowPage(w, r, http.StatusOK, "{}", "")
+}
+
+// workflowPage renders a workflow's page, with the firing form holding
+// payload and, after a bad one, why it was refused.
+func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, payload, payloadErr string) {
+	slug := r.PathValue("slug")
+	f, ok, err := s.findWorkflow(slug)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if !ok {
+		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		return
+	}
+	runs, err := s.History.List(store.Filter{Workflow: slug, Limit: recentRuns})
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	p := workflowPage{
+		base: s.base(w, r, "workflows"), WF: s.wfRow(f), Source: segments(s.clean(string(f.Source))),
+		Payload: s.clean(payload), PayloadError: s.clean(payloadErr),
+	}
+	for _, st := range f.Workflow.Steps {
+		p.Steps = append(p.Steps, stepRow{s.clean(st.Name), s.clean(st.Kind)})
+	}
+	for _, run := range runs {
+		p.Runs = append(p.Runs, s.tableRow(run))
+	}
+	s.page(w, code, "workflow", p)
+}
+
+// fire is POST /workflows/<slug>/run: start a run with a pasted payload.
+func (s *server) fire(w http.ResponseWriter, r *http.Request) {
+	text := strings.TrimSpace(r.PostFormValue("payload"))
+	var payload any = map[string]any{}
+	if text != "" {
+		v, err := steps.DecodeJSON(strings.NewReader(text))
+		if err != nil {
+			s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error())
+			return
+		}
+		payload = v
+	}
+	s.start(w, r, r.PathValue("slug"), payload, 0)
+}
+
+// start starts a run and sends the browser to it.
+func (s *server) start(w http.ResponseWriter, r *http.Request, slug string, payload any, rerunOf int64) {
+	id, err := s.Runner.Start(slug, payload, rerunOf)
+	var invalid *InvalidError
+	switch {
+	case errors.As(err, &invalid):
+		var errs []string
+		for _, e := range invalid.Errors {
+			errs = append(errs, s.clean(e.String()))
+		}
+		s.fail(w, r, http.StatusConflict, "Not started", fmt.Sprintf("The workflow %s does not validate, so it was not run. Fix the file and try again:", slug), errs)
+	case errors.Is(err, ErrNoWorkflow):
+		s.fail(w, r, http.StatusNotFound, "Not started", fmt.Sprintf("There is no workflow %q any more. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+	case err != nil:
+		s.serverError(w, r, err)
+	default:
+		http.Redirect(w, r, "/runs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+	}
+}
+
+type runsPage struct {
+	base
+	Statuses         []string
+	Slugs            []string
+	Status, Workflow string
+	Runs             []runRow
+	Newest, Older    string // links; empty when there is no such page
+}
+
+// runs is GET /runs: newest first, filtered by ?status= and ?workflow=,
+// paged by ?before=<id>.
+func (s *server) runs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.Filter{Workflow: q.Get("workflow"), Status: q.Get("status"), Limit: runsPerPage + 1}
+	if f.Status != "" && status(f.Status) != f.Status {
+		s.fail(w, r, http.StatusBadRequest, "Bad filter", fmt.Sprintf("%q is not a run status; a run is running, ok, failed or skipped.", f.Status), nil)
+		return
+	}
+	if b := q.Get("before"); b != "" {
+		n, err := strconv.ParseInt(b, 10, 64)
+		if err != nil || n < 1 {
+			s.fail(w, r, http.StatusBadRequest, "Bad page", fmt.Sprintf("%q is not a run id.", b), nil)
+			return
+		}
+		f.Before = n
+	}
+	runs, err := s.History.List(f)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	files, err := s.Workflows.Workflows()
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	p := runsPage{base: s.base(w, r, "runs"), Statuses: statuses, Status: f.Status, Workflow: s.clean(f.Workflow)}
+	known := false
+	for _, file := range files {
+		p.Slugs = append(p.Slugs, s.clean(file.Workflow.Slug))
+		known = known || file.Workflow.Slug == f.Workflow
+	}
+	if f.Workflow != "" && !known {
+		p.Slugs = append(p.Slugs, p.Workflow) // a workflow whose file is gone still has history
+	}
+	link := func(before int64) string {
+		v := url.Values{}
+		if f.Status != "" {
+			v.Set("status", f.Status)
+		}
+		if f.Workflow != "" {
+			v.Set("workflow", f.Workflow)
+		}
+		if before > 0 {
+			v.Set("before", strconv.FormatInt(before, 10))
+		}
+		if len(v) == 0 {
+			return "/runs"
+		}
+		return "/runs?" + v.Encode()
+	}
+	if len(runs) > runsPerPage {
+		runs = runs[:runsPerPage]
+		p.Older = link(runs[len(runs)-1].ID)
+	}
+	if f.Before > 0 {
+		p.Newest = link(0)
+	}
+	for _, run := range runs {
+		p.Runs = append(p.Runs, s.tableRow(run))
+	}
+	s.page(w, http.StatusOK, "runs", p)
+}
+
+// attemptView is one attempt of a step.
+type attemptView struct {
+	Status, Took, Attempt string
+	Input, Output         []seg
+	Error                 string
+	HasInput, HasOutput   bool
+}
+
+// stepView is one step of a run: its last attempt, and the ones before.
+type stepView struct {
+	Name, Kind, Status, Took, Attempt string
+	Stopped                           string // the reason a stop step gave
+	Last                              attemptView
+	Earlier                           []attemptView
+}
+
+type runPage struct {
+	base
+	Run        runRow
+	Error      string
+	Payload    []seg
+	Steps      []stepView
+	NotReached []chainStep
+}
+
+func (s *server) attempt(a store.Attempt) attemptView {
+	v := attemptView{Status: status(a.Status), Error: s.clean(a.Error), HasInput: a.Input != nil, HasOutput: a.Output != nil}
+	if a.Status != out.Skipped {
+		v.Took = out.Duration(a.Duration)
+	}
+	if a.Attempts > 1 {
+		v.Attempt = fmt.Sprintf("attempt %d of %d", a.Attempt, a.Attempts)
+	}
+	if v.HasInput {
+		v.Input = s.pretty(a.Input)
+	}
+	if v.HasOutput {
+		v.Output = s.pretty(a.Output)
+	}
+	return v
+}
+
+// stepViews groups a run's attempts into steps, in order.
+func (s *server) stepViews(attempts []store.Attempt) []stepView {
+	var views []stepView
+	for i, a := range attempts {
+		v := s.attempt(a)
+		if i > 0 && attempts[i-1].Name == a.Name && a.Attempt > 1 {
+			last := &views[len(views)-1]
+			last.Earlier = append(last.Earlier, last.Last)
+			last.Last, last.Status, last.Took, last.Attempt = v, v.Status, v.Took, v.Attempt
+		} else {
+			views = append(views, stepView{Name: s.clean(a.Name), Kind: s.clean(a.Kind), Status: v.Status, Took: v.Took, Attempt: v.Attempt, Last: v})
+		}
+		if m, ok := a.Output.(map[string]any); ok && a.Stopped {
+			last := &views[len(views)-1]
+			last.Stopped = s.clean(fmt.Sprint(m["reason"]))
+			last.Last.HasOutput = false
+		}
+	}
+	return views
+}
+
+// notReached names the steps of the workflow file that come after the
+// ones the run reached, when the file still starts with those steps.
+func (s *server) notReached(slug string, reached []stepView) []chainStep {
+	f, ok, err := s.findWorkflow(slug)
+	if err != nil || !ok || len(f.Errors) > 0 || len(f.Workflow.Steps) < len(reached) {
+		return nil
+	}
+	for i, v := range reached {
+		if s.clean(f.Workflow.Steps[i].Name) != v.Name {
+			return nil
+		}
+	}
+	var rest []chainStep
+	for _, st := range f.Workflow.Steps[len(reached):] {
+		rest = append(rest, chainStep{Name: s.clean(st.Name), Kind: st.Kind})
+	}
+	return rest
+}
+
+// runID reads the {id} in the path; false for anything but a positive number.
+func runID(r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return id, err == nil && id > 0
+}
+
+// getRun loads the run in the path, or shows why it cannot.
+func (s *server) getRun(w http.ResponseWriter, r *http.Request) (*store.Run, bool) {
+	id, ok := runID(r)
+	if !ok {
+		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("%q is not a run id; run ids are numbers, as the run list shows them.", r.PathValue("id")), nil)
+		return nil, false
+	}
+	run, err := s.History.Get(id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no run %d.", id), nil)
+		return nil, false
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return nil, false
+	}
+	return run, true
+}
+
+// run is GET /runs/<id>: the header, the payload and the step chain.
+func (s *server) run(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.getRun(w, r)
+	if !ok {
+		return
+	}
+	p := runPage{base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.clean(run.Error), Payload: s.pretty(run.Payload)}
+	p.Steps = s.stepViews(run.Steps)
+	stopped := len(p.Steps) > 0 && p.Steps[len(p.Steps)-1].Stopped != ""
+	if p.Run.Status == out.Running || p.Run.Status == out.Failed || stopped {
+		p.NotReached = s.notReached(run.Workflow, p.Steps)
+	}
+	if p.Run.Status == out.Running {
+		p.Refresh = runningReload
+	}
+	s.page(w, http.StatusOK, "run", p)
+}
+
+// rerun is POST /runs/<id>/rerun: a new run of the same workflow with the
+// stored payload, as onq rerun does.
+func (s *server) rerun(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.getRun(w, r)
+	if !ok {
+		return
+	}
+	s.start(w, r, run.Workflow, run.Payload, run.ID)
+}

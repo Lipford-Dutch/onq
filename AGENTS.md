@@ -16,7 +16,14 @@ M4 built: the `mcp` step, `mcp_servers` in `config.yaml`, `onq mcp list`
 and `validate --online`.
 M3 built: `internal/triggers` (schedule, webhook, poll, overlap, reload) and
 `onq serve` with `/hooks/` and `/healthz` on one `http.ServeMux` (`newMux` in
-`internal/cli/serve.go`). Last touched 2026-11-30.
+`internal/cli/serve.go`).
+M5 stage 1 built: the web UI as a handler in `internal/web` (pages,
+`onq.css` on the maintainers' delivered components, embedded Geist fonts and
+Lucide icons, CSRF and security headers; assets indexed in
+`docs/assets/README.md`), not yet mounted:
+`serve` still says "not implemented yet" until M3 lands. To look at the UI
+while working on it: `go run ./internal/web/devserver -data <dir>`.
+Last touched 2026-11-30.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
 

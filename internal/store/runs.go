@@ -249,16 +249,40 @@ func size(n int64) string {
 	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/(1<<20)), ".0") + " MiB"
 }
 
+// Filter picks runs for List. Zero fields do not filter.
+type Filter struct {
+	Workflow string
+	Status   string
+	Before   int64 // only runs with a smaller id: the next page
+	Limit    int   // at most this many; 0 means 100
+}
+
 // Runs lists runs newest first, of one workflow or ("") of all, at most limit.
 func (d *DB) Runs(workflow string, limit int) ([]Run, error) {
-	q := `SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of FROM runs`
+	return d.List(Filter{Workflow: workflow, Limit: limit})
+}
+
+// List lists the runs f picks, newest first.
+func (d *DB) List(f Filter) ([]Run, error) {
+	q := `SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of FROM runs WHERE 1 = 1`
 	var args []any
-	if workflow != "" {
-		q += ` WHERE workflow = ?`
-		args = append(args, workflow)
+	if f.Workflow != "" {
+		q += ` AND workflow = ?`
+		args = append(args, f.Workflow)
+	}
+	if f.Status != "" {
+		q += ` AND status = ?`
+		args = append(args, f.Status)
+	}
+	if f.Before > 0 {
+		q += ` AND id < ?`
+		args = append(args, f.Before)
+	}
+	if f.Limit <= 0 {
+		f.Limit = 100
 	}
 	q += ` ORDER BY id DESC LIMIT ?`
-	args = append(args, limit)
+	args = append(args, f.Limit)
 	rows, err := d.db.Query(q, args...)
 	if err != nil {
 		return nil, err

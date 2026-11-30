@@ -1,0 +1,38 @@
+{{define "title"}}Runs{{end}}
+{{define "main"}}
+<div class="page-heading">
+  <div class="page-heading__title"><h1>Runs</h1></div>
+</div>
+<form class="filters" method="get" action="/runs">
+  <div class="field">
+    <label for="status">Status</label>
+    <select id="status" name="status">
+      <option value="">any</option>
+      {{- range .Statuses}}
+      <option value="{{.}}"{{if eq . $.Status}} selected{{end}}>{{.}}</option>
+      {{- end}}
+    </select>
+  </div>
+  <div class="field">
+    <label for="workflow">Workflow</label>
+    <select id="workflow" name="workflow">
+      <option value="">any</option>
+      {{- range .Slugs}}
+      <option value="{{.}}"{{if eq . $.Workflow}} selected{{end}}>{{.}}</option>
+      {{- end}}
+    </select>
+  </div>
+  <button class="button" type="submit">{{icon "search"}}Filter</button>
+</form>
+{{if .Runs}}
+{{template "runs-table" .Runs}}
+{{else}}
+<div class="table-wrap"><p class="empty">{{if or .Status .Workflow}}No runs match.{{else}}No runs yet. Start one from a workflow's page, or with <code>onq run &lt;workflow&gt;</code>.{{end}}</p></div>
+{{end}}
+{{if or .Newest .Older}}
+<nav class="pager" aria-label="Pages">
+  {{if .Newest}}<a href="{{.Newest}}">Newest runs</a>{{else}}<span></span>{{end}}
+  {{if .Older}}<a href="{{.Older}}">Older runs</a>{{end}}
+</nav>
+{{end}}
+{{end}}
