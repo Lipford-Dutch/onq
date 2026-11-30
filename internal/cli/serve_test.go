@@ -1,0 +1,189 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/exit"
+)
+
+// lockedBuffer is a stderr that serve's goroutines may write while a test reads.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// startServe runs serve on a free port and returns its address, its log,
+// and a function that stops it and returns its exit code.
+func startServe(t *testing.T, data string, env map[string]string) (string, *lockedBuffer, func() int) {
+	t.Helper()
+	logs := &lockedBuffer{}
+	c := &Context{Args: []string{"--listen", "127.0.0.1:0"}, DataFlag: data, Env: testEnv(env, logs)}
+	sigs := make(chan os.Signal, 2)
+	codes := make(chan int, 1)
+	go func() { codes <- c.serve(sigs) }()
+	addr := regexp.MustCompile(`event=listening addr=(\S+)`)
+	var m []string
+	deadline := time.Now().Add(10 * time.Second)
+	for m = addr.FindStringSubmatch(logs.String()); m == nil; m = addr.FindStringSubmatch(logs.String()) {
+		select {
+		case code := <-codes:
+			t.Fatalf("serve exited %d: %s", code, logs)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("serve did not start: %s", logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stopped := false
+	stop := func() int {
+		if stopped {
+			return exit.OK
+		}
+		stopped = true
+		sigs <- os.Interrupt
+		code := <-codes
+		close(sigs)
+		return code
+	}
+	t.Cleanup(func() { stop() })
+	return "http://" + m[1], logs, stop
+}
+
+func testEnv(env map[string]string, stderr io.Writer) Env {
+	return Env{
+		Stdout: io.Discard, Stderr: stderr,
+		Getenv: func(k string) string { return env[k] },
+		Environ: func() []string {
+			var kv []string
+			for k, v := range env {
+				kv = append(kv, k+"="+v)
+			}
+			return kv
+		},
+		Version: "test",
+	}
+}
+
+func TestServe(t *testing.T) {
+	data := t.TempDir()
+	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
+	hook := "name: Hook\non:\n  webhook:\n    path: /hooks/hi\n    secret: hook_token\nsteps:\n  - name: say\n    command:\n      argv: [echo, \"${trigger.body.word}\"]\n"
+	os.WriteFile(filepath.Join(data, "workflows", "hi.yaml"), []byte(hook), 0o644)
+	os.WriteFile(filepath.Join(data, "workflows", "bad.yaml"), []byte("name: Bad\n"), 0o644)
+	base, logs, stop := startServe(t, data, fixtureSecrets)
+
+	resp, err := http.Get(base + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var health map[string]any
+	json.NewDecoder(resp.Body).Decode(&health)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || health["version"] != "test" || health["workflows"] != 1.0 || health["invalid"] != 1.0 {
+		t.Fatalf("healthz %d %v", resp.StatusCode, health)
+	}
+	if !strings.Contains(logs.String(), `event=invalid workflow=bad`) {
+		t.Errorf("the invalid workflow was not logged: %s", logs)
+	}
+
+	post := func(secret string) *http.Response {
+		req, _ := http.NewRequest("POST", base+"/hooks/hi", strings.NewReader(`{"word":"hello"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-OnQ-Secret", secret)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	if r := post("wrong"); r.StatusCode != 401 {
+		t.Errorf("wrong secret: %d", r.StatusCode)
+	}
+	if r := post(fixtureSecrets["ONQ_SECRET_HOOK_TOKEN"]); r.StatusCode != 202 {
+		t.Fatalf("right secret: %d", r.StatusCode)
+	}
+
+	// A second serve on the same data folder refuses and names the first.
+	second := &lockedBuffer{}
+	c := &Context{Args: []string{"--listen", "127.0.0.1:0"}, DataFlag: data, Env: testEnv(fixtureSecrets, second)}
+	if code := c.serve(make(chan os.Signal)); code != exit.Error || !strings.Contains(second.String(), fmt.Sprintf("process %d", os.Getpid())) {
+		t.Errorf("second serve: exit %d, %s", code, second)
+	}
+
+	// onq run beside a running serve is allowed, and runs shows both.
+	waitRuns := func(n int) string {
+		var stdout string
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			_, stdout, _ = runEnv(t, fixtureSecrets, "--data", data, "runs", "--json")
+			if strings.Count(stdout, `"status":"ok"`) == n {
+				return stdout
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("want %d ok runs: %s", n, stdout)
+		return ""
+	}
+	waitRuns(1)
+	payload := filepath.Join(t.TempDir(), "p.json")
+	os.WriteFile(payload, []byte(`{"body": {"word": "by hand"}}`), 0o644)
+	if code, _, stderr := runEnv(t, fixtureSecrets, "--data", data, "run", "hi", "--payload", payload); code != exit.OK {
+		t.Fatalf("run beside serve: %d %s", code, stderr)
+	}
+	out := waitRuns(2)
+	if !strings.Contains(out, `"trigger":"webhook"`) || !strings.Contains(out, `"trigger":"manual"`) {
+		t.Errorf("runs: %s", out)
+	}
+
+	if code := stop(); code != exit.OK {
+		t.Errorf("stop exited %d", code)
+	}
+	log := logs.String()
+	if !strings.Contains(log, "event=stopping signal=interrupt") || !strings.Contains(log, "event=stopped") {
+		t.Errorf("log: %s", log)
+	}
+	if strings.Contains(log, fixtureSecrets["ONQ_SECRET_HOOK_TOKEN"]) || strings.Contains(log, "hello") {
+		t.Errorf("a secret or a payload is in the log: %s", log)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
+		if !regexp.MustCompile(`^time=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z event=[a-z-]+( |$)`).MatchString(line) {
+			t.Errorf("log line not in the key=value form: %q", line)
+		}
+	}
+	// The lock went with it: serve starts again.
+	_, _, stop = startServe(t, data, fixtureSecrets)
+	stop()
+}
+
+func TestServeNeedsWorkflowsFolder(t *testing.T) {
+	logs := &lockedBuffer{}
+	c := &Context{Args: []string{"--listen", "127.0.0.1:0"}, DataFlag: t.TempDir(), Env: testEnv(nil, logs)}
+	if code := c.serve(make(chan os.Signal)); code != exit.NotFound {
+		t.Errorf("exit %d: %s", code, logs)
+	}
+}

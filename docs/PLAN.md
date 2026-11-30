@@ -1,7 +1,7 @@
 # OnQ — Build Plan
 
-Status: **draft**; M0, M1, M2 and M4 are built (2026-11-30): the workflow format,
-run history, retries and secrets are fixed in `docs/FORMAT.md`. Written from the research in
+Status: **draft**; M0, M1, M2, M3 and M4 are built (2026-11-30): the workflow format,
+run history, retries, secrets, triggers and `serve` are fixed in `docs/FORMAT.md`. Written from the research in
 `docs/RESEARCH.md`, which says what was checked and what was not. The decisions in §9
 are made.
 `docs/DESIGN.md` sets how the web UI, the CLI output and the docs look and read.
@@ -54,7 +54,7 @@ Rules this gives the format (M1):
 | 7 | Retries with backoff, per-step timeout, re-run a failed run | v1 | M2 | |
 | 8 | Secrets by name, from a file or the environment; redacted in history and logs | v1 | M2 | |
 | 9 | Triggers: schedule (cron), webhook, HTTP poll for new items | v1 | M3 | `serve` runs them |
-| 10 | No overlapping runs of one workflow unless it asks for them | v1 | M3 | |
+| 10 | No overlapping runs of one workflow unless it asks for them | v1 | M3 | `overlap: skip \| queue \| allow`. A schedule skips by default; a webhook or a poll queues, so no event is lost |
 | 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1 | M4 | The connector story. Servers in `config.yaml`; `onq mcp list` |
 | 12 | Web UI: workflows, runs, a run's steps, re-run | v1 | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests |
 | 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1 | M6 | |
@@ -81,7 +81,7 @@ internal/engine/      runs one workflow: steps, conditions, retries, timeouts
 internal/steps/       the step kind registry: http, command, stop, mcp
 internal/mcp/         MCP client: the Manager that starts, reuses and stops servers
 internal/mcp/mcpfake/ a fake MCP server for tests (fakemcp serves it over stdio)
-internal/triggers/    schedule, webhook, poll
+internal/triggers/    schedule, webhook, poll, overlap and reload: what `serve` runs
 internal/store/       SQLite: runs, step results, poll cursors
 internal/secrets/     named secrets (a Store interface) and redaction
 internal/web/         HTTP handlers and templates
@@ -121,7 +121,7 @@ still proposals. Only the tests need cgo, for `-race`.
 | `modernc.org/sqlite` (pinned v1.63.0) | SQLite without CGO, so one command cross-compiles |
 | `go.yaml.in/yaml/v4` (pinned v4.0.0) | Workflow files. `gopkg.in/yaml.v3` was the first choice but its repository is archived |
 | `github.com/modelcontextprotocol/go-sdk` (pinned v1.8.0) | MCP client for tool steps. The official SDK, import path `github.com/modelcontextprotocol/go-sdk/mcp`. Checked in M4 (2026-11-30): see below |
-| A cron parser, chosen in M3 | `robfig/cron` is the well-known one but has had no commits since 2024; `netresearch/go-cron` is maintained but small. Parsing five fields may not need a dependency at all |
+| No cron module, decided on 2026-11-30 (M3) | `internal/workflow/cron.go` parses the five fields into bit sets and finds the next time in a zone with the standard library, in about 150 lines. `robfig/cron` has had no commits since 2024 and `netresearch/go-cron` is small; the format needs only numbers, ranges, lists and steps, and the daylight-saving rules OnQ wants (skip a time that does not exist, fire once for one that happens twice) are easier to state and test in code we own |
 | `cel.dev/cel-go` (pinned v0.33.4) | Expressions and conditions. CEL is built to evaluate input it does not trust and always terminates. The import path is `cel.dev/cel-go`, not `github.com/google/cel-go`: that path stops at v0.32.0 and its `go.mod` declares the new one, so `go get` refuses it |
 
 The MCP SDK, checked in M4 (2026-11-30) at v1.8.0, the current release:
@@ -163,14 +163,16 @@ the release archives.
 - **Step result**: one row per attempt: run id, step name and kind, status,
   attempt number and the most attempts allowed, whether it stopped the run,
   started, duration, redacted input and output, error.
-- **Cursor**: workflow slug and the last item a poll trigger saw.
+- **Cursor**: per workflow slug, when its first poll happened, and the
+  hashes of the items its polls have seen (the newest 1,000, or every item
+  of the latest response when it held more).
 
 The workflow file format is fixed in `docs/FORMAT.md` (M1).
 
 ## 6. CLI and HTTP contract
 
 ```
-onq serve                       run triggers and the web UI
+onq serve [--listen <addr>]     run triggers and the web UI
 onq init <dir>                  create a data folder with a sample workflow
 onq validate [<workflow>] [--online]   check one or every workflow; --online asks MCP servers
 onq list [--json]               list workflows and their triggers
@@ -311,6 +313,50 @@ The maintainers' decisions. None is open.
      `--online` also checks the tool and the top-level arguments: required,
      unknown when the schema sets `additionalProperties: false`, and types
      known before a run.
+
+9. **Triggers and serve, decided on 2026-11-30** (M3, the simpler reading
+   where the issue left a choice):
+   - `serve` listens on `listen` from `config.yaml`, default
+     `127.0.0.1:8377`, overridden by `--listen`. One `serve` owns a data
+     folder through a locked `serve.lock`; a second refuses and names the
+     first's pid. `onq run` beside it is allowed.
+   - Overlap is one workflow-level key, `overlap: skip | queue | allow`.
+     Changed in review on 2026-11-30: the default depends on the trigger. A
+     schedule defaults to `skip` (its next tick comes anyway); a webhook or
+     a poll defaults to `queue`, since skipping lost events (two form posts
+     in the same second lost one, and a skipped poll item never came back).
+     A queue holds `max_queue` (config, default 100) per workflow. When a
+     firing cannot run: a schedule's is stored as a `skipped` run with the
+     reason; a webhook with `overlap: skip` is stored as `skipped` and
+     answered 202 `"skipped"`, and one past a full queue is answered 429
+     with `Retry-After` and nothing stored, so no request can fill the
+     history; a poll item is neither fired nor marked seen, so the next poll
+     offers it again.
+   - `catch_up: true` (schedule only) fires one run on start for the first
+     time missed since the last scheduled run; by default nothing is replayed.
+   - A webhook secret travels as-is in the `X-OnQ-Secret` header, compared
+     in constant time: a plain `curl` and most senders can set a header,
+     which not all can do for an HMAC signature. `authorization`,
+     `proxy-authorization`, `cookie` and the secret header are dropped from
+     the stored payload. Bodies are capped at 1 MiB (413).
+   - A webhook answers 202 with `{"run_id", "status"}` at once, `status`
+     being `running`, `queued` or `skipped`: the run is stored as `running`
+     when it fires, so a queued firing has its id too.
+   - A poll item is "seen" by the SHA-256 of its JSON with sorted keys; no
+     key expression. The first poll records and fires nothing. An item is
+     marked seen only once its run is fired.
+   - Schedule days follow cron: when day of month and day of week are both
+     set, either matches. A time a daylight-saving change skips does not
+     fire; one it repeats fires once, the first time.
+   - Reload polls the workflows folder (and the secrets file) every 2
+     seconds by size and modification time; no file-watching dependency.
+     `config.yaml` is read at start only.
+   - `max_runs` (default 8) bounds runs executing at once; `shutdown_grace`
+     (default 30s) is how long running steps get on SIGINT or SIGTERM
+     before they are cancelled and recorded `failed`.
+   - Logs are `time=... event=... key=value` lines on stderr, redacted, with
+     no payload body. Runs started by `serve` use the engine and recorder
+     `onq run` uses, and one `mcp.Manager` for the whole process.
 
 ## 10. Process
 

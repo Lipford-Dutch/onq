@@ -59,6 +59,7 @@ type Recorder struct {
 	meta Meta
 
 	mu  sync.Mutex
+	id  int64 // set by Reserve
 	seq int
 	err error
 }
@@ -75,10 +76,59 @@ func (r *Recorder) Err() error {
 	return r.err
 }
 
-// RunStarted inserts the run and sets its ID.
+// Reserve stores a run that has fired but not started yet, as running,
+// and returns its id; RunStarted then fills in that row.
+func (r *Recorder) Reserve(workflow string, payload any, fired time.Time) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, err := r.insert(workflow, out.Running, fired, time.Time{}, payload, "")
+	r.id = id
+	return id, err
+}
+
+// Skipped stores a firing that did not run, as a skipped run with the reason.
+func (r *Recorder) Skipped(workflow string, payload any, fired time.Time, reason string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.insert(workflow, out.Skipped, fired, fired, payload, reason)
+}
+
+// Abandon marks a reserved run that never started as failed, with the reason.
+func (r *Recorder) Abandon(at time.Time, reason string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, err := r.db.db.Exec(`UPDATE runs SET status = 'failed', finished = ?, error = ? WHERE id = ?`,
+		formatTime(at), r.text(reason), r.id)
+	return err
+}
+
+// insert adds one run row; a zero finished leaves it null.
+func (r *Recorder) insert(workflow, status string, started, finished time.Time, payload any, reason string) (int64, error) {
+	var end any
+	if !finished.IsZero() {
+		end = formatTime(finished)
+	}
+	res, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, pid)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		workflow, r.meta.Trigger, status, formatTime(started), end, r.encode(payload), r.text(reason), os.Getpid())
+	if err != nil {
+		return 0, fmt.Errorf("history: %v", err)
+	}
+	return res.LastInsertId()
+}
+
+// RunStarted inserts the run, or fills in the one Reserve stored, and sets
+// the result's ID.
 func (r *Recorder) RunStarted(res *engine.Result) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.id != 0 {
+		res.ID = r.id
+		if _, err := r.db.db.Exec(`UPDATE runs SET started = ? WHERE id = ?`, formatTime(res.Started), r.id); err != nil {
+			r.err = fmt.Errorf("history: %v", err)
+		}
+		return
+	}
 	var rerun any
 	if r.meta.RerunOf != 0 {
 		rerun = r.meta.RerunOf

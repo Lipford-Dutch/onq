@@ -6,7 +6,13 @@ set -eu
 
 cd "$(dirname "$0")/.."
 scratch="$(mktemp -d)"
-trap 'rm -r "$scratch"' EXIT
+serve_pid=""
+# Stop a serve the live checks started, even when a check fails.
+cleanup() {
+  if [ -n "$serve_pid" ]; then kill "$serve_pid" 2>/dev/null || true; wait "$serve_pid" 2>/dev/null || true; fi
+  rm -r "$scratch"
+}
+trap cleanup EXIT
 bin="$scratch/onq"
 
 # staticcheck is installed with go install, which puts it in GOPATH/bin.
@@ -91,16 +97,12 @@ echo "== live checks"
 code=0
 "$bin" nope >/dev/null 2>&1 || code=$?
 test "$code" -eq 2
-# Help lists a command that is not built yet and no escape character shows up
+# Help lists serve and no escape character shows up
 # when piped or under NO_COLOR.
 esc="$(printf '\033')"
 "$bin" help | grep -q 'serve'
 if "$bin" help | grep -q "$esc"; then echo "escape code in piped help"; exit 1; fi
 if NO_COLOR=1 "$bin" help | grep -q "$esc"; then echo "escape code under NO_COLOR"; exit 1; fi
-# A command that is not built yet exits 1.
-code=0
-"$bin" serve >/dev/null 2>&1 || code=$?
-test "$code" -eq 1
 # An invalid workflow exits 4 and names the step.
 code=0
 "$bin" validate testdata/workflows/invalid/undefined-secret.yaml >"$scratch/out.txt" || code=$?
@@ -225,6 +227,93 @@ for pid in $(awk '$1 == "start" {print $2}' "$scratch/fakemcp.log"); do
     sleep 0.1
   done
 done
-# M3: a webhook posted to a running serve produces a run.
+# M3: serve. It starts on a free port; the address comes from its log and
+# readiness from /healthz, never from sleeping a fixed time.
+srv="$scratch/serve"
+mkdir -p "$srv/workflows"
+hook() {
+  printf 'name: Hello hook\non:\n  webhook:\n    path: %s\n    secret: hook_token\nsteps:\n  - name: say\n    command:\n      argv: [echo, "%s ${trigger.body.word}"]\n' "$1" "$2" >"$srv/workflows/hello.yaml"
+}
+hook /hooks/hello v1
+# burst keeps the default overlap for a webhook: queue.
+printf 'name: Burst\non:\n  webhook:\n    path: /hooks/burst\nsteps:\n  - name: say\n    command:\n      argv: [echo, "n ${trigger.body.word}"]\n' >"$srv/workflows/burst.yaml"
+"$bin" --data "$srv" serve --listen 127.0.0.1:0 2>"$scratch/serve.log" &
+serve_pid=$!
+# wait_for <tries of 0.1s> <command...>: retry until the command succeeds.
+wait_for() {
+  tries=$1; shift
+  while ! "$@" >/dev/null 2>&1; do
+    tries=$((tries - 1))
+    if [ "$tries" -le 0 ]; then echo "timed out waiting for: $*"; cat "$scratch/serve.log"; exit 1; fi
+    sleep 0.1
+  done
+}
+wait_for 100 grep -q 'event=listening' "$scratch/serve.log"
+base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve.log" | head -n 1)"
+wait_for 100 curl -fsS "$base/healthz"
+curl -fsS "$base/healthz" | grep -q '"workflows":2'
+# post <path> <secret> <word>: prints the status code; the body goes to post.json.
+post() {
+  curl -sS -o "$scratch/post.json" -w '%{http_code}' -X POST "$base$1" \
+    -H "X-OnQ-Secret: $2" -H 'Content-Type: application/json' -d "{\"word\": \"$3\"}"
+}
+# accepted <path> <secret> <word>: the post is answered 202.
+accepted() { test "$(post "$@")" = 202; }
+# run_ok <id>: the run is ok in runs --json.
+run_ok() { "$bin" --data "$srv" runs --json | grep -q "{\"id\":$1,[^}]*\"status\":\"ok\""; }
+# A webhook with the right secret produces a run that runs --json shows as ok.
+test "$(post /hooks/hello "$ONQ_SECRET_HOOK_TOKEN" one)" = 202
+id="$(sed -n 's/.*"run_id":\([0-9]*\).*/\1/p' "$scratch/post.json")"
+test -n "$id"
+wait_for 100 run_ok "$id"
+"$bin" --data "$srv" show "$id" --json | grep -qF 'v1 one'
+# A wrong or missing secret is 401 and creates no run.
+test "$(post /hooks/hello wrong-secret two)" = 401
+test "$(post /hooks/hello '' two)" = 401
+test "$("$bin" --data "$srv" runs hello --json | grep -o '"id":' | wc -l | tr -d ' ')" -eq 1
+# Ten webhooks at once to a workflow with the default overlap all run, one
+# after another, and none is skipped.
+pids=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$base/hooks/burst" -H 'Content-Type: application/json' \
+    -d "{\"word\": \"$i\"}" >>"$scratch/burst.txt" &
+  pids="$pids $!"
+done
+for p in $pids; do wait "$p"; done
+test "$(grep -c '^202$' "$scratch/burst.txt")" -eq 10
+burst_ok() { test "$("$bin" --data "$srv" runs burst --json | grep -o '"status":"ok"' | wc -l | tr -d ' ')" -eq 10; }
+wait_for 100 burst_ok
+if "$bin" --data "$srv" runs burst --json | grep -q '"status":"skipped"'; then echo "a burst webhook was skipped"; exit 1; fi
+# An unknown path is 404.
+test "$(post /hooks/nope "$ONQ_SECRET_HOOK_TOKEN" x)" = 404
+# Editing the workflow while serve runs takes effect: the new path answers.
+hook /hooks/hello-again v2
+wait_for 100 accepted /hooks/hello-again "$ONQ_SECRET_HOOK_TOKEN" three
+id="$(sed -n 's/.*"run_id":\([0-9]*\).*/\1/p' "$scratch/post.json")"
+wait_for 100 run_ok "$id"
+"$bin" --data "$srv" show "$id" --json | grep -qF 'v2 three'
+test "$(post /hooks/hello "$ONQ_SECRET_HOOK_TOKEN" x)" = 404
+# An invalid edit is logged and the last good version keeps answering.
+printf 'name: Broken\non: {}\nsteps: []\n' >"$srv/workflows/hello.yaml"
+wait_for 100 grep -q 'event=invalid workflow=hello' "$scratch/serve.log"
+grep -q 'event=kept workflow=hello' "$scratch/serve.log"
+curl -fsS "$base/healthz" | grep -q '"invalid":1'
+test "$(post /hooks/hello-again "$ONQ_SECRET_HOOK_TOKEN" four)" = 202
+# A second serve on the same data folder refuses and names the first.
+code=0
+"$bin" --data "$srv" serve --listen 127.0.0.1:0 >/dev/null 2>"$scratch/err.txt" || code=$?
+test "$code" -eq 1
+grep -q "process $serve_pid" "$scratch/err.txt"
+# No secret and no body in the log, and every line is key=value with a UTC time.
+if grep -qF "$ONQ_SECRET_HOOK_TOKEN" "$scratch/serve.log"; then echo "a secret is in the serve log"; exit 1; fi
+if grep -q 'three' "$scratch/serve.log"; then echo "a payload is in the serve log"; exit 1; fi
+if grep -vqE '^time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z event=[a-z-]+' "$scratch/serve.log"; then echo "a serve log line is not key=value"; exit 1; fi
+# SIGTERM stops it cleanly: exit 0.
+kill -TERM "$serve_pid"
+code=0
+wait "$serve_pid" || code=$?
+serve_pid=""
+test "$code" -eq 0
+grep -q 'event=stopped' "$scratch/serve.log"
 
 echo "accept: ok"

@@ -366,3 +366,113 @@ func TestShellVariableInBraces(t *testing.T) {
 		t.Errorf("message %q", errs[2].Message)
 	}
 }
+
+func TestCronNext(t *testing.T) {
+	utc := time.UTC
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paris, _ := time.LoadLocation("Europe/Paris")
+	at := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	cases := []struct {
+		name, cron string
+		loc        *time.Location
+		after      string
+		want       []string // the next times, in order
+	}{
+		{"every minute", "* * * * *", utc, "2026-11-30T09:00:30Z", []string{"2026-11-30T09:01:00Z", "2026-11-30T09:02:00Z"}},
+		{"a number", "5 9 * * *", utc, "2026-11-30T09:05:00Z", []string{"2026-12-01T09:05:00Z"}},
+		{"a range", "0 9-10 * * *", utc, "2026-11-30T08:00:00Z", []string{"2026-11-30T09:00:00Z", "2026-11-30T10:00:00Z", "2026-12-01T09:00:00Z"}},
+		{"a list", "0,30 12 * * *", utc, "2026-11-30T12:00:00Z", []string{"2026-11-30T12:30:00Z", "2026-12-01T12:00:00Z"}},
+		{"a step", "*/20 * * * *", utc, "2026-11-30T09:00:00Z", []string{"2026-11-30T09:20:00Z", "2026-11-30T09:40:00Z", "2026-11-30T10:00:00Z"}},
+		{"a step from a number", "10/25 * * * *", utc, "2026-11-30T09:00:00Z", []string{"2026-11-30T09:10:00Z", "2026-11-30T09:35:00Z", "2026-11-30T10:10:00Z"}},
+		{"a range with a step", "0 1-9/4 * * *", utc, "2026-11-30T00:00:00Z", []string{"2026-11-30T01:00:00Z", "2026-11-30T05:00:00Z", "2026-11-30T09:00:00Z", "2026-12-01T01:00:00Z"}},
+		{"day of month", "0 0 31 * *", utc, "2026-11-30T00:00:00Z", []string{"2026-12-31T00:00:00Z", "2027-01-31T00:00:00Z", "2027-03-31T00:00:00Z"}},
+		{"month", "0 0 1 2 *", utc, "2026-11-30T00:00:00Z", []string{"2027-02-01T00:00:00Z"}},
+		// 2026-11-30 is a Monday.
+		{"day of week", "0 9 * * 1-5", utc, "2026-12-04T10:00:00Z", []string{"2026-12-07T09:00:00Z"}},
+		{"Sunday as 7", "0 9 * * 7", utc, "2026-11-30T00:00:00Z", []string{"2026-12-06T09:00:00Z"}},
+		{"Sunday as 0", "0 9 * * 0", utc, "2026-11-30T00:00:00Z", []string{"2026-12-06T09:00:00Z"}},
+		// Both day fields set: either one matches. The 13th, or any Friday.
+		{"both day fields", "0 0 13 * 5", utc, "2026-11-30T00:00:00Z", []string{"2026-12-04T00:00:00Z", "2026-12-11T00:00:00Z", "2026-12-13T00:00:00Z", "2026-12-18T00:00:00Z"}},
+		// A day field starting with * does not count as set: both must match.
+		{"star step day of month", "0 0 */2 * 5", utc, "2026-11-30T00:00:00Z", []string{"2026-12-11T00:00:00Z", "2026-12-25T00:00:00Z"}},
+		{"leap day", "0 0 29 2 *", utc, "2026-11-30T00:00:00Z", []string{"2028-02-29T00:00:00Z"}},
+		{"a time zone", "0 9 * * *", paris, "2026-11-30T00:00:00Z", []string{"2026-11-30T08:00:00Z", "2026-12-01T08:00:00Z"}},
+		// New York springs forward on 2027-03-14: 02:30 does not happen that day.
+		{"spring forward", "30 2 * * *", ny, "2027-03-13T00:00:00Z", []string{"2027-03-13T07:30:00Z", "2027-03-15T06:30:00Z"}},
+		{"spring forward hourly", "0 * * * *", ny, "2027-03-14T05:30:00Z", []string{"2027-03-14T06:00:00Z", "2027-03-14T07:00:00Z", "2027-03-14T08:00:00Z"}},
+		// New York falls back on 2026-11-01: 01:30 happens twice and fires once, the first time.
+		{"fall back", "30 1 * * *", ny, "2026-10-31T12:00:00Z", []string{"2026-11-01T05:30:00Z", "2026-11-02T06:30:00Z"}},
+		{"fall back every 15 minutes", "*/15 1 * * *", ny, "2026-11-01T05:40:00Z", []string{"2026-11-01T05:45:00Z", "2026-11-02T06:00:00Z"}},
+		{"started in the repeated hour", "30 1 * * *", ny, "2026-11-01T06:10:00Z", []string{"2026-11-02T06:30:00Z"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cron, err := ParseCron(c.cron)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := at(c.after)
+			for _, w := range c.want {
+				got = cron.Next(got, c.loc)
+				if !got.Equal(at(w)) {
+					t.Fatalf("next %s, want %s", got.UTC().Format(time.RFC3339), w)
+				}
+			}
+		})
+	}
+}
+
+func TestCronNeverHappens(t *testing.T) {
+	if msg := checkCron("0 0 30 2 *"); !strings.Contains(msg, "never happens") {
+		t.Errorf("got %q", msg)
+	}
+	if msg := checkCron("0 0 30 2 1"); msg != "" {
+		t.Errorf("with a day of week set it happens on Mondays in February: %q", msg)
+	}
+}
+
+func TestOverlapAndCatchUp(t *testing.T) {
+	cases := []struct {
+		src     string
+		overlap string
+		catchUp bool
+		err     string
+	}{
+		{"", OverlapSkip, false, ""}, // a schedule skips by default
+		{"overlap: queue\n", OverlapQueue, false, ""},
+		{"overlap: allow\ncatch_up: true\n", OverlapAllow, true, ""},
+		{"overlap: sometimes\n", "", false, "overlap: must be skip, queue or allow"},
+		{"catch_up: yes please\n", "", false, "catch_up: must be true or false"},
+	}
+	for _, c := range cases {
+		wf, errs := Parse("x.yaml", []byte(c.src+"name: x\non:\n  schedule:\n    cron: \"0 9 * * *\"\nsteps:\n  - name: a\n    stop: done\n"), nil)
+		if c.err != "" {
+			if len(errs) != 1 || !strings.Contains(errs[0].String(), c.err) {
+				t.Errorf("%q: errors %v, want %q", c.src, errs, c.err)
+			}
+			continue
+		}
+		if len(errs) > 0 || wf.Overlap != c.overlap || wf.CatchUp != c.catchUp {
+			t.Errorf("%q: %v %q %v", c.src, errs, wf.Overlap, wf.CatchUp)
+		}
+	}
+	for _, on := range []string{"webhook:\n    path: /hooks/x", "poll:\n    url: https://example.com\n    every: 1m\n    items: ${response.body}"} {
+		wf, errs := Parse("x.yaml", []byte("name: x\non:\n  "+on+"\nsteps:\n  - name: a\n    stop: done\n"), nil)
+		if len(errs) > 0 || wf.Overlap != OverlapQueue {
+			t.Errorf("%s: overlap %q by default, want queue (%v)", on, wf.Overlap, errs)
+		}
+	}
+	_, errs := Parse("x.yaml", []byte("catch_up: true\nname: x\non:\n  webhook:\n    path: /hooks/x\nsteps:\n  - name: a\n    stop: done\n"), nil)
+	if len(errs) != 1 || !strings.Contains(errs[0].String(), "catch_up: only applies to a schedule trigger") {
+		t.Errorf("catch_up on a webhook: %v", errs)
+	}
+}

@@ -25,6 +25,8 @@ Each validates. `command-fails`, `retry-fails`, `secret-echo` and
   exponential backoff, so the run fails.
 - `secret-echo.yaml`: prints a secret, which must come out redacted.
 - `early-stop.yaml`: stops unless the payload is a lead.
+- `schedule-queue.yaml`: schedule with `overlap: queue` and `catch_up`.
+  FORMAT.md example.
 - `webhook-mcp.yaml`: webhook; an `mcp` tool call, then a POST of its text.
   FORMAT.md example. Its server is in `config/mcp-servers.yaml`.
 

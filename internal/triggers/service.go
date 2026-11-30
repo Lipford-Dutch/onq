@@ -1,0 +1,393 @@
+package triggers
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/engine"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/workflow"
+)
+
+// DefaultScanEvery is how often the workflows folder is checked for changes.
+const DefaultScanEvery = 2 * time.Second
+
+// Options are what a Service needs.
+type Options struct {
+	Dir         string // the workflows folder
+	DB          *store.DB
+	MCP         *mcp.Manager
+	Log         *Logger
+	Secrets     secrets.Store
+	SecretsFile string                        // watched: when it changes, LoadSecrets is called; "" to not watch
+	LoadSecrets func() (secrets.Store, error) // reads the secrets again
+	Clock       Clock                         // schedules and polls; nil: the real clock
+	EngineClock engine.Clock                  // runs; nil: the real clock
+	MaxRuns     int                           // 0: DefaultMaxRuns
+	MaxQueue    int                           // 0: DefaultMaxQueue
+	ScanEvery   time.Duration                 // 0: DefaultScanEvery
+}
+
+// Service loads the workflows in a folder, runs their triggers and reloads
+// them when a file changes.
+type Service struct {
+	opts   Options
+	clock  Clock
+	runner *Runner
+	log    *Logger
+
+	ctx    context.Context // triggers stop when it is cancelled
+	cancel context.CancelFunc
+	loop   sync.WaitGroup
+
+	mu       sync.RWMutex
+	sec      secrets.Store
+	secStat  fileStat
+	entries  map[string]*entry             // by file name
+	hooks    map[string]*workflow.Workflow // by webhook path
+	started  bool
+	scanning sync.Mutex
+}
+
+// entry is one workflow file and the version of it that is running.
+type entry struct {
+	stat    fileStat
+	sum     [32]byte           // of the running version
+	wf      *workflow.Workflow // the last good version; nil if there never was one
+	invalid []string           // the current file's errors; nil when it is valid
+	stop    func()             // stops its schedule or poll; nil for a webhook
+}
+
+type fileStat struct {
+	size  int64
+	mtime time.Time
+}
+
+// New returns a Service; Start loads the workflows and starts the triggers.
+func New(opts Options) *Service {
+	if opts.Clock == nil {
+		opts.Clock = realClock{}
+	}
+	if opts.ScanEvery <= 0 {
+		opts.ScanEvery = DefaultScanEvery
+	}
+	if opts.Secrets == nil {
+		opts.Secrets = secrets.FromEnv(nil)
+	}
+	if opts.Log == nil {
+		opts.Log = NewLogger(nopWriter{}, nil)
+	}
+	ctx, cancel := context.WithCancel(mcp.WithManager(context.Background(), opts.MCP))
+	return &Service{
+		opts: opts, clock: opts.Clock, log: opts.Log, ctx: ctx, cancel: cancel,
+		runner:  NewRunner(opts.DB, opts.MCP, opts.Secrets, opts.Log, opts.EngineClock, opts.MaxRuns, opts.MaxQueue),
+		sec:     opts.Secrets,
+		secStat: statOf(opts.SecretsFile),
+		entries: map[string]*entry{}, hooks: map[string]*workflow.Workflow{},
+	}
+}
+
+type nopWriter struct{}
+
+func (nopWriter) Write(p []byte) (int, error) { return len(p), nil }
+
+// Runner is the Service's runner.
+func (s *Service) Runner() *Runner { return s.runner }
+
+// Start loads every workflow, starts the triggers of the valid ones, and
+// checks the folder for changes every ScanEvery until Stop.
+func (s *Service) Start() {
+	s.Scan()
+	s.mu.Lock()
+	s.started = true
+	s.mu.Unlock()
+	s.loop.Add(1)
+	go func() {
+		defer s.loop.Done()
+		t := time.NewTicker(s.opts.ScanEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-t.C:
+				s.Scan()
+			}
+		}
+	}()
+}
+
+// Stop stops every trigger and the folder checks, then stops the runner:
+// running runs get up to grace to finish.
+func (s *Service) Stop(grace time.Duration) {
+	s.cancel()
+	s.loop.Wait()
+	s.scanning.Lock()
+	s.mu.Lock()
+	var stops []func()
+	for _, e := range s.entries {
+		if e.stop != nil {
+			stops = append(stops, e.stop)
+			e.stop = nil
+		}
+	}
+	s.hooks = map[string]*workflow.Workflow{}
+	s.mu.Unlock()
+	s.scanning.Unlock()
+	for _, stop := range stops {
+		stop()
+	}
+	s.runner.Stop(grace)
+}
+
+// Health counts the workflows running and the files that are invalid.
+type Health struct {
+	Workflows int `json:"workflows"`
+	Invalid   int `json:"invalid"`
+}
+
+// Health returns the counts.
+func (s *Service) Health() Health {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var h Health
+	for _, e := range s.entries {
+		if e.wf != nil {
+			h.Workflows++
+		}
+		if e.invalid != nil {
+			h.Invalid++
+		}
+	}
+	return h
+}
+
+func (s *Service) secrets() secrets.Store {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sec
+}
+
+func statOf(path string) fileStat {
+	if path == "" {
+		return fileStat{}
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fileStat{}
+	}
+	return fileStat{fi.Size(), fi.ModTime()}
+}
+
+// Scan checks the folder once: a new or changed file is loaded, and its
+// trigger swapped in when it is valid; an invalid one keeps the last good
+// version running; a removed one stops. A changed secrets file is read
+// again and every workflow checked against it.
+func (s *Service) Scan() {
+	s.scanning.Lock()
+	defer s.scanning.Unlock()
+	if s.ctx.Err() != nil {
+		return
+	}
+	force := false
+	if st := statOf(s.opts.SecretsFile); st != s.secStat && s.opts.LoadSecrets != nil {
+		s.secStat = st
+		sec, err := s.opts.LoadSecrets()
+		if err != nil {
+			s.log.Log("secrets-invalid", "error", err)
+		} else {
+			s.mu.Lock()
+			s.sec = sec
+			s.mu.Unlock()
+			s.runner.SetSecrets(sec)
+			s.log.SetRedactor(secrets.NewRedactor(sec))
+			s.log.Log("secrets-reloaded")
+			force = true
+		}
+	}
+	files, err := s.files()
+	if err != nil {
+		s.log.Log("scan-failed", "dir", s.opts.Dir, "error", err)
+		return
+	}
+	seen := map[string]bool{}
+	for _, name := range files {
+		seen[name] = true
+		s.load(name, force)
+	}
+	s.mu.Lock()
+	var removed []*entry
+	for name, e := range s.entries {
+		if !seen[name] {
+			removed = append(removed, e)
+			delete(s.entries, name)
+			s.log.Log("removed", "workflow", workflow.Slug(name))
+		}
+	}
+	s.rebuildHooks()
+	s.mu.Unlock()
+	for _, e := range removed {
+		if e.stop != nil {
+			e.stop()
+		}
+	}
+}
+
+// files lists the .yaml files in the folder, sorted.
+func (s *Service) files() ([]string, error) {
+	des, err := os.ReadDir(s.opts.Dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, d := range des {
+		if !d.IsDir() && strings.HasSuffix(d.Name(), ".yaml") {
+			names = append(names, d.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// load (re)loads one file when it changed, or when force is set. Entries
+// are replaced, never changed in place, so Health reads them safely.
+func (s *Service) load(name string, force bool) {
+	path := filepath.Join(s.opts.Dir, name)
+	st := statOf(path)
+	s.mu.RLock()
+	old := s.entries[name]
+	catchUp := !s.started
+	s.mu.RUnlock()
+	if old != nil && old.stat == st && !force {
+		return
+	}
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return // removed since the listing; the next scan drops it
+	}
+	var e entry
+	if old != nil {
+		e = *old
+	}
+	e.stat = st
+	sum := sha256.Sum256(src)
+	if e.wf != nil && e.invalid == nil && sum == e.sum && !force {
+		s.put(name, &e) // touched, not changed
+		return
+	}
+	wf, errs := workflow.Parse(name, src, s.secrets())
+	if len(errs) == 0 {
+		errs = workflow.Link(s.ctx, wf, false)
+	}
+	var msgs []string
+	for _, err := range errs {
+		msgs = append(msgs, err.String())
+	}
+	if len(msgs) == 0 {
+		if msg := s.pathTaken(name, wf); msg != "" {
+			msgs = append(msgs, msg)
+		}
+	}
+	if len(msgs) > 0 {
+		for _, m := range msgs {
+			s.log.Log("invalid", "workflow", wf.Slug, "error", m)
+		}
+		if e.wf != nil {
+			s.log.Log("kept", "workflow", wf.Slug, "reason", "the file is invalid, so the last good version keeps running")
+		}
+		e.invalid = msgs
+		s.put(name, &e)
+		return
+	}
+	e.invalid = nil
+	if e.wf != nil && sum == e.sum {
+		s.put(name, &e) // the same content, valid again
+		return
+	}
+	event := "loaded"
+	if e.wf != nil {
+		event = "reloaded"
+	}
+	if e.stop != nil {
+		e.stop()
+	}
+	e.wf, e.sum = wf, sum
+	e.stop = s.startTrigger(wf, catchUp)
+	s.put(name, &e)
+	s.log.Log(event, "workflow", wf.Slug, "trigger", wf.Trigger.Kind, "overlap", wf.Overlap)
+}
+
+// put stores an entry and remaps the webhook paths.
+func (s *Service) put(name string, e *entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries[name] = e
+	s.rebuildHooks()
+}
+
+// pathTaken returns an error message when another running workflow
+// already listens on wf's webhook path.
+func (s *Service) pathTaken(name string, wf *workflow.Workflow) string {
+	if wf.Trigger.Kind != workflow.Webhook {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for other, e := range s.entries {
+		if other != name && e.wf != nil && e.wf.Trigger.Kind == workflow.Webhook && e.wf.Trigger.Path == wf.Trigger.Path {
+			return fmt.Sprintf("%s: on.webhook.path: %s is already used by %s", name, wf.Trigger.Path, other)
+		}
+	}
+	return ""
+}
+
+// rebuildHooks maps each webhook path to its running workflow. s.mu is held.
+func (s *Service) rebuildHooks() {
+	s.hooks = map[string]*workflow.Workflow{}
+	for _, e := range s.entries {
+		if e.wf != nil && e.wf.Trigger.Kind == workflow.Webhook {
+			s.hooks[e.wf.Trigger.Path] = e.wf
+		}
+	}
+}
+
+// startTrigger starts a schedule's or a poll's loop and returns what stops
+// it; a webhook needs no loop.
+func (s *Service) startTrigger(wf *workflow.Workflow, startup bool) func() {
+	var loop func(context.Context)
+	switch wf.Trigger.Kind {
+	case workflow.Schedule:
+		loop = func(ctx context.Context) { s.schedule(ctx, wf, startup) }
+	case workflow.Poll:
+		loop = func(ctx context.Context) { s.poll(ctx, wf) }
+	default:
+		return nil
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		loop(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// fire hands one firing to the runner and logs a failure to.
+func (s *Service) fire(wf *workflow.Workflow, kind string, payload any) {
+	if _, err := s.runner.Fire(wf, kind, payload); err != nil && !errors.Is(err, ErrStopping) {
+		s.log.Log("fire-failed", "workflow", wf.Slug, "trigger", kind, "error", err)
+	}
+}

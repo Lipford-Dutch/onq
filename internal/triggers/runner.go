@@ -1,0 +1,263 @@
+package triggers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/engine"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/workflow"
+)
+
+// Defaults when config.yaml does not say: how many runs execute at once,
+// and how many firings of one workflow may wait with overlap: queue.
+const (
+	DefaultMaxRuns  = 8
+	DefaultMaxQueue = 100
+)
+
+// Errors from Fire. Nothing is stored for them: the sender can try again
+// (a webhook) or the item is offered again next time (a poll).
+var (
+	ErrStopping  = errors.New("onq is stopping")
+	ErrQueueFull = errors.New("too many runs of this workflow are waiting")
+	ErrBusy      = errors.New("a run of this workflow is still going (overlap: skip)")
+)
+
+// Runner starts runs for triggers through the same engine call and the
+// same recorder as `onq run`. It keeps each workflow's overlap rule and
+// bounds how many runs execute at once.
+type Runner struct {
+	db    *store.DB
+	mcp   *mcp.Manager
+	log   *Logger
+	clock engine.Clock // nil: the real clock
+	slots chan struct{}
+	queue int // the most firings of one workflow that may wait
+
+	ctx    context.Context // runs stop when it is cancelled
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu       sync.Mutex
+	sec      secrets.Store
+	busy     map[string]*busy // by workflow slug
+	stopping bool
+}
+
+// busy is one workflow's runs: how many have started and not finished, and
+// the firings waiting their turn.
+type busy struct {
+	active int
+	queue  []*firing
+}
+
+// firing is one run that has fired and is stored as running.
+type firing struct {
+	wf      *workflow.Workflow
+	kind    string
+	payload any
+	rec     *store.Recorder
+	id      int64
+}
+
+// Queued is the status Fire gives a firing waiting its turn; the run is
+// stored as running meanwhile.
+const Queued = "queued"
+
+// Fired says what became of a firing: its run id, and out.Running, Queued
+// or out.Skipped.
+type Fired struct {
+	ID     int64  `json:"run_id"`
+	Status string `json:"status"`
+}
+
+// NewRunner returns a Runner; maxRuns or maxQueue below 1 means the default.
+func NewRunner(db *store.DB, m *mcp.Manager, sec secrets.Store, log *Logger, clock engine.Clock, maxRuns, maxQueue int) *Runner {
+	if maxRuns < 1 {
+		maxRuns = DefaultMaxRuns
+	}
+	if maxQueue < 1 {
+		maxQueue = DefaultMaxQueue
+	}
+	ctx, cancel := context.WithCancel(mcp.WithManager(context.Background(), m))
+	return &Runner{db: db, mcp: m, log: log, clock: clock, slots: make(chan struct{}, maxRuns), queue: maxQueue,
+		ctx: ctx, cancel: cancel, sec: sec, busy: map[string]*busy{}}
+}
+
+// SetSecrets swaps the secrets later runs use.
+func (r *Runner) SetSecrets(sec secrets.Store) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sec = sec
+}
+
+func (r *Runner) now() time.Time {
+	if r.clock != nil {
+		return r.clock.Now()
+	}
+	return time.Now()
+}
+
+// Fire starts a run of wf, or queues or skips it as wf.Overlap says, and
+// returns at once. kind is the trigger: schedule, webhook or poll. A firing
+// that cannot run now is stored as a skipped run for a schedule, and for a
+// webhook with overlap: skip; otherwise Fire stores nothing and returns
+// ErrBusy or ErrQueueFull.
+func (r *Runner) Fire(wf *workflow.Workflow, kind string, payload any) (Fired, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopping {
+		return Fired{}, ErrStopping
+	}
+	rec := r.db.Recorder(secrets.NewRedactor(r.sec), store.Meta{Trigger: kind})
+	b := r.busy[wf.Slug]
+	if b == nil {
+		b = &busy{}
+		r.busy[wf.Slug] = b
+	}
+	reason, full := "", false
+	switch {
+	case b.active == 0 || wf.Overlap == workflow.OverlapAllow:
+	case wf.Overlap == workflow.OverlapQueue && len(b.queue) < r.queue:
+	case wf.Overlap == workflow.OverlapQueue:
+		reason, full = fmt.Sprintf("%d runs of this workflow are already waiting (overlap: queue)", r.queue), true
+	default:
+		reason = "the previous run of this workflow is still going (overlap: skip)"
+	}
+	if reason != "" && (kind == workflow.Poll || (kind == workflow.Webhook && full)) {
+		r.log.Log("not-fired", "workflow", wf.Slug, "trigger", kind, "reason", reason)
+		if full {
+			return Fired{}, ErrQueueFull
+		}
+		return Fired{}, ErrBusy
+	}
+	if reason != "" {
+		id, err := rec.Skipped(wf.Slug, payload, r.now(), reason)
+		if err != nil {
+			return Fired{}, err
+		}
+		r.log.Log("skipped", "workflow", wf.Slug, "trigger", kind, "run", id, "reason", reason)
+		return Fired{id, out.Skipped}, nil
+	}
+	id, err := rec.Reserve(wf.Slug, payload, r.now())
+	if err != nil {
+		return Fired{}, err
+	}
+	f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id}
+	if b.active > 0 && wf.Overlap == workflow.OverlapQueue {
+		b.queue = append(b.queue, f)
+		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
+		return Fired{id, Queued}, nil
+	}
+	b.active++
+	r.start(f)
+	return Fired{id, out.Running}, nil
+}
+
+// start runs f in its own goroutine. r.mu is held.
+func (r *Runner) start(f *firing) {
+	r.log.Log("fired", "workflow", f.wf.Slug, "trigger", f.kind, "run", f.id)
+	sec := r.sec
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		r.execute(f, sec)
+		r.done(f.wf.Slug)
+	}()
+}
+
+// execute waits for a free slot, then runs f through the engine.
+func (r *Runner) execute(f *firing, sec secrets.Store) {
+	select {
+	case r.slots <- struct{}{}:
+		defer func() { <-r.slots }()
+	case <-r.ctx.Done():
+		r.abandon(f)
+		return
+	}
+	res := engine.Run(r.ctx, f.wf, f.payload, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
+	kv := []any{"workflow", f.wf.Slug, "run", f.id, "status", res.Status, "duration", res.Finished.Sub(res.Started)}
+	if res.Error != "" {
+		kv = append(kv, "error", res.Error)
+	}
+	r.log.Log("finished", kv...)
+	if err := f.rec.Err(); err != nil {
+		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
+	}
+}
+
+// done notes a run of slug finished and starts the next one waiting.
+func (r *Runner) done(slug string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := r.busy[slug]
+	b.active--
+	if len(b.queue) > 0 && !r.stopping {
+		f := b.queue[0]
+		b.queue = b.queue[1:]
+		b.active++
+		r.start(f)
+	}
+}
+
+// abandon records a firing that never started as failed.
+func (r *Runner) abandon(f *firing) {
+	reason := "onq stopped before the run started"
+	if err := f.rec.Abandon(r.now(), reason); err != nil {
+		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
+	}
+	r.log.Log("finished", "workflow", f.wf.Slug, "run", f.id, "status", out.Failed, "error", reason)
+}
+
+// Running is how many runs have started and not finished.
+func (r *Runner) Running() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, b := range r.busy {
+		n += b.active
+	}
+	return n
+}
+
+// Stop refuses new firings, records those still waiting as failed, lets
+// running runs finish for up to grace, then cancels them (their steps are
+// stopped and they are recorded failed) and waits for them to end.
+func (r *Runner) Stop(grace time.Duration) {
+	r.mu.Lock()
+	r.stopping = true
+	var waiting []*firing
+	for _, b := range r.busy {
+		waiting = append(waiting, b.queue...)
+		b.queue = nil
+	}
+	r.mu.Unlock()
+	for _, f := range waiting {
+		r.abandon(f)
+	}
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		r.log.Log("stopping-runs", "running", r.Running(), "grace", grace)
+		r.cancel()
+		<-done
+	}
+	r.cancel()
+}
+
+// Kill cancels every run at once, for a second signal.
+func (r *Runner) Kill() { r.cancel() }

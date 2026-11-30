@@ -14,7 +14,9 @@ M2 built: run history in SQLite (`internal/store`), retries and timeouts,
 the secrets file and redaction, and `runs`, `show`, `rerun` and `secrets`.
 M4 built: the `mcp` step, `mcp_servers` in `config.yaml`, `onq mcp list`
 and `validate --online`.
-`serve` still says "not implemented yet". Last touched 2026-11-30.
+M3 built: `internal/triggers` (schedule, webhook, poll, overlap, reload) and
+`onq serve` with `/hooks/` and `/healthz` on one `http.ServeMux` (`newMux` in
+`internal/cli/serve.go`). Last touched 2026-11-30.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
 

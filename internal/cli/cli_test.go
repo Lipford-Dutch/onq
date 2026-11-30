@@ -38,7 +38,6 @@ func TestRunExitCodes(t *testing.T) {
 		{"help flag", []string{"--help"}, exit.OK, "Usage: onq", ""},
 		{"unknown command", []string{"nope"}, exit.Usage, "", `unknown command "nope"`},
 		{"unknown global flag", []string{"--nope", "version"}, exit.Usage, "", "not defined"},
-		{"not built yet", []string{"serve"}, exit.Error, "", "serve: not implemented yet"},
 		{"global flag before command", []string{"--json", "--data", "d", "version"}, exit.OK, "onq 1.2.3", ""},
 		{"global flag after command", []string{"version", "--json"}, exit.OK, "onq 1.2.3", ""},
 		{"bad flag after command", []string{"version", "--nope"}, exit.Usage, "", "not defined"},
