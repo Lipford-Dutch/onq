@@ -6,7 +6,7 @@ poll, and steps reach other services through HTTP, shell commands and MCP
 servers. An open-source alternative to Zapier and n8n that runs as one binary
 on your own machine or server.
 
-**Status:** planned, no code yet. The build plan is [docs/PLAN.md](docs/PLAN.md).
+**Status:** early. The scaffold builds and `onq version` runs; workflows do not yet. The build plan is [docs/PLAN.md](docs/PLAN.md).
 
 ## License
 

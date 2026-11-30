@@ -1,0 +1,9 @@
+name: Unknown key
+on:
+  webhook: /hooks/form
+steps:
+  - name: post
+    http:
+      method: POST
+      url: https://example.com/hook
+    retries: 3

@@ -8,13 +8,17 @@ workflow file from a sentence. "Done" for v1 is every row marked v1 in
 `docs/PLAN.md` §3 passing `scripts/accept.sh` on Linux and macOS.
 
 ## Status
-planned, no code yet. Last touched 2026-11-30. `docs/PLAN.md` is a draft: the
-decisions in its §9 are the maintainers' and are not all settled. Issues #1 to #7
-are M0 to M6.
+M0 scaffold built: `onq version` and `onq help` work, every other command in
+PLAN §6 is listed and says "not implemented yet". Last touched 2026-11-30.
+`docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
+all made. Issues #1 to #7 are M0 to M6.
 
 ## Commands
 ```bash
-bash scripts/accept.sh   # the acceptance; passes once M0 lands (needs go.mod and cmd/onq)
+CGO_ENABLED=0 go build -o onq ./cmd/onq   # build (pure Go; no cgo)
+go test -race ./...                       # tests (the race detector needs cgo, the build does not)
+staticcheck ./...                         # lint: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+bash scripts/accept.sh                    # the acceptance: tests, gofmt, vet, staticcheck, build, live checks
 ```
 
 ## Pointers

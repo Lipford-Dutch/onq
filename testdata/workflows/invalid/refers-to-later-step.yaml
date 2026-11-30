@@ -1,0 +1,13 @@
+name: Refers to a later step
+on:
+  webhook: /hooks/form
+steps:
+  - name: first
+    http:
+      method: POST
+      url: https://example.com/hook
+      json: { text: "${second.body.text}" }
+  - name: second
+    http:
+      method: GET
+      url: https://example.com/text

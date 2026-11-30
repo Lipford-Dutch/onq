@@ -1,0 +1,9 @@
+name: Two triggers
+on:
+  webhook: /hooks/form
+  schedule: "0 9 * * *"
+steps:
+  - name: post
+    http:
+      method: GET
+      url: https://example.com/hook

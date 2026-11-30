@@ -1,0 +1,4 @@
+name: Bad YAML
+on: [webhook
+steps:
+  - name: post
