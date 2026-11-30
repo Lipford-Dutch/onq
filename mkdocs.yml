@@ -5,7 +5,7 @@ site_name: OnQ
 site_description: Workflows on your own machine. When this happens, do that.
 site_url: https://onq.kodade.com/docs/
 repo_url: https://github.com/Lipford-Dutch/onq
-repo_name: Lipford-Dutch/onq
+repo_name: View the source
 edit_uri: edit/main/docs/
 docs_dir: docs
 copyright: OnQ is MIT licensed.
@@ -32,7 +32,6 @@ theme:
         icon: material/weather-sunny
         name: Switch to light mode
   features:
-    - navigation.tabs
     - navigation.sections
     - navigation.top
     - navigation.footer
