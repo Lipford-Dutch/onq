@@ -2,9 +2,7 @@ package cli
 
 import (
 	"fmt"
-	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -42,7 +40,7 @@ func runList(c *Context) int {
 		wf, errs := workflow.LoadFile(f, store)
 		entries = append(entries, listEntry{
 			Slug: wf.Slug, File: wf.File, Name: wf.Name,
-			Trigger: wf.Trigger.Kind, Detail: triggerDetail(wf.Trigger),
+			Trigger: wf.Trigger.Kind, Detail: wf.Trigger.Detail(),
 			Steps: len(wf.Steps), Valid: len(errs) == 0,
 		})
 	}
@@ -65,41 +63,4 @@ func runList(c *Context) int {
 	}
 	tw.Flush()
 	return exit.OK
-}
-
-// triggerDetail is the one-line summary of a trigger.
-func triggerDetail(t workflow.Trigger) string {
-	switch t.Kind {
-	case workflow.Schedule:
-		if t.Timezone != "" {
-			return t.Cron + " (" + t.Timezone + ")"
-		}
-		return t.Cron
-	case workflow.Webhook:
-		return t.Path
-	case workflow.Poll:
-		url := ""
-		if t.URL != nil {
-			if s, ok := t.URL.Value.(string); ok {
-				url = s
-			}
-		}
-		if t.Every > 0 {
-			return url + " every " + shortInterval(t.Every)
-		}
-		return url
-	}
-	return ""
-}
-
-// shortInterval prints 5m0s as 5m and 1h0m0s as 1h.
-func shortInterval(d time.Duration) string {
-	s := d.String()
-	if strings.HasSuffix(s, "m0s") {
-		s = s[:len(s)-2]
-	}
-	if strings.HasSuffix(s, "h0m") {
-		s = s[:len(s)-2]
-	}
-	return s
 }

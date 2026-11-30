@@ -1,7 +1,8 @@
 # OnQ — Build Plan
 
 Status: **draft**; M0, M1, M2, M3 and M4 are built (2026-11-30): the workflow format,
-run history, retries, secrets, triggers and `serve` are fixed in `docs/FORMAT.md`. Written from the research in
+run history, retries, secrets, triggers and `serve` are fixed in `docs/FORMAT.md`. M5's web UI
+is mounted on `serve`. Written from the research in
 `docs/RESEARCH.md`, which says what was checked and what was not. The decisions in §9
 are made.
 `docs/DESIGN.md` sets how the web UI, the CLI output and the docs look and read.
@@ -149,9 +150,14 @@ embeds `time/tzdata` (standard library, about 450 KB) so a schedule's time
 zone resolves on a machine with no zoneinfo database, such as a scratch
 container.
 
-One bundled asset that is not a Go module: the Geist and Geist Mono fonts (SIL
-Open Font License), embedded in M5. Their licence text ships beside them and in
-the release archives.
+Two bundled assets that are not Go modules, both embedded in M5:
+- The Geist and Geist Mono fonts (SIL Open Font License), from v1.9.2,
+  variable weight, Latin subset, in `internal/web/static/fonts/`.
+- A subset of the Lucide icons, 0.460.0 (ISC), in
+  `internal/web/static/icons/`, rendered inline in the pages.
+
+Each licence text ships beside its files and in the release archives. The web UI uses the standard library only: `html/template`,
+`embed` and `http.CrossOriginProtection`.
 
 ## 5. Data model
 
@@ -184,12 +190,20 @@ onq secrets set|list|rm <name>
 onq mcp list [<server>] [--json]   MCP servers in config.yaml, or one server's tools
 onq version
 
-POST /hooks/<path>                 webhook trigger
-GET  /                             workflows
-GET  /runs, /runs/<id>             history
-POST /runs/<id>/rerun
-GET  /healthz
+POST /hooks/<path>                 webhook trigger (outside the login and the form checks)
+GET  /healthz                      (outside the login)
+GET  /                             workflows, their triggers and last runs
+GET  /workflows/<slug>             one workflow, its recent runs, the form to fire it
+POST /workflows/<slug>/run         fire by hand with a pasted JSON payload
+GET  /runs                         runs, newest first; ?status=, ?workflow=, ?before=<id>
+GET  /runs/<id>                    one run and its steps
+POST /runs/<id>/rerun              a new run with the stored payload
+GET  /static/<hash>/<file>         the stylesheet, fonts and icons, cached for a year
+GET  /login, POST /login           the login form, when serve listens beyond loopback
+POST /logout
 ```
+
+Every POST but `/hooks/` needs the form's token and a same-origin request.
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 validation failed, 5 run failed.
 Global flags: `--data <dir>`, `--json`. Every time in `--json` output is RFC 3339
@@ -357,6 +371,45 @@ The maintainers' decisions. None is open.
    - Logs are `time=... event=... key=value` lines on stderr, redacted, with
      no payload body. Runs started by `serve` use the engine and recorder
      `onq run` uses, and one `mcp.Manager` for the whole process.
+
+10. **Web UI, decided on 2026-11-30** (M5):
+   - `internal/web` is one constructor, `web.New`, that takes the history,
+     the workflow files, a runner, the redactor and a clock through small
+     interfaces and returns an `http.Handler`; `serve` mounts it beside
+     `/hooks/` and `/healthz`. `web.Folder` implements the interfaces over a
+     data folder, starting runs the way `onq run` and `onq rerun` do.
+   - Times and durations come from `internal/out` (`out.Time`,
+     `out.Duration`), shared with the CLI, so both say the same thing.
+   - Every value shown passes through the redactor again, though history is
+     stored redacted: a workflow file or an older history may hold a value
+     that was not a secret when it was written.
+   - State changes are POST forms with a same-origin check
+     (`http.CrossOriginProtection`) and a double-submit token cookie
+     (`HttpOnly`, `SameSite=Strict`); neither needs JavaScript. Every response
+     carries a Content-Security-Policy that allows this origin's stylesheet
+     and fonts and nothing else, and no script.
+   - Static files are served under a hash of their content, cached for a year.
+   - A run fired by hand from the page has the trigger kind `manual`, as
+     from the CLI.
+   - Under `serve` the UI reads what `serve` has loaded (`web.Served`) and
+     fires by hand and re-runs through serve's runner, as trigger kind
+     `manual`, so `max_runs`, the overlap rule, shutdown and logging apply.
+     A busy workflow with `overlap: skip` stores the firing as a skipped run
+     with the reason, as a schedule does. `web.Folder` stays for the
+     development server only.
+   - Access: bound to a loopback address there is no login. Bound beyond
+     it, `serve` refuses to start unless the secret `web_password` is set,
+     and every page but `/hooks/`, `/healthz`, `/login` and the static files
+     wants a login. Sessions are in memory (a random 32-byte token, 30 days,
+     ended by Log out or a restart). After 5 wrong passwords from one
+     address each try waits 1s, doubling, at most 5 minutes, so the right
+     password is never locked out for good. `trust_proxy: true` in
+     `config.yaml` takes `X-Forwarded-Proto` (for the cookies' `Secure`) and
+     `X-Forwarded-For` (for counting wrong passwords) from a proxy in front.
+   - The pages use the maintainers' delivered components and assets: the
+     component stylesheet, the Lucide icons inline, the logo mark in the
+     header and the app icon as favicon. Light and dark follow the system;
+     no manual switch. Recorded in DESIGN §9.
 
 ## 10. Process
 

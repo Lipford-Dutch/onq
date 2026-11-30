@@ -1,0 +1,12 @@
+{{define "title"}}{{.Title}}{{end}}
+{{define "main"}}
+<div class="page-heading">
+  <div class="page-heading__title"><h1>{{.Title}}</h1></div>
+</div>
+<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Message}}</p>
+  {{- if .Errors}}
+  <ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul>
+  {{- end}}
+</div></div>
+<p class="actions"><a href="/">Workflows</a><a href="/runs">Runs</a></p>
+{{end}}

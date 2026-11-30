@@ -26,6 +26,10 @@ type Config struct {
 	MaxRuns       int    `yaml:"max_runs"`       // how many runs execute at once
 	MaxQueue      int    `yaml:"max_queue"`      // how many firings of one workflow may wait
 	ShutdownGrace string `yaml:"shutdown_grace"` // how long running steps get to finish on stop
+
+	// M5: the web UI. Set only when a reverse proxy in front of serve sets
+	// X-Forwarded-Proto and X-Forwarded-For; serve then trusts them.
+	TrustProxy bool `yaml:"trust_proxy"`
 }
 
 // Load reads dir/config.yaml. A missing file is the default config.

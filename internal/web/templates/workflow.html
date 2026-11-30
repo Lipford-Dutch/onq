@@ -1,0 +1,68 @@
+{{define "title"}}{{.WF.Slug}}{{end}}
+{{define "main"}}
+<div>
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/">{{icon "arrow-left"}}Workflows</a></nav>
+  <div class="page-heading">
+    <div>
+      <div class="page-heading__title"><h1>{{if .WF.Name}}{{.WF.Name}}{{else}}{{.WF.Slug}}{{end}}</h1></div>
+      <div class="page-heading__facts">
+        <span class="data">{{.WF.Slug}}</span>
+        {{- if .WF.Active}}
+        <span class="data">{{icon (triggerIcon .WF.Kind)}}{{.WF.Trigger}}</span>
+        {{- end}}
+      </div>
+    </div>
+  </div>
+</div>
+
+<p><span class="file-path">{{icon "file-text"}}{{.WF.Path}}</span></p>
+
+{{if not .WF.Valid}}{{template "problem" .WF}}{{end}}
+
+{{if .Steps}}
+<section class="section">
+  <h2>Steps</h2>
+  <ol class="steps">
+    {{- range .Steps}}
+    <li class="step"><div class="step__head"><span class="step__name">{{.Name}}</span><span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span></div></li>
+    {{- end}}
+  </ol>
+</section>
+{{end}}
+
+<details>
+  <summary>{{icon "chevron-right"}}The file</summary>
+  <div class="payload"><div class="payload__label">{{.WF.Slug}}.yaml</div>{{template "payload" .Source}}</div>
+</details>
+
+{{if .WF.Active}}
+<section class="section">
+  <h2>Run it now</h2>
+  <form method="post" action="/workflows/{{.WF.Slug}}/run">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label for="payload">Trigger payload (JSON)</label>
+      <textarea id="payload" name="payload" spellcheck="false"{{if .PayloadError}} aria-invalid="true" aria-describedby="payload-error"{{end}}>{{.Payload}}</textarea>
+      {{- if .PayloadError}}
+      <p id="payload-error" class="field-error">{{.PayloadError}}</p>
+      {{- else}}
+      <p class="hint">The steps see this as <code>trigger</code>. Leave it as <code>{}</code> for none.</p>
+      {{- end}}
+    </div>
+    <div class="actions">
+      <button class="button" type="submit">{{icon "play"}}Run {{.WF.Slug}}</button>
+    </div>
+  </form>
+</section>
+{{end}}
+
+<section class="section">
+  <h2>Recent runs</h2>
+  {{if .Runs}}
+  {{template "runs-table" .Runs}}
+  <p class="pager"><a href="/runs?workflow={{.WF.Slug}}">Every run of {{.WF.Slug}}</a></p>
+  {{else}}
+  <div class="table-wrap"><p class="empty">No runs of {{.WF.Slug}} yet.</p></div>
+  {{end}}
+</section>
+{{end}}

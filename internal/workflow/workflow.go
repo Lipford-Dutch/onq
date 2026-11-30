@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 )
 
@@ -146,4 +147,30 @@ func Slug(path string) string {
 // they were found in.
 func sortErrors(errs []Error) {
 	sort.SliceStable(errs, func(i, j int) bool { return errs[i].Line < errs[j].Line })
+}
+
+// Detail is the one-line summary of a trigger: the cron line, the path or
+// the URL and interval.
+func (t Trigger) Detail() string {
+	switch t.Kind {
+	case Schedule:
+		if t.Timezone != "" {
+			return t.Cron + " (" + t.Timezone + ")"
+		}
+		return t.Cron
+	case Webhook:
+		return t.Path
+	case Poll:
+		url := ""
+		if t.URL != nil {
+			if s, ok := t.URL.Value.(string); ok {
+				url = s
+			}
+		}
+		if t.Every > 0 {
+			return strings.TrimSpace(url + " every " + out.Interval(t.Every))
+		}
+		return url
+	}
+	return ""
 }

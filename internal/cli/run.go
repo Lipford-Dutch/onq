@@ -164,7 +164,7 @@ func printRun(c *Context, res *engine.Result, r *secrets.Redactor, rerunOf int64
 	if res.ID != 0 {
 		end = fmt.Sprintf(" (onq show %d)", res.ID)
 	}
-	fmt.Fprintf(p.Writer(), "run %s: %s in %s%s\n", res.Workflow, p.Status(res.Status), Duration(res.Finished.Sub(res.Started)), end)
+	fmt.Fprintf(p.Writer(), "run %s: %s in %s%s\n", res.Workflow, p.Status(res.Status), out.Duration(res.Finished.Sub(res.Started)), end)
 }
 
 // stepLine is one attempt of one step as the text output shows it.
@@ -183,7 +183,7 @@ func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width int
 	for _, s := range lines {
 		dur, notes := "", []string{}
 		if s.status != out.Skipped {
-			dur = Duration(s.duration)
+			dur = out.Duration(s.duration)
 		}
 		if s.attempts > 1 {
 			notes = append(notes, fmt.Sprintf("attempt %d of %d", s.attempt, s.attempts))
@@ -203,15 +203,4 @@ func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width int
 
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
-}
-
-// Duration formats d short, as DESIGN §2 sets: 0.04s, 2.31s, 4m 12s, 1h 5m.
-func Duration(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%.2fs", d.Seconds())
-	case d < time.Hour:
-		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
-	}
-	return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
 }

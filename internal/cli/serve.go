@@ -18,6 +18,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
+	"github.com/Lipford-Dutch/onq/internal/web"
 )
 
 func init() { Register("serve", runServe) }
@@ -80,7 +81,23 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
 		return exit.Error
 	}
-	srv := &http.Server{Handler: newMux(svc, c.Env.Version), ReadHeaderTimeout: 10 * time.Second}
+	password, _ := sec.Get(webPassword)
+	if !isLoopback(ln.Addr()) {
+		if password == "" {
+			ln.Close()
+			fmt.Fprintf(c.Env.Stderr, "onq: serve listens on %s, beyond this machine, so the web UI needs a password and none is set.\n"+
+				"Set one with: onq secrets set %s (or the variable %s), or listen on 127.0.0.1.\n", ln.Addr(), webPassword, secrets.EnvName(webPassword))
+			return exit.Error
+		}
+	} else {
+		password = "" // loopback: no login
+	}
+	fromServe := &web.Served{DB: db, Service: svc}
+	ui := web.New(web.Options{
+		History: fromServe, Workflows: fromServe, Runner: fromServe, Redactor: fromServe,
+		Password: password, TrustProxy: cfg.TrustProxy,
+	})
+	srv := &http.Server{Handler: newMux(svc, c.Env.Version, ui), ReadHeaderTimeout: 10 * time.Second}
 	svc.Start()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
@@ -121,10 +138,22 @@ func (c *Context) loadSecrets() (secrets.Store, error) {
 	return s, err
 }
 
-// newMux is serve's one router. It holds the webhooks and /healthz; the
-// web UI adds its routes here.
-func newMux(svc *triggers.Service, version string) *http.ServeMux {
+// webPassword is the secret that holds the web UI's password.
+const webPassword = "web_password"
+
+// isLoopback reports whether a listener's address reaches this machine only.
+func isLoopback(a net.Addr) bool {
+	t, ok := a.(*net.TCPAddr)
+	return ok && t.IP.IsLoopback()
+}
+
+// newMux is serve's one router: the webhooks and /healthz, outside the
+// login and the form checks, and the web UI at / for everything else.
+func newMux(svc *triggers.Service, version string, ui http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
+	if ui != nil {
+		mux.Handle("/", ui)
+	}
 	mux.Handle("/hooks/", svc.Hooks())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		h := svc.Health()

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/onq-logo-on-dark.svg">
+  <img alt="OnQ" src="docs/assets/logo/onq-logo.svg" height="48">
+</picture>
+
 # OnQ
 
 Self-hosted workflow automation: when this happens, do that. Workflows are

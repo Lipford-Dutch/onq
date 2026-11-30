@@ -1,0 +1,85 @@
+{{define "layout" -}}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+{{- if .Refresh}}
+<meta http-equiv="refresh" content="{{.Refresh}}">
+{{- end}}
+<title>{{template "title" .}} · OnQ</title>
+<link rel="icon" type="image/svg+xml" href="{{.Icon}}">
+<link rel="stylesheet" href="{{.CSS}}">
+</head>
+<body>
+<header class="app-header">
+  <a class="app-header__brand" href="/">{{mark}}OnQ</a>
+  {{- if not .Bare}}
+  <nav class="app-nav" aria-label="Main">
+    <a href="/"{{if eq .Nav "workflows"}} aria-current="page"{{end}}>Workflows</a>
+    <a href="/runs"{{if eq .Nav "runs"}} aria-current="page"{{end}}>Runs</a>
+  </nav>
+  <span class="app-header__data data"><span class="visually-hidden">Data folder: </span>{{.Data}}</span>
+  {{- if .LoggedIn}}
+  <form class="app-header__logout" method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button class="button button--quiet" type="submit">Log out</button>
+  </form>
+  {{- end}}
+  {{- end}}
+</header>
+<main class="page">
+{{template "main" .}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "status"}}<span class="status status--{{.}}">{{icon (statusIcon .)}}{{.}}</span>{{end}}
+
+{{define "payload"}}<pre tabindex="0">{{range .}}{{if .Class}}<span class="{{.Class}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</pre>{{end}}
+
+
+{{define "chain-small"}}
+<ol class="chain chain--small" aria-label="Steps">
+  {{- range .}}
+  <li class="chain__step{{if .Status}} chain__step--{{.Status}}{{end}}"><span class="chain__marker" role="img" aria-label="{{.Name}}: {{if .Status}}{{.Status}}{{else}}not reached{{end}}"></span></li>
+  {{- end}}
+</ol>
+{{end}}
+
+{{define "runs-table"}}
+<div class="table-wrap">
+<table class="table">
+  <thead>
+    <tr>
+      <th scope="col">Status</th>
+      <th scope="col" class="table__end">Run</th>
+      <th scope="col">Workflow</th>
+      <th scope="col">Steps</th>
+      <th scope="col">Started</th>
+      <th scope="col" class="table__end">Took</th>
+      <th scope="col">Trigger</th>
+    </tr>
+  </thead>
+  <tbody>
+  {{- range .}}
+    <tr>
+      <td>{{template "status" .Status}}</td>
+      <td class="table__end data"><a href="/runs/{{.ID}}">{{.ID}}</a></td>
+      <td><a class="table__name" href="/workflows/{{.Workflow}}">{{.Workflow}}</a></td>
+      <td>{{if .Chain}}{{template "chain-small" .Chain}}{{end}}</td>
+      <td class="data"><time datetime="{{.StartedISO}}">{{.Started}}</time></td>
+      <td class="table__end data">{{.Took}}</td>
+      <td class="muted">{{icon (triggerIcon .Trigger)}}{{.Trigger}}{{if .RerunOf}}, rerun of <a href="/runs/{{.RerunOf}}">{{.RerunOf}}</a>{{end}}</td>
+    </tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+
+{{define "problem"}}
+<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>invalid: <code>onq validate</code> says{{if .Active}}; the earlier version is still active{{end}}</p><ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul></div></div>
+{{end}}
