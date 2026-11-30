@@ -8,7 +8,7 @@ workflow file from a sentence. "Done" for v1 is every row marked v1 in
 `docs/PLAN.md` §3 passing `scripts/accept.sh` on Linux and macOS.
 
 ## Status
-planned, no code yet. Last touched 2026-11-28. `docs/PLAN.md` is a draft: the
+planned, no code yet. Last touched 2026-11-30. `docs/PLAN.md` is a draft: the
 decisions in its §9 are the maintainers' and are not all settled. Issues #1 to #7
 are M0 to M6.
 
@@ -19,6 +19,8 @@ bash scripts/accept.sh   # the acceptance; passes once M0 lands (needs go.mod an
 
 ## Pointers
 - `docs/PLAN.md` — goal, feature matrix, architecture, contract, milestones, open decisions.
+- `docs/DESIGN.md` — how the web UI, the CLI output and the docs look and read:
+  words, statuses, colors, type. Read it before anything a user sees.
 - `docs/RESEARCH.md` — background, with a list of what was and was not checked.
 
 ## Conventions & Gotchas

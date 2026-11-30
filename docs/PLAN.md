@@ -2,6 +2,7 @@
 
 Status: **draft**, no code yet (2026-11-28). Written from the research in `docs/RESEARCH.md`,
 which says what was checked and what was not. Some decisions in §9 are still open.
+`docs/DESIGN.md` sets how the web UI, the CLI output and the docs look and read.
 
 ## 1. Goal
 
@@ -43,7 +44,7 @@ Rules this gives the format (M1):
 | # | Feature | Decision | Milestone | Notes |
 |---|---|---|---|---|
 | 1 | Workflow files: one trigger, ordered steps, inputs taken from the trigger and earlier steps | v1 | M1 | One file per workflow in the data folder |
-| 2 | `validate`: every error named with file, step and field | v1 | M1 | What lets an agent fix its own workflow |
+| 2 | `validate`: every error named with file, step and field | v1 | M1 | What lets an agent fix its own workflow. Error shape in DESIGN §2 |
 | 3 | Steps: HTTP request, shell command | v1 | M1 | |
 | 4 | Conditions: skip a step or stop the run on an expression | v1 | M1 | |
 | 5 | `run`: fire a workflow by hand with a sample payload | v1 | M1 | |
@@ -53,7 +54,7 @@ Rules this gives the format (M1):
 | 9 | Triggers: schedule (cron), webhook, HTTP poll for new items | v1 | M3 | `serve` runs them |
 | 10 | No overlapping runs of one workflow unless it asks for them | v1 | M3 | |
 | 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1 | M4 | The connector story |
-| 12 | Web UI: workflows, runs, a run's steps, re-run | v1 | M5 | Read-mostly; editing stays in files |
+| 12 | Web UI: workflows, runs, a run's steps, re-run | v1 | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests |
 | 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1 | M6 | |
 | 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | Later | | Optional, never required; see §9 |
 | 15 | Own MCP server so an agent can list, validate, run and read runs | Later | | Agents can already write files and call the CLI |
@@ -76,6 +77,7 @@ internal/triggers/    schedule, webhook, poll
 internal/store/       SQLite: runs, step results, poll cursors
 internal/secrets/     named secrets and redaction
 internal/web/         HTTP handlers and templates
+internal/web/static/  onq.css and fonts, embedded with embed.FS
 testdata/             fixture workflows and goldens
 ```
 
@@ -100,6 +102,10 @@ Proposed; versions and fitness are unchecked until M0.
 | `github.com/google/cel-go` | Expressions and conditions. CEL is built to evaluate input it does not trust and always terminates; confirm its current import path in M1 |
 
 HTTP, templates and process execution use the standard library.
+
+One bundled asset that is not a Go module: the Geist and Geist Mono fonts (SIL
+Open Font License), embedded in M5. Their licence text ships beside them and in
+the release archives.
 
 ## 5. Data model
 
@@ -147,6 +153,8 @@ GET  /healthz
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 validation failed, 5 run failed.
 Global flags: `--data <dir>`, `--json`. Config precedence: flag > env > file > default.
+Output follows DESIGN §2 and §7: the four status words, absolute times, short
+durations, and color only on a terminal, never with `NO_COLOR` or `--json`.
 
 ## 7. Milestones
 
@@ -160,7 +168,7 @@ worktree. `Depends on` tells the orchestrator which milestones can run in parall
 | M2 | Run history, retries, secrets | M1 | §3 rows 6–8 |
 | M3 | Triggers and `serve` | M2 | §3 rows 9–10 |
 | M4 | MCP tool step | M1 | §3 row 11 |
-| M5 | Web UI | M2 | §3 row 12 |
+| M5 | Web UI, built to `docs/DESIGN.md` | M2 | §3 row 12 |
 | M6 | Packaging, docs, example workflows | M3, M4, M5 | §3 row 13 |
 
 M4 can run beside M2 and M3; M5 beside M3. Each milestone is a GitHub issue: M0 is
