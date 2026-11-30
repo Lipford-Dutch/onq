@@ -233,9 +233,15 @@ func (f *flaky) Run(_ context.Context, raw any) (any, error) {
 	return map[string]any{"tries": int64(f.tries[key])}, nil
 }
 
-func init() { steps.Register("flaky", &flaky{tries: map[string]int{}}) }
+var flakyKind = &flaky{tries: map[string]int{}}
+
+func init() { steps.Register("flaky", flakyKind) }
 
 func TestRetries(t *testing.T) {
+	// Counts start from zero each time, so -count=2 passes.
+	flakyKind.mu.Lock()
+	flakyKind.tries = map[string]int{}
+	flakyKind.mu.Unlock()
 	cases := []struct {
 		name   string
 		retry  string
