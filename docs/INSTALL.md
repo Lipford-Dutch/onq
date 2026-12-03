@@ -221,7 +221,8 @@ step's input, output, duration and attempts. A workflow's page has a button
 to fire it by hand, and a run's page has Re-run. It does not edit anything:
 where another tool would show an edit button, it shows the file's path.
 
-![The run page](screenshots/run-light.png)
+![The run page](screenshots/run-light.png#only-light)
+![The run page](screenshots/run-dark.png#only-dark)
 
 Who can open it follows one rule:
 

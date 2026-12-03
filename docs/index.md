@@ -6,7 +6,8 @@ steps (an HTTP request, a shell command or an MCP tool call), so a person or
 an agent can write one from a sentence. It is one binary with a run history,
 retries and secrets, and it needs no account, no database server and no model.
 
-![The run page in OnQ's web UI: a failed run of a workflow, with its trigger, each step's status and attempts, and a Re-run button](screenshots/run-light.png)
+![The run page in OnQ's web UI: a failed run of a workflow, with its trigger, each step's status and attempts, and a Re-run button](screenshots/run-light.png#only-light)
+![The run page in OnQ's web UI: a failed run of a workflow, with its trigger, each step's status and attempts, and a Re-run button](screenshots/run-dark.png#only-dark)
 
 The run page: what started the run, each step with its status and attempts,
 and Re-run. Workflows themselves stay files.

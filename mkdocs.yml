@@ -12,6 +12,7 @@ copyright: OnQ is MIT licensed.
 
 theme:
   name: material
+  font: false
   logo: assets/logo/onq-mark.svg
   favicon: assets/app-icon/icon.svg
   icon:
