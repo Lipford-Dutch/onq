@@ -68,6 +68,10 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		return code
 	}
 	defer db.Close()
+	if err := db.ReapOwn(); err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Error
+	}
 	m := mcp.NewManager(cfg.MCPServers, sec)
 	defer m.Close()
 	log := triggers.NewLogger(c.Env.Stderr, secrets.NewRedactor(sec))
@@ -111,7 +115,19 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	go func() {
 		if sig, ok := <-sigs; ok {
 			log.Log("killed", "signal", sig)
+			// Cancelled runs kill their programs and the MCP servers are
+			// stopped before the exit, so nothing is left running behind.
 			svc.Runner().Kill()
+			killed := make(chan struct{})
+			go func() {
+				svc.Runner().Wait()
+				m.Close()
+				close(killed)
+			}()
+			select {
+			case <-killed:
+			case <-time.After(killGrace):
+			}
 			os.Exit(exit.Error)
 		}
 	}()
@@ -123,6 +139,10 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	log.Log("stopped")
 	return code
 }
+
+// killGrace is how long a second signal waits for the cancelled runs'
+// programs and the MCP servers to be killed before serve exits.
+const killGrace = 3 * time.Second
 
 // loadSecrets reads the secrets again, for serve when the file changes.
 func (c *Context) loadSecrets() (secrets.Store, error) {

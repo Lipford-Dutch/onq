@@ -3,6 +3,7 @@ package steps
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -135,6 +136,22 @@ func (h *HTTP) Run(ctx context.Context, raw any) (any, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
+	// A redirect to another host does not get the step's headers: Go drops
+	// Authorization and Cookie there, and an API key in any other header is
+	// as secret.
+	c := *client
+	c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if next.URL.Host != via[0].URL.Host {
+			for _, k := range headerKeys {
+				next.Header.Del(k)
+			}
+		}
+		return nil
+	}
+	client = &c
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

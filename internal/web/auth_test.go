@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -42,7 +43,7 @@ func loginSite(t *testing.T, trustProxy bool) (*httptest.Server, *manualClock) {
 	clock := &manualClock{t: t0}
 	files := []File{{Path: "/data/workflows/w.yaml", Workflow: &workflow.Workflow{Slug: "w", Name: "Dub"}, Active: true}}
 	srv := httptest.NewServer(New(Options{
-		History: &fakeHistory{everyStatus()}, Workflows: fakeWorkflows{files}, Runner: noRunner{},
+		History: &fakeHistory{runs: everyStatus()}, Workflows: fakeWorkflows{files}, Runner: noRunner{},
 		Redactor: secrets.NewRedactor(secrets.Map{}), Now: clock.Now, Password: testPassword, TrustProxy: trustProxy,
 	}))
 	t.Cleanup(srv.Close)
@@ -271,5 +272,53 @@ func TestQueuedRun(t *testing.T) {
 	body = plain(body)
 	if resp.StatusCode != 200 || !strings.Contains(body, "No step has run yet") || !strings.Contains(body, `http-equiv="refresh"`) {
 		t.Errorf("queued run page: %d", resp.StatusCode)
+	}
+}
+
+// TestLockoutCountsTheProxysAddress checks a client cannot dodge the wait by
+// writing its own X-Forwarded-For: the proxy appends the real address, and
+// only that last entry counts.
+func TestLockoutCountsTheProxysAddress(t *testing.T) {
+	srv, _ := loginSite(t, true)
+	c := newClient(srv.URL)
+	var last *http.Response
+	for i := 0; i <= freeTries+1; i++ {
+		made := fmt.Sprintf("198.51.100.%d, 203.0.113.7", i)
+		last, _ = c.logIn(t, "wrong", map[string]string{"X-Forwarded-For": made})
+	}
+	if last.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("a new first address on every try was never made to wait: %d", last.StatusCode)
+	}
+}
+
+// TestLockoutForgets checks the lockout holds a bounded number of addresses.
+func TestLockoutForgets(t *testing.T) {
+	l := &lockout{byIP: map[string]*tries{}}
+	for i := 0; i < maxTracked+50; i++ {
+		l.fail(fmt.Sprint(i), t0.Add(time.Duration(i)*time.Millisecond))
+	}
+	if len(l.byIP) != maxTracked {
+		t.Errorf("%d addresses kept, want %d", len(l.byIP), maxTracked)
+	}
+	if l.byIP["0"] != nil || l.byIP[fmt.Sprint(maxTracked+49)] == nil {
+		t.Error("the oldest address was kept, or the newest dropped")
+	}
+}
+
+// TestRunListsReadNoRunInFull checks the tables of runs take each run's
+// steps from the light query, never a run's stored input and output.
+func TestRunListsReadNoRunInFull(t *testing.T) {
+	h := &fakeHistory{runs: everyStatus()}
+	files := []File{{Path: "/data/workflows/w.yaml", Workflow: &workflow.Workflow{Slug: "w", Name: "Dub"}, Active: true}}
+	srv := httptest.NewServer(New(Options{History: h, Workflows: fakeWorkflows{files}, Runner: noRunner{}, Redactor: secrets.NewRedactor(secrets.Map{})}))
+	defer srv.Close()
+	for _, path := range []string{"/", "/runs", "/workflows/w"} {
+		resp, page := fetch(t, srv.URL+path)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(page, "w") {
+			t.Fatalf("%s: %d", path, resp.StatusCode)
+		}
+	}
+	if n := h.gets.Load(); n != 0 {
+		t.Errorf("the lists read %d runs in full", n)
 	}
 }

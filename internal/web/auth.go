@@ -90,6 +90,9 @@ func (l *lockout) fail(addr string, now time.Time) {
 	}
 	t := l.byIP[addr]
 	if t == nil {
+		if len(l.byIP) >= maxTracked {
+			l.forgetOldest()
+		}
 		t = &tries{}
 		l.byIP[addr] = t
 	}
@@ -104,6 +107,23 @@ func (l *lockout) fail(addr string, now time.Time) {
 	}
 }
 
+// maxTracked caps how many addresses the lockout remembers, so a flood of
+// wrong passwords from made-up addresses cannot grow it without end.
+const maxTracked = 10000
+
+// forgetOldest drops the address whose last wrong password is oldest.
+// Callers hold l.mu.
+func (l *lockout) forgetOldest() {
+	var oldest string
+	var at time.Time
+	for k, t := range l.byIP {
+		if oldest == "" || t.last.Before(at) {
+			oldest, at = k, t.last
+		}
+	}
+	delete(l.byIP, oldest)
+}
+
 func (l *lockout) reset(addr string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -116,17 +136,22 @@ func (s *server) secure(r *http.Request) bool {
 	return r.TLS != nil || (s.TrustProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
 }
 
-// clientAddr is the address wrong passwords are counted by.
+// clientAddr is the address wrong passwords are counted by. Behind a
+// trusted proxy it is the last X-Forwarded-For entry, the one the proxy
+// wrote: everything before it came from the client and can be made up.
 func (s *server) clientAddr(r *http.Request) string {
-	if s.TrustProxy {
-		if f := r.Header.Get("X-Forwarded-For"); f != "" {
-			first, _, _ := strings.Cut(f, ",")
-			return strings.TrimSpace(first)
-		}
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if s.TrustProxy {
+		vals := r.Header.Values("X-Forwarded-For")
+		if len(vals) > 0 {
+			list := strings.Split(vals[len(vals)-1], ",")
+			if ip := net.ParseIP(strings.TrimSpace(list[len(list)-1])); ip != nil {
+				return ip.String()
+			}
+		}
 	}
 	return host
 }

@@ -172,6 +172,19 @@ func (d *DB) migrate() error {
 // every run records the process id of the onq that runs it, and a run whose
 // process no longer exists on this machine cannot finish.
 func (d *DB) reap(now time.Time) error {
+	return d.failRunning(now, func(pid int) bool { return pid != os.Getpid() && !processAlive(pid) })
+}
+
+// ReapOwn marks failed each run still running under this process's own id.
+// serve calls it before it starts any run: such a run was left by an earlier
+// onq that had the same id, which is every restart in a container, where
+// onq is always process 1.
+func (d *DB) ReapOwn() error {
+	return d.failRunning(time.Now(), func(pid int) bool { return pid == os.Getpid() })
+}
+
+// failRunning marks failed each running run whose process id gone accepts.
+func (d *DB) failRunning(now time.Time, gone func(pid int) bool) error {
 	rows, err := d.db.Query(`SELECT id, pid FROM runs WHERE status = 'running'`)
 	if err != nil {
 		return err
@@ -185,7 +198,7 @@ func (d *DB) reap(now time.Time) error {
 			rows.Close()
 			return err
 		}
-		if pid != os.Getpid() && !processAlive(pid) {
+		if gone(pid) {
 			dead = append(dead, id)
 			pids = append(pids, pid)
 		}

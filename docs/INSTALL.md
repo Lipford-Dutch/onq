@@ -291,7 +291,7 @@ and hand the file to Docker; it is never in the image or in a Compose file:
 install -m 0600 /dev/null onq.env
 echo "ONQ_SECRET_WEB_PASSWORD=choose-a-long-password" >> onq.env
 docker build -t onq .
-docker run -d --name onq -p 127.0.0.1:8377:8377 -v onq-data:/data --env-file onq.env onq
+docker run -d --name onq --stop-timeout 45 -p 127.0.0.1:8377:8377 -v onq-data:/data --env-file onq.env onq
 docker cp my-workflow.yaml onq:/data/workflows/
 docker exec onq /onq runs
 printf '%s' "$VALUE" | docker exec -i onq /onq secrets set name
@@ -394,7 +394,8 @@ address.
   Caddy sets the header itself; the nginx block above does; check what your
   tunnel sends.
 - **`X-Forwarded-For`** is read the same way: wrong passwords are counted by
-  the browser's address, not the proxy's.
+  the browser's address, not the proxy's. OnQ takes the last address in the
+  header, the one your proxy wrote; anything before it came from the client.
 - Set `trust_proxy` only when a proxy you control is the one reaching OnQ,
   since anyone who can reach OnQ directly could send these headers. Keep
   OnQ's port closed to the outside.

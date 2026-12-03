@@ -199,6 +199,9 @@ Every step is a map with a `name`, exactly one kind key, and optionally
 | `headers` | map | Response headers, names in lower case: `steps.get.headers["content-type"]`. |
 | `body` | any | Parsed JSON when the response says it is JSON, else text. A response that says it is JSON and is not fails the step. |
 
+Redirects are followed, up to 10. A redirect to another host is sent
+without the step's `headers`, since they often hold a key.
+
 A response body over 10 MiB fails the step. A request that cannot be sent
 (bad host, refused connection) always fails the step.
 
@@ -224,6 +227,19 @@ variable in braces must be written `$${VAR}`, or `$VAR` without braces:
 ```text
 shell: echo "$${S%%/*} $S"     # the shell sees: echo "${S%%/*} $S"
 ```
+
+A value in a `shell` line becomes part of the line, so the shell reads it
+as code. Never put `${trigger...}`, a step's output or anything else from
+outside in the line itself: a webhook body of `"; id; "` would run `id`.
+Pass it through `env` and let the shell read the variable, quoted:
+
+```text
+shell: echo "hello $NAME"
+env:
+  NAME: ${trigger.body.name}
+```
+
+`argv` has no such trap: each value is one argument, whatever it holds.
 
 The program inherits OnQ's environment, except the `ONQ_SECRET_*`
 variables: pass a secret explicitly through `env`. More than 1 MiB on either
@@ -470,7 +486,9 @@ onq serve [--listen <addr>]   default: listen in config.yaml, else 127.0.0.1:837
   already going finishes on the version it started with. An edit that
   does not validate is logged, and the last good version keeps running. A
   removed file stops its trigger. A change to the secrets file is read
-  too; a change to `config.yaml` needs a restart.
+  too, by workflows and by MCP servers (a server whose secret changed is
+  started again on its next call). Two things need a restart: a change to
+  `config.yaml`, and a new `web_password`.
 - Runs it starts go into the same history as `onq run`, with the same
   redaction, and `onq runs`, `show` and `rerun` work beside it. One
   `serve` owns a data folder: a second refuses to start and names the
@@ -497,7 +515,7 @@ time=2026-11-30T09:00:00.470Z event=finished workflow=new-lead run=12 status=ok 
 | `max_runs` | `8` | How many runs execute at once, across every workflow; more wait their turn. |
 | `max_queue` | `100` | How many firings of one workflow may wait with `overlap: queue`. |
 | `shutdown_grace` | `30s` | How long running steps get to finish when `serve` is stopped. |
-| `trust_proxy` | `false` | Set it when a proxy or tunnel in front of `serve` sets `X-Forwarded-Proto` and `X-Forwarded-For`: the web UI then marks its cookies `Secure` when the proxy says the browser used HTTPS, and counts wrong passwords by the browser's address. It needs `web_password`: `serve` refuses to start with `trust_proxy` and no password. |
+| `trust_proxy` | `false` | Set it when a proxy or tunnel in front of `serve` sets `X-Forwarded-Proto` and `X-Forwarded-For`: the web UI then marks its cookies `Secure` when the proxy says the browser used HTTPS, and counts wrong passwords by the last address in `X-Forwarded-For`, the one the proxy wrote. It needs `web_password`: `serve` refuses to start with `trust_proxy` and no password. |
 
 ### The web UI and its password
 

@@ -185,6 +185,11 @@ func TestAttemptsStored(t *testing.T) {
 	if run.Started.Location() != time.UTC || run.Finished.IsZero() {
 		t.Errorf("started %v finished %v", run.Started, run.Finished)
 	}
+	// The chain of a run list is one entry per step: its last attempt.
+	chain, err := db.Chain(res.ID)
+	if err != nil || len(chain) != 1 || chain[0] != (StepStatus{Name: "a", Kind: "command", Status: out.Failed}) {
+		t.Errorf("chain %+v, %v", chain, err)
+	}
 }
 
 func TestTruncated(t *testing.T) {
@@ -321,6 +326,14 @@ func TestDeadRunIsFailed(t *testing.T) {
 	}
 	if runs[0].Status != out.Running {
 		t.Errorf("a run of a live process was reaped: %+v", runs[0])
+	}
+	// A serve that starts with this process id (always 1 in a container)
+	// cannot have a run yet, so one recorded under it is left over.
+	if err := db.ReapOwn(); err != nil {
+		t.Fatal(err)
+	}
+	if runs, _ = db.Runs("w", 10); runs[0].Status != out.Failed || runs[0].Finished.IsZero() {
+		t.Errorf("a run left under this process id was not reaped: %+v", runs[0])
 	}
 }
 
