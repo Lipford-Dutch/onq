@@ -1,0 +1,8 @@
+name: Value in a shell line
+on:
+  webhook:
+    path: /hooks/greet
+steps:
+  - name: greet
+    command:
+      shell: echo "hello ${trigger.body.name}"

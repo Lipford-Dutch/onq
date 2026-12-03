@@ -229,9 +229,10 @@ shell: echo "$${S%%/*} $S"     # the shell sees: echo "${S%%/*} $S"
 ```
 
 A value in a `shell` line becomes part of the line, so the shell reads it
-as code. Never put `${trigger...}`, a step's output or anything else from
-outside in the line itself: a webhook body of `"; id; "` would run `id`.
-Pass it through `env` and let the shell read the variable, quoted:
+as code: a webhook body of `"; id; "` would run `id`. So `onq validate`
+refuses a `shell` line that holds a `${...}` reading `trigger`, `steps`,
+`response` or `secrets`. Pass the value through `env` and let the shell
+read the variable, quoted:
 
 ```text
 shell: echo "hello $NAME"
