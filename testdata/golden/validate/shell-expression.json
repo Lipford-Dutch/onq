@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["shell-expression.yaml"],"errors":[{"file":"shell-expression.yaml","step":"greet","field":"command.shell","line":8,"message":"a shell line takes no ${...} value: the shell would run it as code. Put the value in env (env: {NAME: ${...}}) and read \"$NAME\" in the line; a shell variable in braces is written $${NAME}"}]}

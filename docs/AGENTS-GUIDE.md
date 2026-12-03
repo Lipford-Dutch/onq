@@ -174,9 +174,9 @@ Test with `{"item": {"name": "v1.2.3", "html_url": "https://github.com/cli/cli/r
 - `trigger` and an `http` body are not checked until a run; test with a
   payload shaped like the real one.
 - A shell variable is `$VAR` or `$${VAR}`; a bare `${...}` is an OnQ expression.
-- Never write `${trigger...}` or a step's output inside a `shell` line: the
-  shell runs it as code. Use `argv`, or put the value in `env` and read
-  `"$NAME"` in the line.
+- `${trigger...}`, a step's output or a secret inside a `shell` line does not
+  validate: the shell would run it as code. Use `argv`, or put the value in
+  `env` and read `"$NAME"` in the line.
 - A step that was skipped has no output; do not read it later without the
   same `if`.
 - `onq mcp list <server>` shows a tool's arguments; `onq validate --online`
