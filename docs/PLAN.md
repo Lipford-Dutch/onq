@@ -1,6 +1,6 @@
 # OnQ — Build Plan
 
-Status: **draft**; M0 to M6 are built (2026-11-30), so v1 is complete and not yet tagged:
+Status: **draft**; M0 to M6 are built (2026-11-30), so v1 is complete and released as v0.1.0 (2026-12-03):
 the workflow format, run history, retries, secrets, triggers and `serve` are fixed in `docs/FORMAT.md`. M5's web UI
 is mounted on `serve`. Written from the research in
 `docs/RESEARCH.md`, which says what was checked and what was not. The decisions in §9

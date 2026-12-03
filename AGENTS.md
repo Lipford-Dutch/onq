@@ -28,12 +28,11 @@ M6 built: `scripts/build-release.sh`, `.github/workflows/release.yml`, the
 `Dockerfile`, `deploy/` (compose and systemd), `examples/`, `docs/INSTALL.md`,
 `docs/AGENTS-GUIDE.md`, `CHANGELOG.md` and a README for visitors; `accept.sh`
 checks the examples, the yaml and links in the docs and a host release build.
-**v1 complete, not yet tagged.** To release, the maintainers, from a clean
-`main` whose CI is green: `git tag v0.1.0 && git push --tags`. The release
-workflow runs `accept.sh` on Linux and macOS, builds the four archives, and
-publishes them with `checksums.txt`. Then move the `0.1.0` entry in
-`CHANGELOG.md` out of "unreleased".
-Last touched 2026-11-30.
+**v0.1.0 is released** (tagged 2026-12-03). A release is a tag by the
+maintainers from a clean `main` whose CI is green: the release workflow runs
+`accept.sh` on Linux and macOS, builds the four archives, and publishes them
+with `checksums.txt`. Date the version's entry in `CHANGELOG.md` first.
+Last touched 2026-12-03.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
 

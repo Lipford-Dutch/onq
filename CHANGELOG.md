@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-03)
 
 The first version.
 
@@ -26,6 +26,13 @@ The first version.
   behind a login whenever `web_password` is set, on any address; open only
   on a loopback address with no password; and `serve` refuses to start on
   another address, or with `trust_proxy`, without one.
+- The run list filters by status and by workflow, each run shows its steps
+  as a chain, and a workflow can be fired by hand from its page.
+- `onq validate` refuses a `shell` line that holds a value from the trigger,
+  an earlier step or a secret; pass it through `env` instead.
+- A request that is redirected to another host is followed without the
+  step's headers, so a secret header never reaches a host it was not
+  written for.
 - Release archives for Linux and macOS on amd64 and arm64 with checksums, a
   Dockerfile and Compose file, a systemd unit, an install guide, a guide for
   agents and eight example workflows.
