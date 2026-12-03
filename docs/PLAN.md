@@ -412,7 +412,8 @@ The maintainers' decisions. None is open.
      address each try waits 1s, doubling, at most 5 minutes, so the right
      password is never locked out for good. `trust_proxy: true` in
      `config.yaml` takes `X-Forwarded-Proto` (for the cookies' `Secure`) and
-     `X-Forwarded-For` (for counting wrong passwords) from a proxy in front.
+     `X-Forwarded-For` (for counting wrong passwords; its last entry, the
+     one the proxy wrote) from a proxy in front.
    - The pages use the maintainers' delivered components and assets: the
      component stylesheet, the Lucide icons inline, the logo mark in the
      header and the app icon as favicon. Light and dark follow the system;

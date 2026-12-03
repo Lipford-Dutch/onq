@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +24,10 @@ import (
 
 // fakeHistory holds runs in memory, unredacted, so a test can show the
 // pages redact on their own.
-type fakeHistory struct{ runs []store.Run }
+type fakeHistory struct {
+	runs []store.Run
+	gets atomic.Int32 // how many runs were read in full
+}
 
 func (h *fakeHistory) List(f store.Filter) ([]store.Run, error) {
 	var got []store.Run
@@ -39,7 +43,25 @@ func (h *fakeHistory) List(f store.Filter) ([]store.Run, error) {
 	return got, nil
 }
 
+func (h *fakeHistory) Chain(id int64) ([]store.StepStatus, error) {
+	var chain []store.StepStatus
+	for _, r := range h.runs {
+		if r.ID != id {
+			continue
+		}
+		for _, a := range r.Steps {
+			if n := len(chain); n > 0 && chain[n-1].Name == a.Name && a.Attempt > 1 {
+				chain[n-1] = store.StepStatus{Name: a.Name, Kind: a.Kind, Status: a.Status}
+			} else {
+				chain = append(chain, store.StepStatus{Name: a.Name, Kind: a.Kind, Status: a.Status})
+			}
+		}
+	}
+	return chain, nil
+}
+
 func (h *fakeHistory) Get(id int64) (*store.Run, error) {
+	h.gets.Add(1)
 	for _, r := range h.runs {
 		if r.ID == id {
 			return &r, nil
@@ -63,7 +85,7 @@ var t0 = time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 func fakeSite(t *testing.T, sec secrets.Map, runs []store.Run, files []File) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(New(Options{
-		History: &fakeHistory{runs}, Workflows: fakeWorkflows{files}, Runner: noRunner{},
+		History: &fakeHistory{runs: runs}, Workflows: fakeWorkflows{files}, Runner: noRunner{},
 		Redactor: secrets.NewRedactor(sec), Now: func() time.Time { return t0.Add(4 * time.Second) },
 	}))
 	t.Cleanup(srv.Close)

@@ -235,6 +235,9 @@ func (s *Service) Scan() {
 			s.sec = sec
 			s.mu.Unlock()
 			s.runner.SetSecrets(sec)
+			if s.opts.MCP != nil {
+				s.opts.MCP.SetSecrets(sec)
+			}
 			s.log.SetRedactor(secrets.NewRedactor(sec))
 			s.log.Log("secrets-reloaded")
 			force = true

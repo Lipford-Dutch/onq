@@ -15,6 +15,9 @@ services:
       #   RUNTIME: alpine:3.22
     image: onq:local
     restart: unless-stopped
+    # Longer than shutdown_grace (30s by default), so runs in progress can
+    # finish or be recorded as stopped before Docker kills the container.
+    stop_grace_period: 45s
     ports:
       # Localhost only. To reach OnQ from elsewhere put a reverse proxy or a
       # tunnel in front of it; see docs/INSTALL.md.

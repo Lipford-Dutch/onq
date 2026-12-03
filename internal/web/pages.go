@@ -101,9 +101,9 @@ func (s *server) runRow(r store.Run) runRow {
 // steps; a run that cannot be read shows without one.
 func (s *server) tableRow(r store.Run) runRow {
 	row := s.runRow(r)
-	if full, err := s.History.Get(r.ID); err == nil {
-		for _, v := range s.stepViews(full.Steps) {
-			row.Chain = append(row.Chain, chainStep{Name: v.Name, Kind: v.Kind, Status: v.Status})
+	if chain, err := s.History.Chain(r.ID); err == nil {
+		for _, st := range chain {
+			row.Chain = append(row.Chain, chainStep{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Status: status(st.Status)})
 		}
 	}
 	return row

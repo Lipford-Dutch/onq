@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -54,11 +56,11 @@ type Manager struct {
 	StartTimeout time.Duration // a server must finish starting within this; 0 means DefaultStartTimeout
 
 	servers map[string]config.MCPServer
-	secrets secrets.Store
 
-	mu     sync.Mutex
-	conns  map[string]*conn
-	closed bool
+	mu      sync.Mutex
+	secrets secrets.Store
+	conns   map[string]*conn
+	closed  bool
 }
 
 // NewManager returns a Manager for the given servers. Nothing starts until
@@ -83,6 +85,59 @@ func FromContext(ctx context.Context) *Manager {
 	return m
 }
 
+// store returns the secrets in use.
+func (m *Manager) store() secrets.Store {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.secrets
+}
+
+// SetSecrets replaces the secrets, for serve when the secrets file changes.
+// A server whose settings read a secret that changed is started again with
+// the new value the next time a step needs it.
+func (m *Manager) SetSecrets(store secrets.Store) {
+	if store == nil {
+		store = secrets.FromEnv(nil)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	old := m.secrets
+	m.secrets = store
+	for _, c := range m.conns {
+		if expanded(c.cfg, old.Get) != expanded(c.cfg, store.Get) {
+			c.stale.Store(true)
+		}
+	}
+}
+
+// expanded is every setting of a server that may hold a secret, with the
+// secrets filled in, as one text to compare.
+func expanded(s config.MCPServer, get func(string) (string, bool)) string {
+	var b strings.Builder
+	add := func(v string) {
+		x, err := config.Expand(v, get)
+		if err != nil {
+			x = "\x00" + err.Error()
+		}
+		b.WriteString(x)
+		b.WriteByte(0)
+	}
+	add(s.Dir)
+	add(s.URL)
+	for _, v := range s.Command {
+		add(v)
+	}
+	for _, k := range sortedKeys(s.Env) {
+		add(k)
+		add(s.Env[k])
+	}
+	for _, k := range sortedKeys(s.Headers) {
+		add(k)
+		add(s.Headers[k])
+	}
+	return b.String()
+}
+
 // Names returns the configured server names, sorted.
 func (m *Manager) Names() []string {
 	names := make([]string, 0, len(m.servers))
@@ -102,10 +157,11 @@ func (m *Manager) Server(name string) (config.MCPServer, bool) {
 // MissingSecrets returns the secrets a server refers to that are not defined.
 func (m *Manager) MissingSecrets(name string) []string {
 	var missing []string
+	store := m.store()
 	for _, v := range serverValues(m.servers[name]) {
 		names, _ := config.SecretNames(v)
 		for _, n := range names {
-			if _, ok := m.secrets.Get(n); !ok && !contains(missing, n) {
+			if _, ok := store.Get(n); !ok && !contains(missing, n) {
 				missing = append(missing, n)
 			}
 		}
@@ -189,12 +245,21 @@ func (m *Manager) Close() error {
 
 // do runs f on a live session for server, starting it when needed. When f
 // fails because the server went away, the session is dropped so the next
-// call starts it again. what names the operation in errors.
-func (m *Manager) do(ctx context.Context, server, what string, f func(*sdk.ClientSession) error) error {
+// call starts it again. what names the operation in errors. An error never
+// carries a secret: a failed request names its URL, and a server that
+// exits may have printed anything.
+func (m *Manager) do(ctx context.Context, server, what string, f func(*sdk.ClientSession) error) (err error) {
+	defer func() {
+		if err != nil {
+			err = errors.New(secrets.NewRedactor(m.store()).String(err.Error()))
+		}
+	}()
 	c, err := m.conn(server)
 	if err != nil {
 		return err
 	}
+	c.calls.Add(1)
+	defer c.calls.Add(-1)
 	cs, proc, err := c.live(ctx, m)
 	if err != nil {
 		return err
@@ -205,8 +270,9 @@ func (m *Manager) do(ctx context.Context, server, what string, f func(*sdk.Clien
 	}
 	if ctx.Err() != nil {
 		// A stdio server may still be working on the call; stop it so nothing
-		// is left behind. It starts again on the next call.
-		if proc != nil {
+		// is left behind. It starts again on the next call. Not while another
+		// run's call is in progress on it: serve shares one server between runs.
+		if proc != nil && c.calls.Load() == 1 {
 			c.drop(cs, false)
 		}
 		return fmt.Errorf("stopped: %v", context.Cause(ctx))
@@ -247,6 +313,9 @@ type conn struct {
 	name string
 	cfg  config.MCPServer
 
+	calls atomic.Int32 // calls in progress
+	stale atomic.Bool  // a secret it reads changed: start again before the next call
+
 	mu      sync.Mutex // held while starting or stopping
 	session *sdk.ClientSession
 	proc    *process
@@ -257,15 +326,16 @@ type conn struct {
 func (c *conn) live(ctx context.Context, m *Manager) (*sdk.ClientSession, *process, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.session != nil && (c.proc == nil || !c.proc.exited()) {
+	stale := c.stale.Swap(false)
+	if c.session != nil && !stale && (c.proc == nil || !c.proc.exited()) {
 		return c.session, c.proc, nil
 	}
-	c.shutdown(false)
+	c.shutdown(stale)
 	timeout := m.StartTimeout
 	if timeout <= 0 {
 		timeout = DefaultStartTimeout
 	}
-	cs, proc, err := c.connect(ctx, m.secrets, timeout)
+	cs, proc, err := c.connect(ctx, m.store(), timeout)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -425,20 +495,35 @@ func (c *conn) httpTransport(get func(string) (string, bool)) (sdk.Transport, er
 	}
 	return &sdk.StreamableClientTransport{
 		Endpoint:             u,
-		HTTPClient:           &http.Client{Transport: headerTransport{headers}},
+		HTTPClient:           &http.Client{Transport: headerTransport{headers, hostOf(u)}},
 		DisableStandaloneSSE: true,
 	}, nil
 }
 
-// headerTransport adds fixed headers to every request.
-type headerTransport struct{ headers http.Header }
+// headerTransport adds fixed headers to every request to the server's own
+// host. A redirect to another host does not get them: they hold secrets.
+type headerTransport struct {
+	headers http.Header
+	host    string
+}
 
 func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	for k, v := range t.headers {
-		r.Header[k] = v
+	if r.URL.Host == t.host {
+		r = r.Clone(r.Context())
+		for k, v := range t.headers {
+			r.Header[k] = v
+		}
 	}
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+// hostOf is the host and port of a URL, or "" when it does not parse.
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
 }
 
 // process is a running stdio server.

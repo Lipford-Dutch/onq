@@ -18,7 +18,8 @@ import (
 // History reads stored runs. *store.DB satisfies it.
 type History interface {
 	List(store.Filter) ([]store.Run, error)
-	Get(id int64) (*store.Run, error) // store.ErrNotFound when there is none
+	Get(id int64) (*store.Run, error)           // store.ErrNotFound when there is none
+	Chain(id int64) ([]store.StepStatus, error) // the steps a run reached, without their input and output
 }
 
 // Workflows lists the workflow files in the data folder.

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -233,5 +234,98 @@ func TestMissingSecrets(t *testing.T) {
 	_, err := m.Call(context.Background(), "s", "echo", nil)
 	if err == nil || !strings.Contains(err.Error(), `secret "gone" is not defined`) {
 		t.Errorf("error %v", err)
+	}
+}
+
+// TestSetSecrets checks a changed secret reaches a server already in use,
+// and a secret added later stops being missing.
+func TestSetSecrets(t *testing.T) {
+	fake := &mcpfake.Fake{}
+	ts := httptest.NewServer(fake.Handler())
+	defer ts.Close()
+	srv := config.MCPServer{URL: ts.URL, Headers: map[string]string{mcpfake.TokenHeader: "${secrets.fake_token}"}}
+	m := NewManager(map[string]config.MCPServer{"remote": srv}, secrets.FromEnv(nil))
+	defer m.Close()
+	if got := m.MissingSecrets("remote"); len(got) != 1 {
+		t.Fatalf("missing %v", got)
+	}
+	ctx := context.Background()
+	for _, token := range []string{"first-token-11", "second-token-22"} {
+		m.SetSecrets(secrets.FromEnv([]string{"ONQ_SECRET_FAKE_TOKEN=" + token}))
+		if got := m.MissingSecrets("remote"); len(got) != 0 {
+			t.Errorf("still missing %v", got)
+		}
+		if res, err := m.Call(ctx, "remote", "needs_header", nil); err != nil || res.IsError {
+			t.Fatalf("needs_header: %+v, %v", res, err)
+		}
+		if fake.LastToken() != token {
+			t.Errorf("the server saw %q, want %q", fake.LastToken(), token)
+		}
+	}
+}
+
+// TestErrorsHideSecrets checks a failed request, which names its URL, does
+// not print a secret the URL holds.
+func TestErrorsHideSecrets(t *testing.T) {
+	ts := httptest.NewServer(http.NotFoundHandler())
+	url := ts.URL
+	ts.Close() // nothing listens there now
+	store := secrets.FromEnv([]string{"ONQ_SECRET_KEY=s3cret-value-91"})
+	m := NewManager(map[string]config.MCPServer{"s": {URL: url + "/mcp?key=${secrets.key}"}}, store)
+	defer m.Close()
+	_, err := m.Tools(context.Background(), "s")
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("error %v", err)
+	}
+}
+
+// TestHeadersStayOnTheServersHost checks a redirect to another host is not
+// sent the configured headers.
+func TestHeadersStayOnTheServersHost(t *testing.T) {
+	var got string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization") + r.Header.Get("X-Key")
+	}))
+	defer other.Close()
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Key") != "k" {
+			t.Error("the server's own host did not get the header")
+		}
+		http.Redirect(w, r, other.URL, http.StatusFound)
+	}))
+	defer first.Close()
+	c := &http.Client{Transport: headerTransport{http.Header{"Authorization": {"Bearer b"}, "X-Key": {"k"}}, hostOf(first.URL)}}
+	resp, err := c.Get(first.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got != "" {
+		t.Errorf("another host was sent %q", got)
+	}
+}
+
+// TestCancelLeavesAnotherRunsCall checks a stopped call does not kill a
+// stdio server while another call on it is in progress.
+func TestCancelLeavesAnotherRunsCall(t *testing.T) {
+	srv, _ := stdioServer(t)
+	m := NewManager(map[string]config.MCPServer{"s": srv}, nil)
+	defer m.Close()
+	if _, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "up"}); err != nil {
+		t.Fatal(err)
+	}
+	long := make(chan error, 1)
+	go func() {
+		_, err := m.Call(context.Background(), "s", "sleep", map[string]any{"seconds": 2})
+		long <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := m.Call(ctx, "s", "sleep", map[string]any{"seconds": 30}); err == nil || !strings.HasPrefix(err.Error(), "stopped: ") {
+		t.Fatalf("error %v", err)
+	}
+	if err := <-long; err != nil {
+		t.Errorf("the other call failed: %v", err)
 	}
 }

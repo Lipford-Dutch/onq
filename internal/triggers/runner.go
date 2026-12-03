@@ -269,3 +269,6 @@ func (r *Runner) Stop(grace time.Duration) {
 
 // Kill cancels every run at once, for a second signal.
 func (r *Runner) Kill() { r.cancel() }
+
+// Wait returns when every run has ended.
+func (r *Runner) Wait() { r.wg.Wait() }

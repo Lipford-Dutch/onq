@@ -334,6 +334,36 @@ func (d *DB) Get(id int64) (*Run, error) {
 	return &r, rows.Err()
 }
 
+// StepStatus is how one step of a run ended: its last attempt.
+type StepStatus struct {
+	Name, Kind, Status string
+}
+
+// Chain returns the steps a run reached, in order, each with the status of
+// its last attempt. It reads no input or output, so a list of runs can show
+// every run's steps without loading megabytes it does not show.
+func (d *DB) Chain(id int64) ([]StepStatus, error) {
+	rows, err := d.db.Query(`SELECT step, kind, status, attempt FROM step_results WHERE run_id = ? ORDER BY seq`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var chain []StepStatus
+	for rows.Next() {
+		var st StepStatus
+		var attempt int
+		if err := rows.Scan(&st.Name, &st.Kind, &st.Status, &attempt); err != nil {
+			return nil, err
+		}
+		if n := len(chain); n > 0 && chain[n-1].Name == st.Name && attempt > 1 {
+			chain[n-1] = st
+		} else {
+			chain = append(chain, st)
+		}
+	}
+	return chain, rows.Err()
+}
+
 type scanner interface{ Scan(...any) error }
 
 func scanRun(s scanner) (Run, error) {

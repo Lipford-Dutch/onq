@@ -148,3 +148,33 @@ func TestRegistry(t *testing.T) {
 	}()
 	Register("http", &HTTP{})
 }
+
+// TestHTTPRedirectKeepsHeadersOnTheSameHostOnly checks a redirect to another
+// host does not carry the step's headers, which may hold a secret.
+func TestHTTPRedirectKeepsHeadersOnTheSameHostOnly(t *testing.T) {
+	seen := map[string]string{}
+	record := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { seen[name] = r.Header.Get("X-Api-Key") }
+	}
+	other := httptest.NewServer(record("other"))
+	defer other.Close()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/away", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) })
+	mux.HandleFunc("/near", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/here", http.StatusFound) })
+	mux.HandleFunc("/here", record("same"))
+	first := httptest.NewServer(mux)
+	defer first.Close()
+	h := &HTTP{MaxBody: 1024}
+	for _, path := range []string{"/away", "/near"} {
+		in := map[string]any{"url": first.URL + path, "headers": map[string]any{"X-Api-Key": "k-123"}}
+		if _, err := h.Run(context.Background(), in); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	if seen["other"] != "" {
+		t.Errorf("another host was sent the header: %q", seen["other"])
+	}
+	if seen["same"] != "k-123" {
+		t.Errorf("the same host lost the header: %q", seen["same"])
+	}
+}
