@@ -58,7 +58,9 @@
     <tr>
       <th scope="col">Status</th>
       <th scope="col" class="table__end">Run</th>
+      {{- if not .HideWorkflow}}
       <th scope="col">Workflow</th>
+      {{- end}}
       <th scope="col">Steps</th>
       <th scope="col">Started</th>
       <th scope="col" class="table__end">Took</th>
@@ -66,15 +68,17 @@
     </tr>
   </thead>
   <tbody>
-  {{- range .}}
+  {{- range .Runs}}
     <tr>
       <td>{{template "status" .Status}}</td>
-      <td class="table__end data"><a href="/runs/{{.ID}}">{{.ID}}</a></td>
+      <td class="table__end data"><a href="/runs/{{.ID}}">#{{.ID}}</a></td>
+      {{- if not $.HideWorkflow}}
       <td><a class="table__name" href="/workflows/{{.Workflow}}">{{.Workflow}}</a></td>
+      {{- end}}
       <td>{{if .Chain}}{{template "chain-small" .Chain}}{{end}}</td>
-      <td class="data"><time datetime="{{.StartedISO}}">{{.Started}}</time></td>
+      <td class="data table__time"><time datetime="{{.StartedISO}}">{{.Started}}</time></td>
       <td class="table__end data">{{.Took}}</td>
-      <td class="muted">{{icon (triggerIcon .Trigger)}}{{.Trigger}}{{if .RerunOf}}, rerun of <a href="/runs/{{.RerunOf}}">{{.RerunOf}}</a>{{end}}</td>
+      <td class="muted">{{icon (triggerIcon .Trigger)}}{{.Trigger}}{{if .RerunOf}}, rerun of <a href="/runs/{{.RerunOf}}">#{{.RerunOf}}</a>{{end}}</td>
     </tr>
   {{- end}}
   </tbody>

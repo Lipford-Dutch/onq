@@ -262,7 +262,11 @@ code { font-size: 12px; line-height: 16px; }
 .payload__label > span { display: inline-flex; align-items: center; gap: var(--space-1); }
 .payload pre { margin: 0; padding: var(--space-3); overflow-x: auto; font-size: 12px; line-height: 18px; }
 .payload .k { color: var(--ink-muted); }
-.redacted { color: var(--ink-muted); }
+.payload .s { color: var(--ok); }
+.payload .n { color: var(--running); }
+.payload .b { color: var(--cue-text); }
+.payload .c { color: var(--ink-muted); font-style: italic; }
+.redacted { color: var(--ink-muted); background: var(--surface-200); padding: 0 4px; border-radius: var(--radius-sm); }
 
 /* Where another tool would offer an edit, OnQ shows the file. */
 .file-path { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-200); font: 400 12px/16px var(--font-mono); }
@@ -304,11 +308,47 @@ code { font-size: 12px; line-height: 16px; }
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
 .table__slug { display: block; color: var(--ink-muted); }
+.table__time { font-weight: 400; color: var(--ink-muted); }
+a.table__time { text-decoration-color: var(--line); }
+a.table__time:hover { color: var(--ink); text-decoration-color: var(--ink); }
 .table td.table__wrap { white-space: normal; }
 .table .status .icon, .table .chain .icon { margin-right: 0; color: inherit; }
-.cell-run { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.page-heading__summary { color: var(--ink); font-weight: 500; }
+.page-heading__action { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-1); flex: none; }
+.page-heading__action .hint { text-align: right; }
+.trigger { display: inline-flex; align-items: center; gap: var(--space-1); }
+.trigger .icon { margin-right: 0; color: var(--ink-muted); }
+.trigger__kind { color: var(--ink-muted); font-size: 12px; line-height: 16px; font-weight: 500; }
+.trigger__detail { color: var(--ink); }
+.cell-run { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-2); }
 .chain-wrap { overflow-x: auto; padding: var(--space-1) 0; }
+.chain--labeled .chain__step + .chain__step::before { width: var(--space-4); margin: 0 var(--space-1); }
+.chain__node {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  padding: 2px var(--space-2) 2px 2px; border-radius: var(--radius-md);
+  color: var(--ink); text-decoration: none;
+  transition: background-color var(--motion);
+}
+a.chain__node:hover { background: var(--surface-200); }
+.chain__label { font: 500 12px/16px var(--font-mono); white-space: nowrap; }
+.chain__step--trigger .chain__label { margin-left: var(--space-2); color: var(--ink-muted); font-family: var(--font-sans); }
+.step { scroll-margin-top: var(--space-4); }
+.step:target { background: var(--surface-200); }
+.step__cond {
+  padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface-200); color: var(--ink-muted); font-weight: 400;
+}
+.step__summary { margin-top: var(--space-1); color: var(--ink-muted); font-weight: 400; overflow-wrap: anywhere; }
 .step--pending .step__name, .step--pending .step__kind { color: var(--ink-muted); }
+.workflow-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--space-6); align-items: start; }
+.workflow-main { min-width: 0; display: grid; gap: var(--space-6); }
+.workflow-side { min-width: 0; }
+.panel {
+  padding: var(--space-4);
+  background: var(--surface-panel);
+  border: 1px solid var(--line); border-radius: var(--radius-lg);
+}
+.workflow-side textarea { min-height: 5em; }
 .problem ul { margin: var(--space-1) 0 0; padding: 0; list-style: none; font: 400 12px/18px var(--font-mono); }
 .problem p + ul { margin-top: var(--space-2); }
 .problem__body { min-width: 0; overflow-wrap: anywhere; }
@@ -346,7 +386,23 @@ textarea {
 textarea[aria-invalid="true"] { border-color: var(--failed); }
 .hint { color: var(--ink-muted); font-size: 12px; line-height: 16px; }
 .field-error { color: var(--failed); font: 400 12px/18px var(--font-mono); overflow-wrap: anywhere; }
-.filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.filters__form { display: inline-flex; align-items: center; gap: var(--space-2); }
+.segmented {
+  display: inline-flex; align-items: center;
+  background: var(--surface-panel);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.segmented__item {
+  display: inline-flex; align-items: center; height: 30px; padding: 0 var(--space-3);
+  color: var(--ink-muted); font: 500 13px/1 var(--font-sans); text-decoration: none;
+  border-right: 1px solid var(--line);
+  transition: background-color var(--motion), color var(--motion);
+}
+.segmented__item:last-child { border-right: 0; }
+.segmented__item:hover { background: var(--surface-200); color: var(--ink); }
+.segmented__item--active { background: var(--surface-300); color: var(--ink); font-weight: 600; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 
 /* Paging through runs. */
@@ -361,8 +417,13 @@ textarea[aria-invalid="true"] { border-color: var(--failed); }
 }
 .login > * + * { margin-top: var(--space-4); }
 .login input { width: 100%; }
+.login__submit { width: 100%; }
 .app-header__logout { margin: 0; }
 .app-header__data + .app-header__logout { margin-left: var(--space-2); }
+
+@media (max-width: 900px) {
+  .workflow-grid { grid-template-columns: 1fr; }
+}
 
 /* Narrow screens: a phone at 360px. */
 @media (max-width: 640px) {
@@ -372,6 +433,8 @@ textarea[aria-invalid="true"] { border-color: var(--failed); }
   .app-header__data + .app-header__logout { margin-left: auto; }
   .page { padding: var(--space-4); }
   .page-heading { flex-direction: column; }
+  .page-heading__action { align-items: flex-start; }
+  .page-heading__action .hint { text-align: left; }
   h1 { font-size: 22px; line-height: 28px; }
   .step__facts { margin-left: 0; }
   .payload pre { max-height: 20em; }

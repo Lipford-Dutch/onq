@@ -12,34 +12,43 @@
         <span class="data">{{icon "timer"}}{{if eq .Run.Status "running"}}running for {{else}}took {{end}}{{.Run.Took}}</span>
       </div>
     </div>
-    <form method="post" action="/runs/{{.Run.ID}}/rerun">
-      <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <button class="button button--primary" type="submit">{{icon "rotate-cw"}}Re-run</button>
-    </form>
+    <div class="page-heading__action">
+      <form method="post" action="/runs/{{.Run.ID}}/rerun">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button class="button button--primary" type="submit">{{icon "rotate-cw"}}Re-run</button>
+      </form>
+      <p class="hint">Uses stored payload (secrets stay redacted).</p>
+    </div>
   </div>
 </div>
-<p class="hint">Re-run starts a new run with this run's stored payload; secret values in it were stored redacted and stay so.</p>
 
 {{- if .Error}}
 <div class="problem">{{icon "triangle-alert"}}<div class="problem__body step__error">{{.Error}}</div></div>
 {{- end}}
 
 <div class="chain-wrap">
-<ol class="chain" aria-label="Steps">
-  <li class="chain__step chain__step--trigger"><span class="chain__marker" role="img" aria-label="trigger: {{.Run.Trigger}}">{{icon (triggerIcon .Run.Trigger)}}</span></li>
+<ol class="chain chain--labeled" aria-label="Steps">
+  <li class="chain__step chain__step--trigger"><span class="chain__marker" role="img" aria-label="trigger: {{.Run.Trigger}}">{{icon (triggerIcon .Run.Trigger)}}</span><span class="chain__label">{{.Run.Trigger}}</span></li>
   {{- range .Steps}}
-  <li class="chain__step chain__step--{{.Status}}"><span class="chain__marker" role="img" aria-label="{{.Name}}: {{.Status}}">{{icon (kindIcon .Kind)}}</span></li>
+  <li class="chain__step chain__step--{{if .Stopped}}skipped{{else}}{{.Status}}{{end}}"><a class="chain__node" href="#step-{{.Name}}" aria-label="{{.Name}}: {{.Status}}"><span class="chain__marker">{{icon (kindIcon .Kind)}}</span><span class="chain__label">{{.Name}}</span></a></li>
   {{- end}}
   {{- range .NotReached}}
-  <li class="chain__step"><span class="chain__marker" role="img" aria-label="{{.Name}}: {{if $.Waiting}}waiting{{else}}not reached{{end}}">{{icon (kindIcon .Kind)}}</span></li>
+  <li class="chain__step"><a class="chain__node" href="#step-{{.Name}}" aria-label="{{.Name}}: {{if $.Waiting}}waiting{{else}}not reached{{end}}"><span class="chain__marker">{{icon (kindIcon .Kind)}}</span><span class="chain__label">{{.Name}}</span></a></li>
   {{- end}}
 </ol>
 </div>
 
+{{- if .EmptyPayload}}
+<details class="payload-disclosure">
+  <summary>{{icon "chevron-right"}}Trigger payload (empty)</summary>
+  <div class="payload"><div class="payload__label"><span>{{icon (triggerIcon .Run.Trigger)}} {{.Run.Trigger}} payload</span></div>{{template "payload" .Payload}}</div>
+</details>
+{{- else}}
 <section class="section">
   <h2>Trigger</h2>
   <div class="payload"><div class="payload__label"><span>{{icon (triggerIcon .Run.Trigger)}} {{.Run.Trigger}} payload</span></div>{{template "payload" .Payload}}</div>
 </section>
+{{- end}}
 
 <section class="section">
   <h2>Steps</h2>
@@ -48,7 +57,7 @@
   {{- else}}
   <ol class="steps">
     {{- range .Steps}}
-    <li class="step">
+    <li class="step" id="step-{{.Name}}">
       <div class="step__head">
         <span class="step__name">{{.Name}}</span>
         <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
@@ -66,7 +75,7 @@
         </details>
         {{- end}}
         {{- if .HasOutput}}
-        <details>
+        <details{{if eq .Status "failed"}} open{{end}}>
           <summary>{{icon "chevron-right"}}Output</summary>
           <div class="payload"><div class="payload__label">Output</div>{{template "payload" .Output}}</div>
         </details>
@@ -92,7 +101,7 @@
     </li>
     {{- end}}
     {{- range .NotReached}}
-    <li class="step step--pending">
+    <li class="step step--pending" id="step-{{.Name}}">
       <div class="step__head">
         <span class="step__name">{{.Name}}</span>
         <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>

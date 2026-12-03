@@ -3,7 +3,10 @@
 <div class="page-heading">
   <div>
     <div class="page-heading__title"><h1>Workflows</h1></div>
-    <div class="page-heading__facts"><span>One file each in <code>{{.Dir}}</code>. Edit the files; this page shows what they say.</span></div>
+    <div class="page-heading__facts">
+      {{- if .Summary}}<span class="page-heading__summary">{{.Summary}}</span>{{end}}
+      <span>One file each in <code>{{.Dir}}</code>. Edit the files; this page shows what they say.</span>
+    </div>
   </div>
 </div>
 {{if .Workflows}}
@@ -25,13 +28,16 @@
         <span class="table__slug data">{{.Slug}}</span>
       </td>
       {{- if .Active}}
-      <td class="data{{if not .Valid}} table__wrap{{end}}">{{icon (triggerIcon .Kind)}}{{.Trigger}}{{if not .Valid}}{{template "problem" .}}{{end}}</td>
+      <td{{if not .Valid}} class="table__wrap"{{end}}>
+        <span class="trigger" title="{{.Trigger}}">{{icon (triggerIcon .Kind)}}<span class="trigger__kind">{{.TriggerKind}}</span>{{if .TriggerDetail}} <span class="trigger__detail data">{{.TriggerDetail}}</span>{{end}}</span>
+        {{- if not .Valid}}{{template "problem" .}}{{end}}
+      </td>
       <td>
         {{- with .Last}}
         <div class="cell-run">
           {{template "status" .Status}}
-          <a class="data" href="/runs/{{.ID}}"><time datetime="{{.StartedISO}}">{{.Started}}</time></a>
-          {{if .Chain}}{{template "chain-small" .Chain}}{{end}}
+          {{- if .Chain}}{{template "chain-small" .Chain}}{{end}}
+          <a class="data table__time" href="/runs/{{.ID}}"><time datetime="{{.StartedISO}}">{{.Started}}</time></a>
         </div>
         {{- else}}
         <span class="muted">no runs yet</span>
@@ -40,7 +46,7 @@
       {{- else}}
       <td colspan="2" class="table__wrap">{{template "problem" .}}</td>
       {{- end}}
-      <td><span class="file-path">{{icon "file-text"}}{{.Path}}</span></td>
+      <td><span class="data muted" title="{{.Path}}">{{.File}}</span></td>
     </tr>
   {{- end}}
   </tbody>

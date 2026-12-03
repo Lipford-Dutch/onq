@@ -192,10 +192,10 @@ func TestPages(t *testing.T) {
 		}},
 		{"/workflows/broken", 200, []string{"invalid", "is not defined"}},
 		{"/workflows/nope", 404, []string{"There is no workflow &#34;nope&#34;"}},
-		{"/runs", 200, []string{"<h1>Runs</h1>", `href="/runs/3"`, `href="/runs/1"`, `<option value="failed">failed</option>`}},
-		{"/runs?status=failed", 200, []string{`href="/runs/1"`, `<option value="failed" selected>failed</option>`}},
-		{"/runs?workflow=early-stop", 200, []string{`href="/runs/2"`, `href="/runs/3"`, `<option value="early-stop" selected>`}},
-		{"/runs?workflow=early-stop&status=ok", 200, []string{`href="/runs/2"`}},
+		{"/runs", 200, []string{"<h1>Runs</h1>", `href="/runs/3"`, `href="/runs/1"`, `href="/runs?status=failed">Failed</a>`}},
+		{"/runs?status=failed", 200, []string{`href="/runs/1"`, `href="/runs?status=failed" aria-current="page">Failed</a>`, `href="/runs">Clear</a>`}},
+		{"/runs?workflow=early-stop", 200, []string{`href="/runs/2"`, `href="/runs/3"`, `<option value="early-stop" selected>`, `href="/runs?status=failed&amp;workflow=early-stop"`}},
+		{"/runs?workflow=early-stop&status=ok", 200, []string{`href="/runs/2"`, `href="/runs?status=ok&amp;workflow=early-stop" aria-current="page">OK</a>`}},
 		{"/runs?status=done", 400, []string{"is not a run status"}},
 		{"/runs?before=x", 400, []string{"is not a run id"}},
 		{"/runs/1", 200, []string{
@@ -245,7 +245,7 @@ func TestFireAndRerun(t *testing.T) {
 		t.Fatalf("first run is %s", run)
 	}
 	_, body, _ := s.get(t, run)
-	for _, w := range []string{`<span class="status status--ok">ok</span>`, `<span class="k">&#34;name&#34;</span>: &#34;Grace&#34;`, "Hello Grace"} {
+	for _, w := range []string{`<span class="status status--ok">ok</span>`, `<span class="k">&#34;name&#34;</span>: <span class="s">&#34;Grace&#34;</span>`, "Hello Grace"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("run page lacks %q", w)
 		}
@@ -387,6 +387,95 @@ func TestFireMCP(t *testing.T) {
 	for _, w := range []string{`<h1>Run 1</h1><span class="status status--ok">ok</span>`, `<span class="step__kind">mcp</span>`, "marco"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("run page lacks %q", w)
+		}
+	}
+}
+
+func TestPass2UX(t *testing.T) {
+	skipWithoutShell(t)
+	s := newSite(t, fixtureSecrets, map[string]string{
+		"broken.yaml": "name: Broken\non: {webhook: {path: /hooks/b}}\nsteps:\n  - name: post\n    http: {url: \"${secrets.chat}\"}\n",
+	})
+	s.fire(t, "retry-fails", "{}")                                   // run 1: failed, empty payload
+	s.fire(t, "early-stop", `{"body":{"kind":"lead","name":"Ada"}}`) // run 2: ok, non-empty payload
+	s.fire(t, "early-stop", "{}")                                    // run 3: skipped via stop step
+
+	// Workflows list: compact filename, summary counts, split trigger.
+	_, wfList, _ := s.get(t, "/")
+	for _, w := range []string{
+		`<span class="page-heading__summary">`,
+		`workflows · 1 failing`,
+		`invalid</span>`,
+		`<span class="trigger__kind">schedule</span>`,
+		`<span class="trigger__detail data">0 7 * * * (Europe/London)</span>`,
+		`>early-stop.yaml</span>`,
+	} {
+		if !strings.Contains(wfList, w) {
+			t.Errorf("/ lacks %q", w)
+		}
+	}
+
+	// Workflow detail: 2-column grid, step summary & if condition, no redundant Workflow column.
+	_, wfDetail, _ := s.get(t, "/workflows/early-stop")
+	for _, w := range []string{
+		`class="workflow-grid"`,
+		`class="step__cond data"`,
+		`class="step__summary data"`,
+		`not a lead`,
+		`>#2</a>`,
+	} {
+		if !strings.Contains(wfDetail, w) {
+			t.Errorf("/workflows/early-stop lacks %q", w)
+		}
+	}
+	if strings.Contains(wfDetail, `<th scope="col">Workflow</th>`) {
+		t.Error("/workflows/early-stop repeats Workflow column in Recent runs")
+	}
+
+	// Runs list: skipped run's stop step uses skipped marker (not ok) and IDs have # prefix.
+	_, runsSkipped, _ := s.get(t, "/runs?status=skipped")
+	for _, w := range []string{
+		`>#3</a>`,
+		`chain__step--skipped`,
+		`href="/runs">Clear</a>`,
+	} {
+		if !strings.Contains(runsSkipped, w) {
+			t.Errorf("/runs?status=skipped lacks %q", w)
+		}
+	}
+	if strings.Contains(runsSkipped, `chain__step--ok`) {
+		t.Error("skipped run's stop step still shows green ok dot")
+	}
+
+	// Run detail (failed + empty payload): clickable chain, auto-open output, collapsed empty trigger payload.
+	_, run1, _ := s.get(t, "/runs/1")
+	for _, w := range []string{
+		`href="#step-flaky"`,
+		`id="step-flaky"`,
+		`href="#step-never"`,
+		`id="step-never"`,
+		`<details open>`,
+		`Trigger payload (empty)`,
+	} {
+		if !strings.Contains(run1, w) {
+			t.Errorf("/runs/1 lacks %q", w)
+		}
+	}
+
+	// Run detail (ok + non-empty payload): trigger payload shown expanded, output not auto-opened.
+	_, run2, _ := s.get(t, "/runs/2")
+	if !strings.Contains(run2, `<h2>Trigger</h2>`) {
+		t.Error("/runs/2 does not show expanded Trigger section for non-empty payload")
+	}
+	if strings.Contains(run2, `<details open>`) {
+		t.Error("/runs/2 auto-opened details on an ok run")
+	}
+
+	// Error page: recovery buttons.
+	_, errPage, _ := s.get(t, "/nope")
+	for _, w := range []string{`Back to workflows</a>`, `View runs</a>`} {
+		if !strings.Contains(errPage, w) {
+			t.Errorf("/nope lacks %q", w)
 		}
 	}
 }

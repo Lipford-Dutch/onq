@@ -623,9 +623,25 @@ func TestFavicon(t *testing.T) {
 }
 
 func TestSegments(t *testing.T) {
-	got := segments("{\n  \"a\": \"x •••• ${secrets.tok} y\"\n}")
-	want := []seg{{"", "{"}, {"", "\n"}, {"", "  "}, {"k", `"a"`}, {"", ": "}, {"", `"x `}, {"redacted", "•••• ${secrets.tok}"}, {"", ` y"`}, {"", "\n"}, {"", "}"}}
+	got := segments("{\n  \"a\": \"x •••• ${secrets.tok} y\",\n  \"n\": 42,\n  \"ok\": true\n}")
+	want := []seg{
+		{"", "{"}, {"", "\n"},
+		{"", "  "}, {"k", `"a"`}, {"", ": "}, {"s", `"x `}, {"redacted", "•••• ${secrets.tok}"}, {"s", ` y"`}, {"", ","}, {"", "\n"},
+		{"", "  "}, {"k", `"n"`}, {"", ": "}, {"n", "42"}, {"", ","}, {"", "\n"},
+		{"", "  "}, {"k", `"ok"`}, {"", ": "}, {"b", "true"}, {"", "\n"},
+		{"", "}"},
+	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("segments:\n%v\nwant\n%v", got, want)
+	}
+	// YAML keys and comments also highlight while keeping redactions intact.
+	yamlGot := segments("# header\nname: Demo\nurl: •••• ${secrets.tok}\n")
+	yamlWant := []seg{
+		{"c", "# header"}, {"", "\n"},
+		{"k", "name"}, {"", ": "}, {"", "Demo"}, {"", "\n"},
+		{"k", "url"}, {"", ": "}, {"redacted", "•••• ${secrets.tok}"}, {"", "\n"},
+	}
+	if fmt.Sprint(yamlGot) != fmt.Sprint(yamlWant) {
+		t.Errorf("yaml segments:\n%v\nwant\n%v", yamlGot, yamlWant)
 	}
 }

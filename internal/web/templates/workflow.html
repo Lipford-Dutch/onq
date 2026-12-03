@@ -8,61 +8,75 @@
       <div class="page-heading__facts">
         <span class="data">{{.WF.Slug}}</span>
         {{- if .WF.Active}}
-        <span class="data">{{icon (triggerIcon .WF.Kind)}}{{.WF.Trigger}}</span>
+        <span class="trigger" title="{{.WF.Trigger}}">{{icon (triggerIcon .WF.Kind)}}<span class="trigger__kind">{{.WF.TriggerKind}}</span>{{if .WF.TriggerDetail}} <span class="trigger__detail data">{{.WF.TriggerDetail}}</span>{{end}}</span>
         {{- end}}
+        <span class="file-path">{{icon "file-text"}}{{.WF.Path}}</span>
       </div>
     </div>
   </div>
 </div>
 
-<p><span class="file-path">{{icon "file-text"}}{{.WF.Path}}</span></p>
-
 {{if not .WF.Valid}}{{template "problem" .WF}}{{end}}
 
-{{if .Steps}}
-<section class="section">
-  <h2>Steps</h2>
-  <ol class="steps">
-    {{- range .Steps}}
-    <li class="step"><div class="step__head"><span class="step__name">{{.Name}}</span><span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span></div></li>
-    {{- end}}
-  </ol>
-</section>
-{{end}}
+<div class="{{if .WF.Active}}workflow-grid{{else}}workflow-main{{end}}">
+  <div class="workflow-main">
+    {{if .Steps}}
+    <section class="section">
+      <h2>Steps</h2>
+      <ol class="steps">
+        {{- range .Steps}}
+        <li class="step">
+          <div class="step__head">
+            <span class="step__name">{{.Name}}</span>
+            <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
+            {{- if .If}}<span class="step__cond data" title="Runs when {{.If}}">if {{.If}}</span>{{end}}
+          </div>
+          {{- if .Summary}}
+          <div class="step__summary data">{{.Summary}}</div>
+          {{- end}}
+        </li>
+        {{- end}}
+      </ol>
+    </section>
+    {{end}}
 
-<details>
-  <summary>{{icon "chevron-right"}}The file</summary>
-  <div class="payload"><div class="payload__label">{{.WF.Slug}}.yaml</div>{{template "payload" .Source}}</div>
-</details>
+    <section class="section">
+      <h2>Recent runs</h2>
+      {{if .Runs}}
+      {{template "runs-table" .RunsTable}}
+      <p class="pager"><a href="/runs?workflow={{.WF.Slug}}">Every run of {{.WF.Slug}}</a></p>
+      {{else}}
+      <div class="table-wrap"><p class="empty">No runs of {{.WF.Slug}} yet.</p></div>
+      {{end}}
+    </section>
 
-{{if .WF.Active}}
-<section class="section">
-  <h2>Run it now</h2>
-  <form method="post" action="/workflows/{{.WF.Slug}}/run">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <div class="field">
-      <label for="payload">Trigger payload (JSON)</label>
-      <textarea id="payload" name="payload" spellcheck="false"{{if .PayloadError}} aria-invalid="true" aria-describedby="payload-error"{{end}}>{{.Payload}}</textarea>
-      {{- if .PayloadError}}
-      <p id="payload-error" class="field-error">{{.PayloadError}}</p>
-      {{- else}}
-      <p class="hint">The steps see this as <code>trigger</code>. Leave it as <code>{}</code> for none.</p>
-      {{- end}}
-    </div>
-    <div class="actions">
-      <button class="button" type="submit">{{icon "play"}}Run {{.WF.Slug}}</button>
-    </div>
-  </form>
-</section>
-{{end}}
+    <details>
+      <summary>{{icon "chevron-right"}}The file</summary>
+      <div class="payload"><div class="payload__label">{{.WF.Slug}}.yaml</div>{{template "payload" .Source}}</div>
+    </details>
+  </div>
 
-<section class="section">
-  <h2>Recent runs</h2>
-  {{if .Runs}}
-  {{template "runs-table" .Runs}}
-  <p class="pager"><a href="/runs?workflow={{.WF.Slug}}">Every run of {{.WF.Slug}}</a></p>
-  {{else}}
-  <div class="table-wrap"><p class="empty">No runs of {{.WF.Slug}} yet.</p></div>
+  {{if .WF.Active}}
+  <aside class="workflow-side">
+    <section class="section panel">
+      <h2>Run it now</h2>
+      <form method="post" action="/workflows/{{.WF.Slug}}/run">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="field">
+          <label for="payload">Trigger payload (JSON)</label>
+          <textarea id="payload" name="payload" spellcheck="false"{{if .PayloadError}} aria-invalid="true" aria-describedby="payload-error"{{end}}>{{.Payload}}</textarea>
+          {{- if .PayloadError}}
+          <p id="payload-error" class="field-error">{{.PayloadError}}</p>
+          {{- else}}
+          <p class="hint">The steps see this as <code>trigger</code>. Leave it as <code>{}</code> for none.</p>
+          {{- end}}
+        </div>
+        <div class="actions">
+          <button class="button" type="submit">{{icon "play"}}Run {{.WF.Slug}}</button>
+        </div>
+      </form>
+    </section>
+  </aside>
   {{end}}
-</section>
+</div>
 {{end}}

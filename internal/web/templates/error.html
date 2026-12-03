@@ -8,5 +8,8 @@
   <ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul>
   {{- end}}
 </div></div>
-<p class="actions"><a href="/">Workflows</a><a href="/runs">Runs</a></p>
+<div class="actions">
+  <a class="button" href="/">{{icon "arrow-left"}}Back to workflows</a>
+  <a class="button button--quiet" href="/runs">View runs</a>
+</div>
 {{end}}

@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
 //go:embed templates/*.html templates/onq-mark.svg
@@ -103,7 +105,11 @@ func (s *server) tableRow(r store.Run) runRow {
 	row := s.runRow(r)
 	if chain, err := s.History.Chain(r.ID); err == nil {
 		for _, st := range chain {
-			row.Chain = append(row.Chain, chainStep{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Status: status(st.Status)})
+			stStatus := status(st.Status)
+			if st.Kind == "stop" && stStatus == out.OK {
+				stStatus = out.Skipped
+			}
+			row.Chain = append(row.Chain, chainStep{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Status: stStatus})
 		}
 	}
 	return row
@@ -122,18 +128,25 @@ func status(word string) string {
 
 // wfRow is one workflow file as the list and its page show it.
 type wfRow struct {
-	Slug, Name, Trigger, Path string
-	Kind                      string // the trigger's kind, for its icon
-	Valid                     bool   // the file as it is now
-	Active                    bool   // a version of it runs (Valid, or an earlier one)
-	Errors                    []string
-	Last                      *runRow
+	Slug, Name, Trigger, Path, File string
+	Kind                            string // the trigger's kind, for its icon
+	TriggerKind, TriggerDetail      string
+	Valid                           bool // the file as it is now
+	Active                          bool // a version of it runs (Valid, or an earlier one)
+	Errors                          []string
+	Last                            *runRow
 }
 
 func (s *server) wfRow(f File) wfRow {
-	row := wfRow{Slug: s.clean(f.Workflow.Slug), Name: s.clean(f.Workflow.Name), Path: s.clean(f.Path), Valid: len(f.Errors) == 0, Active: f.Active}
+	row := wfRow{
+		Slug: s.clean(f.Workflow.Slug), Name: s.clean(f.Workflow.Name),
+		Path: s.clean(f.Path), File: s.clean(filepath.Base(f.Path)),
+		Valid: len(f.Errors) == 0, Active: f.Active,
+	}
 	if row.Active {
 		row.Kind = f.Workflow.Trigger.Kind
+		row.TriggerKind = s.clean(f.Workflow.Trigger.Kind)
+		row.TriggerDetail = s.clean(f.Workflow.Trigger.Detail())
 		row.Trigger = s.clean(strings.TrimSpace(f.Workflow.Trigger.Kind + " " + f.Workflow.Trigger.Detail()))
 	}
 	for _, e := range f.Errors {
@@ -154,37 +167,108 @@ func (s *server) pretty(v any) []seg {
 	return segments(s.clean(strings.TrimSuffix(b.String(), "\n")))
 }
 
-// seg is a piece of a payload: plain text, a key (k) or a redacted value.
+// seg is a piece of a payload: plain text, a key (k), string (s), number (n),
+// boolean/null (b), comment (c) or a redacted value.
 type seg struct{ Class, Text string }
 
 var (
-	keyRE      = regexp.MustCompile(`^(\s*)("(?:[^"\\]|\\.)*")(: )`)
-	redactedRE = regexp.MustCompile(`•••• \$\{secrets\.[a-z0-9_]+\}`)
+	keyRE        = regexp.MustCompile(`^(\s*)("(?:[^"\\]|\\.)*")(: )`)
+	yamlKeyRE    = regexp.MustCompile(`^(\s*(?:-\s+)?)([A-Za-z0-9_.-]+)(:(?:\s+|$))`)
+	yamlComment  = regexp.MustCompile(`^(\s*)(#.*)$`)
+	jsonStringRE = regexp.MustCompile(`^("(?:[^"\\]|\\.)*")(,?)$`)
+	jsonNumberRE = regexp.MustCompile(`^(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(,?)$`)
+	jsonBoolRE   = regexp.MustCompile(`^(true|false|null)(,?)$`)
+	jsonItemRE   = regexp.MustCompile(`^(\s*)("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)(,?)$`)
+	redactedRE   = regexp.MustCompile(`•••• \$\{secrets\.[a-z0-9_]+\}`)
 )
 
-// segments splits redacted text into pieces: the key at the start of each
-// JSON line, and every redaction mark.
+// appendRedacted splits text on redaction marks, giving non-redacted spans cls.
+func appendRedacted(out []seg, text, cls string) []seg {
+	at := 0
+	for _, r := range redactedRE.FindAllStringIndex(text, -1) {
+		if r[0] > at {
+			out = append(out, seg{Class: cls, Text: text[at:r[0]]})
+		}
+		out = append(out, seg{Class: "redacted", Text: text[r[0]:r[1]]})
+		at = r[1]
+	}
+	if at < len(text) {
+		out = append(out, seg{Class: cls, Text: text[at:]})
+	}
+	return out
+}
+
+// appendValue highlights a JSON or YAML scalar value while preserving redaction marks.
+func appendValue(out []seg, val string) []seg {
+	if m := jsonStringRE.FindStringSubmatch(val); m != nil {
+		out = appendRedacted(out, m[1], "s")
+		if m[2] != "" {
+			out = append(out, seg{Text: m[2]})
+		}
+		return out
+	}
+	if m := jsonNumberRE.FindStringSubmatch(val); m != nil {
+		out = append(out, seg{Class: "n", Text: m[1]})
+		if m[2] != "" {
+			out = append(out, seg{Text: m[2]})
+		}
+		return out
+	}
+	if m := jsonBoolRE.FindStringSubmatch(val); m != nil {
+		out = append(out, seg{Class: "b", Text: m[1]})
+		if m[2] != "" {
+			out = append(out, seg{Text: m[2]})
+		}
+		return out
+	}
+	return appendRedacted(out, val, "")
+}
+
+// segments splits redacted JSON or YAML text into pieces: keys, strings,
+// numbers, booleans, comments, and every redaction mark.
 func segments(text string) []seg {
 	var out []seg
 	for i, line := range strings.Split(text, "\n") {
 		if i > 0 {
 			out = append(out, seg{Text: "\n"})
 		}
+		if m := yamlComment.FindStringSubmatch(line); m != nil {
+			if m[1] != "" {
+				out = append(out, seg{Text: m[1]})
+			}
+			out = appendRedacted(out, m[2], "c")
+			continue
+		}
 		if m := keyRE.FindStringSubmatch(line); m != nil {
 			out = append(out, seg{Text: m[1]}, seg{Class: "k", Text: m[2]}, seg{Text: m[3]})
-			line = line[len(m[0]):]
+			out = appendValue(out, line[len(m[0]):])
+			continue
 		}
-		at := 0
-		for _, r := range redactedRE.FindAllStringIndex(line, -1) {
-			if r[0] > at {
-				out = append(out, seg{Text: line[at:r[0]]})
+		if m := jsonItemRE.FindStringSubmatch(line); m != nil {
+			if m[1] != "" {
+				out = append(out, seg{Text: m[1]})
 			}
-			out = append(out, seg{Class: "redacted", Text: line[r[0]:r[1]]})
-			at = r[1]
+			out = appendValue(out, m[2]+m[3])
+			continue
 		}
-		if at < len(line) {
-			out = append(out, seg{Text: line[at:]})
+		if m := yamlKeyRE.FindStringSubmatch(line); m != nil {
+			if m[1] != "" {
+				out = append(out, seg{Text: m[1]})
+			}
+			out = append(out, seg{Class: "k", Text: m[2]}, seg{Text: m[3]})
+			rest := line[len(m[0]):]
+			if rest != "" {
+				if idx := strings.Index(rest, " #"); idx >= 0 && !strings.HasPrefix(rest, `"`) && !strings.HasPrefix(rest, `'`) {
+					out = appendValue(out, rest[:idx])
+					out = append(out, seg{Text: " "})
+					out = appendRedacted(out, rest[idx+1:], "c")
+				} else {
+					out = appendValue(out, rest)
+				}
+			}
+			continue
 		}
+		out = appendRedacted(out, line, "")
 	}
 	return out
 }
@@ -192,6 +276,7 @@ func segments(text string) []seg {
 type workflowsPage struct {
 	base
 	Dir       string
+	Summary   string
 	Workflows []wfRow
 }
 
@@ -203,8 +288,12 @@ func (s *server) workflows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := workflowsPage{base: s.base(w, r, "workflows"), Dir: s.clean(s.Workflows.Dir())}
+	failing, invalid := 0, 0
 	for _, f := range files {
 		row := s.wfRow(f)
+		if !row.Valid {
+			invalid++
+		}
 		last, err := s.History.List(store.Filter{Workflow: f.Workflow.Slug, Limit: 1})
 		if err != nil {
 			s.serverError(w, r, err)
@@ -213,13 +302,117 @@ func (s *server) workflows(w http.ResponseWriter, r *http.Request) {
 		if len(last) == 1 {
 			lr := s.tableRow(last[0])
 			row.Last = &lr
+			if lr.Status == out.Failed {
+				failing++
+			}
 		}
 		p.Workflows = append(p.Workflows, row)
+	}
+	if n := len(p.Workflows); n > 0 {
+		label := "workflows"
+		if n == 1 {
+			label = "workflow"
+		}
+		parts := []string{fmt.Sprintf("%d %s", n, label)}
+		if failing > 0 {
+			parts = append(parts, fmt.Sprintf("%d failing", failing))
+		}
+		if invalid > 0 {
+			parts = append(parts, fmt.Sprintf("%d invalid", invalid))
+		}
+		p.Summary = strings.Join(parts, " · ")
 	}
 	s.page(w, http.StatusOK, "workflows", p)
 }
 
-type stepRow struct{ Name, Kind string }
+type runsTable struct {
+	Runs         []runRow
+	HideWorkflow bool
+}
+
+type stepRow struct {
+	Name    string
+	Kind    string
+	Summary string
+	If      string
+}
+
+func (s *server) stepSummary(st *workflow.Step) (summary, cond string) {
+	if st.If != nil {
+		if str, ok := st.If.Value.(string); ok {
+			cond = s.clean(strings.TrimSpace(str))
+		}
+	}
+	cfg := st.Config
+	if cfg == nil {
+		return "", cond
+	}
+	var raw string
+	switch st.Kind {
+	case "http":
+		if cfg.Kind == steps.MapNode {
+			method := "GET"
+			if m, ok := cfg.Map["method"]; ok {
+				if str, ok := m.Value.(string); ok && strings.TrimSpace(str) != "" {
+					method = strings.TrimSpace(str)
+				}
+			}
+			if u, ok := cfg.Map["url"]; ok {
+				if str, ok := u.Value.(string); ok && strings.TrimSpace(str) != "" {
+					raw = method + " " + strings.TrimSpace(str)
+				}
+			}
+		}
+	case "command":
+		if cfg.Kind == steps.MapNode {
+			if sh, ok := cfg.Map["shell"]; ok {
+				if str, ok := sh.Value.(string); ok {
+					line, _, _ := strings.Cut(strings.TrimSpace(str), "\n")
+					raw = strings.TrimSpace(line)
+				}
+			} else if argv, ok := cfg.Map["argv"]; ok && argv.Kind == steps.ListNode {
+				var parts []string
+				for _, item := range argv.List {
+					if str, ok := item.Value.(string); ok {
+						parts = append(parts, str)
+					}
+				}
+				raw = strings.Join(parts, " ")
+			}
+		}
+	case "mcp":
+		if cfg.Kind == steps.MapNode {
+			var srv, tool string
+			if n, ok := cfg.Map["server"]; ok {
+				if str, ok := n.Value.(string); ok {
+					srv = strings.TrimSpace(str)
+				}
+			}
+			if n, ok := cfg.Map["tool"]; ok {
+				if str, ok := n.Value.(string); ok {
+					tool = strings.TrimSpace(str)
+				}
+			}
+			if srv != "" && tool != "" {
+				raw = srv + " / " + tool
+			} else if srv != "" {
+				raw = srv
+			} else {
+				raw = tool
+			}
+		}
+	case "stop":
+		if cfg.Kind == steps.ScalarNode {
+			if str, ok := cfg.Value.(string); ok {
+				raw = strings.TrimSpace(str)
+			}
+		}
+	}
+	if len(raw) > 100 {
+		raw = raw[:99] + "…"
+	}
+	return s.clean(raw), cond
+}
 
 type workflowPage struct {
 	base
@@ -227,6 +420,7 @@ type workflowPage struct {
 	Steps        []stepRow
 	Source       []seg
 	Runs         []runRow
+	RunsTable    runsTable
 	Payload      string
 	PayloadError string
 }
@@ -273,11 +467,13 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 		Payload: s.clean(payload), PayloadError: s.clean(payloadErr),
 	}
 	for _, st := range f.Workflow.Steps {
-		p.Steps = append(p.Steps, stepRow{s.clean(st.Name), s.clean(st.Kind)})
+		sum, cond := s.stepSummary(st)
+		p.Steps = append(p.Steps, stepRow{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Summary: sum, If: cond})
 	}
 	for _, run := range runs {
 		p.Runs = append(p.Runs, s.tableRow(run))
 	}
+	p.RunsTable = runsTable{Runs: p.Runs, HideWorkflow: true}
 	s.page(w, code, "workflow", p)
 }
 
@@ -316,13 +512,30 @@ func (s *server) start(w http.ResponseWriter, r *http.Request, slug string, payl
 	}
 }
 
+type filterLink struct {
+	Label  string
+	Href   string
+	Active bool
+}
+
 type runsPage struct {
 	base
 	Statuses         []string
+	StatusLinks      []filterLink
 	Slugs            []string
 	Status, Workflow string
+	ClearHref        string
 	Runs             []runRow
+	RunsTable        runsTable
 	Newest, Older    string // links; empty when there is no such page
+}
+
+var statusLabels = map[string]string{
+	"":          "All",
+	out.Running: "Running",
+	out.OK:      "OK",
+	out.Failed:  "Failed",
+	out.Skipped: "Skipped",
 }
 
 // runs is GET /runs: newest first, filtered by ?status= and ?workflow=,
@@ -366,8 +579,8 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		if f.Status != "" {
 			v.Set("status", f.Status)
 		}
-		if f.Workflow != "" {
-			v.Set("workflow", f.Workflow)
+		if p.Workflow != "" {
+			v.Set("workflow", p.Workflow)
 		}
 		if before > 0 {
 			v.Set("before", strconv.FormatInt(before, 10))
@@ -376,6 +589,26 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 			return "/runs"
 		}
 		return "/runs?" + v.Encode()
+	}
+	statusHref := func(st string) string {
+		v := url.Values{}
+		if st != "" {
+			v.Set("status", st)
+		}
+		if p.Workflow != "" {
+			v.Set("workflow", p.Workflow)
+		}
+		if len(v) == 0 {
+			return "/runs"
+		}
+		return "/runs?" + v.Encode()
+	}
+	p.StatusLinks = append(p.StatusLinks, filterLink{Label: statusLabels[""], Href: statusHref(""), Active: f.Status == ""})
+	for _, st := range statuses {
+		p.StatusLinks = append(p.StatusLinks, filterLink{Label: statusLabels[st], Href: statusHref(st), Active: f.Status == st})
+	}
+	if f.Status != "" || f.Workflow != "" {
+		p.ClearHref = "/runs"
 	}
 	if len(runs) > runsPerPage {
 		runs = runs[:runsPerPage]
@@ -387,6 +620,7 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 	for _, run := range runs {
 		p.Runs = append(p.Runs, s.tableRow(run))
 	}
+	p.RunsTable = runsTable{Runs: p.Runs, HideWorkflow: false}
 	s.page(w, http.StatusOK, "runs", p)
 }
 
@@ -408,12 +642,23 @@ type stepView struct {
 
 type runPage struct {
 	base
-	Run        runRow
-	Error      string
-	Payload    []seg
-	Steps      []stepView
-	NotReached []chainStep
-	Waiting    bool // the run is running: steps not reached yet are waiting
+	Run          runRow
+	Error        string
+	Payload      []seg
+	EmptyPayload bool
+	Steps        []stepView
+	NotReached   []chainStep
+	Waiting      bool // the run is running: steps not reached yet are waiting
+}
+
+func isEmptyPayload(v any) bool {
+	if v == nil {
+		return true
+	}
+	if m, ok := v.(map[string]any); ok {
+		return len(m) == 0
+	}
+	return false
 }
 
 func (s *server) attempt(a store.Attempt) attemptView {
@@ -504,7 +749,10 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p := runPage{base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.clean(run.Error), Payload: s.pretty(run.Payload)}
+	p := runPage{
+		base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.clean(run.Error),
+		Payload: s.pretty(run.Payload), EmptyPayload: isEmptyPayload(run.Payload),
+	}
 	p.Steps = s.stepViews(run.Steps)
 	stopped := len(p.Steps) > 0 && p.Steps[len(p.Steps)-1].Stopped != ""
 	if p.Run.Status == out.Running || p.Run.Status == out.Failed || stopped {

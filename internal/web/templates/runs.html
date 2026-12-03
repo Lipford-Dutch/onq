@@ -3,29 +3,31 @@
 <div class="page-heading">
   <div class="page-heading__title"><h1>Runs</h1></div>
 </div>
-<form class="filters" method="get" action="/runs">
-  <div class="field">
-    <label for="status">Status</label>
-    <select id="status" name="status">
-      <option value="">any</option>
-      {{- range .Statuses}}
-      <option value="{{.}}"{{if eq . $.Status}} selected{{end}}>{{.}}</option>
-      {{- end}}
-    </select>
-  </div>
-  <div class="field">
-    <label for="workflow">Workflow</label>
+<div class="filters">
+  <nav class="segmented" aria-label="Filter by status">
+    {{- range .StatusLinks}}
+    <a class="segmented__item{{if .Active}} segmented__item--active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>
+    {{- end}}
+  </nav>
+  <form class="filters__form" method="get" action="/runs">
+    {{- if .Status}}
+    <input type="hidden" name="status" value="{{.Status}}">
+    {{- end}}
+    <label class="visually-hidden" for="workflow">Workflow</label>
     <select id="workflow" name="workflow">
-      <option value="">any</option>
+      <option value="">All workflows</option>
       {{- range .Slugs}}
       <option value="{{.}}"{{if eq . $.Workflow}} selected{{end}}>{{.}}</option>
       {{- end}}
     </select>
-  </div>
-  <button class="button" type="submit">{{icon "search"}}Filter</button>
-</form>
+    <button class="button" type="submit">{{icon "search"}}Filter</button>
+  </form>
+  {{- if .ClearHref}}
+  <a class="button button--quiet" href="{{.ClearHref}}">Clear</a>
+  {{- end}}
+</div>
 {{if .Runs}}
-{{template "runs-table" .Runs}}
+{{template "runs-table" .RunsTable}}
 {{else}}
 <div class="table-wrap"><p class="empty">{{if or .Status .Workflow}}No runs match.{{else}}No runs yet. Start one from a workflow's page, or with <code>onq run &lt;workflow&gt;</code>.{{end}}</p></div>
 {{end}}
