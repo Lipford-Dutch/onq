@@ -433,7 +433,13 @@ func contrast(a, b string) float64 {
 func TestContrast(t *testing.T) {
 	light, dark := cssTokens(t)
 	text := []string{"ink", "ink-muted", "cue-text", "running", "ok", "failed", "skipped"}
-	surfaces := []string{"surface-100", "surface-200", "surface-300"}
+	surfaces := []string{"surface-100", "surface-panel", "surface-200", "surface-300"}
+	statusSurfaces := map[string]string{
+		"running": "running-surface",
+		"ok":      "ok-surface",
+		"failed":  "failed-surface",
+		"skipped": "skipped-surface",
+	}
 	for theme, tokens := range map[string]map[string]string{"light": light, "dark": dark} {
 		for _, fg := range text {
 			for _, bg := range surfaces {
@@ -441,6 +447,14 @@ func TestContrast(t *testing.T) {
 					t.Errorf("%s: --%s on --%s is %.2f:1, under 4.5:1", theme, fg, bg, r)
 				}
 			}
+		}
+		for fg, bg := range statusSurfaces {
+			if r := contrast(resolve(t, tokens, fg), resolve(t, tokens, bg)); r < 4.5 {
+				t.Errorf("%s: --%s on --%s is %.2f:1, under 4.5:1", theme, fg, bg, r)
+			}
+		}
+		if r := contrast(resolve(t, tokens, "ink"), resolve(t, tokens, "failed-surface")); r < 4.5 {
+			t.Errorf("%s: --ink on --failed-surface is %.2f:1, under 4.5:1", theme, r)
 		}
 		if r := contrast(resolve(t, tokens, "on-cue"), resolve(t, tokens, "cue")); r < 4.5 {
 			t.Errorf("%s: --on-cue on --cue is %.2f:1", theme, r)

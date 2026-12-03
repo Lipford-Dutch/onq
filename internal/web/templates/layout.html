@@ -14,20 +14,22 @@
 </head>
 <body>
 <header class="app-header">
-  <a class="app-header__brand" href="/">{{mark}}OnQ</a>
-  {{- if not .Bare}}
-  <nav class="app-nav" aria-label="Main">
-    <a href="/"{{if eq .Nav "workflows"}} aria-current="page"{{end}}>Workflows</a>
-    <a href="/runs"{{if eq .Nav "runs"}} aria-current="page"{{end}}>Runs</a>
-  </nav>
-  <span class="app-header__data data"><span class="visually-hidden">Data folder: </span>{{.Data}}</span>
-  {{- if .LoggedIn}}
-  <form class="app-header__logout" method="post" action="/logout">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button class="button button--quiet" type="submit">Log out</button>
-  </form>
-  {{- end}}
-  {{- end}}
+  <div class="app-header__inner">
+    <a class="app-header__brand" href="/">{{mark}}OnQ</a>
+    {{- if not .Bare}}
+    <nav class="app-nav" aria-label="Main">
+      <a href="/"{{if eq .Nav "workflows"}} aria-current="page"{{end}}>Workflows</a>
+      <a href="/runs"{{if eq .Nav "runs"}} aria-current="page"{{end}}>Runs</a>
+    </nav>
+    <span class="app-header__data data"><span class="visually-hidden">Data folder: </span>{{.Data}}</span>
+    {{- if .LoggedIn}}
+    <form class="app-header__logout" method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="button button--quiet" type="submit">Log out</button>
+    </form>
+    {{- end}}
+    {{- end}}
+  </div>
 </header>
 <main class="page">
 {{template "main" .}}
