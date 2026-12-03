@@ -2,20 +2,20 @@
    header, the cue yellow as the accent. This sheet is for the docs only. */
 :root,
 [data-md-color-scheme="default"] {
-  --md-primary-fg-color: #18191a;
-  --md-primary-fg-color--light: #26282a;
-  --md-primary-fg-color--dark: #121314;
-  --md-primary-bg-color: #ededeb;
+  --md-primary-fg-color: #141619;
+  --md-primary-fg-color--light: #23272d;
+  --md-primary-fg-color--dark: #0f1113;
+  --md-primary-bg-color: #eceef0;
   --md-accent-fg-color: #7d5400;
   --md-typeset-a-color: #7d5400;
 }
 
 [data-md-color-scheme="slate"] {
-  --md-primary-fg-color: #1b1c1e;
-  --md-primary-fg-color--light: #26282a;
-  --md-primary-fg-color--dark: #121314;
-  --md-primary-bg-color: #ededeb;
+  --md-primary-fg-color: #16181b;
+  --md-primary-fg-color--light: #23272d;
+  --md-primary-fg-color--dark: #0f1113;
+  --md-primary-bg-color: #eceef0;
   --md-accent-fg-color: #f5c518;
   --md-typeset-a-color: #f5c518;
-  --md-default-bg-color: #121314;
+  --md-default-bg-color: #0f1113;
 }

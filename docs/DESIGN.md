@@ -42,21 +42,31 @@ rules.
 The tokens are the custom properties at the top of `onq.css`, a light set and
 a dark set under `prefers-color-scheme: dark`. The rules:
 
-- Surfaces: `surface-100` is the page, `surface-200` the header bar, table
-  headers and step list, `surface-300` a hovered row and code and payload
-  blocks. `line` divides rows and edges panels and is decorative only;
-  `line-strong` edges inputs and buttons and draws the step chain.
-- Text: `ink` is primary text, `ink-muted` timestamps, durations, attempts
-  and the trigger kind. `cue-text` is links, the focus ring and cue as text.
-- Status colors `running`, `ok`, `failed` and `skipped` (= `ink-muted`) color
-  the status word and its border; `failed` also colors validation errors.
-- Every text token is at least 4.5:1 on every surface in both themes. A test
-  (`TestContrast`) reads the values from `onq.css` and fails below that.
-- `cue` is a fill only (the Re-run button, the active nav marker, the mark,
-  the trigger's marker). In light it is about 1.7:1 against the page, so it is
-  never text. The Re-run button is a `cue` fill with a `cue` edge, as the
-  delivered components draw it; its `on-cue` label (well over 4.5:1 on `cue`)
-  is what marks it out in light. `on-cue` is the text on a `cue` fill.
+- Surfaces: `surface-100` is the cool neutral page ground, `surface-panel`
+  elevated containers (header bar, tables, step list, panels, login card),
+  `surface-200` table headers, hovered rows, file-path chips and secondary
+  controls, and `surface-300` code and payload blocks and active segmented
+  filters. `line` divides rows and edges panels and is decorative only;
+  `line-strong` edges inputs, buttons and segmented controls and draws the
+  step chain.
+- Text: `ink` is primary text and links (neutral, with a `line-strong`
+  underline that strengthens to `ink` on hover); `ink-muted` is timestamps,
+  durations, attempts and secondary labels; `cue-text` is the focus ring and
+  cue as text.
+- Status colors `running`, `ok`, `failed` and `skipped` (= `ink-muted`) pair
+  with soft semantic tints (`running-surface`, `ok-surface`, `failed-surface`,
+  `skipped-surface`) and matching borders (`*-border`) for status pills and
+  problem banners; `failed` also colors validation and step errors.
+- Every text token is at least 4.5:1 on every surface (`surface-100`,
+  `surface-panel`, `surface-200`, `surface-300`), and each status token is at
+  least 4.5:1 on its `*-surface` (plus `ink` on `failed-surface`), in both
+  themes. A test (`TestContrast`) reads the values from `onq.css` and fails
+  below that.
+- `cue` is a fill only, reserved for the mark, the active nav indicator, the
+  primary CTA (Re-run, Log in) and the trigger's marker. In light it is about
+  1.7:1 against the page, so it is never text. Primary buttons are a `cue`
+  fill with a `cue` edge; `on-cue` (well over 4.5:1 on `cue`) is the text on a
+  `cue` fill.
 
 ## 4. Type
 
@@ -68,7 +78,8 @@ with the licence beside them. Six styles, set in the component rules of
 - `display`: page titles (Workflows, Runs, Run 1042).
 - `title`: a workflow's name, a step's name in a run.
 - `body`: text and table cells.
-- `label`: status words (uppercase, 0.04em tracking), table headers, form labels.
+- `label`: table headers, form labels, disclosure summaries and sentence-case
+  status pills (`Running`, `Failed`, `Skipped`, and `OK` uppercase).
 - `code` (mono): YAML, step input and output, errors, commands.
 - `data` (mono): run ids, durations, attempts, cron lines: anything compared
   down a column.
@@ -76,9 +87,11 @@ with the licence beside them. Six styles, set in the component rules of
 ## 5. Space and shape
 
 A 4px base: `space-1` to `space-6` (4, 8, 12, 16, 24px). Use only these
-steps. Three radii: `radius-sm` for pills and inline code, `radius-md` for
-buttons, inputs, code blocks and step markers, `radius-lg` for panels and
-tables.
+steps. Three radii: `radius-sm` (3px) for inline code, small chain markers and
+condition badges, `radius-md` (6px) for status pills, buttons, inputs, code
+blocks and step markers, `radius-lg` (10px) for panels, cards and tables.
+Interactive transitions use `--motion` (`150ms` ease-out) and turn off under
+`prefers-reduced-motion: reduce`.
 
 ## 6. Patterns
 
@@ -87,32 +100,49 @@ The components are the maintainers' delivered set, in the middle part of
 `.status`, `.table`, `.chain`, `.steps`, `.payload`, `.file-path`,
 `.problem`, `.empty`, `.redacted`). The rules they follow:
 
-- **Status pill (`.status`):** uppercase word, `radius-sm`, 1px border and
-  text in the status color on the page ground, with the status icon inside
-  (`loader`, `circle-check`, `circle-x`, `circle-slash`). No filled pills.
-  The word is always there; the icon is extra.
-- **Run page: a chain above a step list.** Near the top, a horizontal
-  `.chain`: the trigger's marker first (filled `cue`, the trigger kind's
-  icon), then one 24px marker per step, filled with its status color and
-  holding the step kind's icon, dashed if skipped, outlined if not reached;
-  each marker's `aria-label` gives the step's name and status. Below it, the
-  `.steps` list: one `.step` per step with its name, kind (icon and word),
-  status pill, duration and attempt, its error, and its input, output and
-  earlier attempts in `<details>` holding `.payload` blocks.
+- **Header (`.app-header`):** full-bleed `surface-panel` bar whose inner
+  `.app-header__inner` aligns to the `1200px` page frame, staying single-line
+  on desktop and `360px` mobile.
+- **Status pill (`.status`):** sentence-case word (`Running`, `Failed`,
+  `Skipped`, and `OK` uppercase), `radius-md`, soft semantic tint
+  (`*-surface`), 1px semantic border (`*-border`), and text plus status icon
+  (`loader` spinning while running, `circle-check`, `circle-x`,
+  `circle-slash`) in the status color. The word is always there; the icon is
+  extra.
+- **Workflow page:** a 2-column `.workflow-grid` on desktop (`1fr` main column
+  for Steps with condition badges and inline command/URL summaries, Recent
+  runs, and collapsible YAML source; `340px` `.panel` sidebar for "Run it
+  now"), collapsing to one column below `900px`.
+- **Runs page:** a segmented status filter (`.segmented`: All, Running, OK,
+  Failed, Skipped) beside the workflow selector.
+- **Run page: a clickable labeled chain above a step list.** Near the top, a
+  horizontal `.chain--labeled`: the trigger's marker first (filled `cue`, the
+  trigger kind's icon and label), then one 24px marker and mono label per
+  step, filled with its status color and holding the step kind's icon, dashed
+  if skipped, outlined if not reached; each step node links to its `#step-*`
+  card below and carries an `aria-label` with its name and status. Empty
+  trigger payloads stay collapsed behind a disclosure. Below it, the `.steps`
+  list on `surface-panel`: one `.step` per step with its name, kind (icon and
+  word), status pill, duration and attempt, its error, and its input, output
+  (auto-opened on failed steps) and earlier attempts in `<details>` holding
+  `.payload` blocks.
 - **Small chain:** table rows that show a run carry a `.chain--small` strip
   of its steps, each marker labelled with name and status.
-- **Tables (workflows, runs):** `surface-200` header row, rows divided by
-  `line`. Ids and durations in `data`, right-aligned (`.table__end`).
-- **Payload viewer (`.payload`):** a label bar over `code` on `surface-300`,
-  scrolling sideways rather than wrapping JSON. Keys are `ink-muted`; a
-  redacted value is wrapped in `.redacted`.
+- **Tables (workflows, runs):** `surface-panel` frame, `surface-200` header
+  row and hover highlight, rows divided by `line`. Ids and durations in
+  `data`, right-aligned (`.table__end`).
+- **Payload viewer (`.payload`):** a label bar over syntax-highlighted JSON or
+  YAML `code` on `surface-300`, scrolling sideways rather than wrapping. Keys
+  and comments are `ink-muted`, strings `ok`, numbers `running`, booleans
+  `cue-text`; a redacted value is wrapped in `.redacted`.
 - **File path (`.file-path`):** the `file-text` icon and the path, wherever
   another tool would offer an edit button.
-- **Problem (`.problem`):** `triangle-alert` and the text in `onq validate`
-  wording, for validation errors and anything that went wrong.
-- **Re-run:** the one primary button (`.button--primary`): `cue` fill,
-  `on-cue` text, the `rotate-cw` icon. Firing a workflow by hand is an
-  ordinary `.button`.
+- **Problem (`.problem`):** `failed-surface` fill, `failed-border` edge with a
+  3px `failed` left accent, `triangle-alert` icon and the text in
+  `onq validate` wording, for validation errors and anything that went wrong.
+- **Re-run:** the primary button (`.button--primary`): `cue` fill, `on-cue`
+  text, the `rotate-cw` icon (the login submit button uses the same primary
+  style). Firing a workflow by hand is an ordinary `.button`.
 - **Icons:** inline SVG from `internal/web/static/icons/`, `currentColor`,
   `aria-hidden`. By use: triggers `clock` (schedule), `webhook`, `refresh-cw`
   (poll), `play` (manual); steps `globe` (http), `terminal` (command), `plug`

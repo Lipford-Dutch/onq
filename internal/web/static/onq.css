@@ -170,6 +170,7 @@ code { font-size: 12px; line-height: 16px; }
   color: var(--ink-muted); font-size: 12px; line-height: 16px;
 }
 .page-heading__facts > span { display: inline-flex; align-items: center; gap: var(--space-1); }
+.page-heading__facts > .page-heading__note { display: inline; }
 .breadcrumb { margin-bottom: var(--space-2); font-size: 12px; line-height: 16px; }
 .breadcrumb a {
   display: inline-flex; align-items: center; gap: var(--space-1);
@@ -206,7 +207,7 @@ code { font-size: 12px; line-height: 16px; }
 .status .icon { width: 12px; height: 12px; }
 .status--running { color: var(--running); background: var(--running-surface); border-color: var(--running-border); }
 .status--running .icon { animation: onq-spin 1.4s linear infinite; }
-.status--ok { color: var(--ok); background: var(--ok-surface); border-color: var(--ok-border); }
+.status--ok { color: var(--ok); background: var(--ok-surface); border-color: var(--ok-border); text-transform: uppercase; }
 .status--failed { color: var(--failed); background: var(--failed-surface); border-color: var(--failed-border); }
 .status--skipped { color: var(--skipped); background: var(--skipped-surface); border-color: var(--skipped-border); }
 
@@ -276,7 +277,7 @@ code { font-size: 12px; line-height: 16px; }
 .problem {
   display: flex; gap: var(--space-2); padding: var(--space-3);
   background: var(--failed-surface);
-  border: 1px solid var(--line); border-left: 3px solid var(--failed); border-radius: var(--radius-md);
+  border: 1px solid var(--failed-border); border-left: 3px solid var(--failed); border-radius: var(--radius-md);
   color: var(--failed);
 }
 .problem code { color: var(--ink); }
@@ -302,6 +303,7 @@ code { font-size: 12px; line-height: 16px; }
 .page { max-width: 1200px; margin: 0 auto; padding: var(--space-6); }
 .page > * + * { margin-top: var(--space-6); }
 .page h2 { margin-bottom: var(--space-2); }
+.section > * + * { margin-top: var(--space-3); }
 .section > h2 + * { margin-top: var(--space-2); }
 .visually-hidden {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
@@ -335,7 +337,7 @@ a.chain__node:hover { background: var(--surface-200); }
 .step { scroll-margin-top: var(--space-4); }
 .step:target { background: var(--surface-200); }
 .step__cond {
-  padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--radius-sm);
   background: var(--surface-200); color: var(--ink-muted); font-weight: 400;
 }
 .step__summary { margin-top: var(--space-1); color: var(--ink-muted); font-weight: 400; overflow-wrap: anywhere; }
