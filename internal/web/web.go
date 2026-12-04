@@ -283,7 +283,7 @@ func (s *server) base(w http.ResponseWriter, r *http.Request, nav string) base {
 		return b
 	}
 	b.LoggedIn = s.loginNeeded()
-	b.Account = id.display
+	b.Account = s.clean(id.display)
 	b.CanRun = id.level() >= editor
 	b.IsAdmin = id.level() >= admin
 	return b

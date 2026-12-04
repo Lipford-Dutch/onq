@@ -67,7 +67,10 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	access := s.clean(st.Access)
 	if s.accounts().Len() > 0 {
-		access = "accounts (users.yaml); the shared password is retired"
+		access = "accounts (users.yaml)"
+		if s.Password != "" {
+			access += "; the shared password (web_password) is retired"
+		}
 	} else if access == "" {
 		if s.Password != "" {
 			access = "password (web_password)"

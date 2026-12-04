@@ -57,6 +57,7 @@ type accountSiteOpts struct {
 	password  string
 	needLogin bool
 	accounts  bool // add admin, editor, viewer and spare
+	secrets   secrets.Map
 }
 
 type accountSite struct {
@@ -96,7 +97,7 @@ func newAccountSite(t *testing.T, o accountSiteOpts) *accountSite {
 	files := []File{{Path: "/data/workflows/w.yaml", Workflow: &workflow.Workflow{Slug: "w", Name: "Dub"}, Active: true}}
 	s, h := newServer(Options{
 		History: &fakeHistory{runs: everyStatus()}, Workflows: fakeWorkflows{files}, Runner: runner,
-		Redactor: secrets.NewRedactor(secrets.Map{}), Now: clock.Now, Users: live,
+		Redactor: secrets.NewRedactor(o.secrets), Now: clock.Now, Users: live,
 		Password: o.password, NeedLogin: o.needLogin,
 	})
 	ts := httptest.NewServer(h)
@@ -669,6 +670,61 @@ func TestNoSecretOnAnyPage(t *testing.T) {
 			if strings.Contains(page, s) {
 				t.Errorf("%q appears on a page", s)
 			}
+		}
+	}
+}
+
+// TestSharedSessionEndsWithAccounts: a shared-password session met while
+// accounts exist is ended, so emptying users.yaml later does not revive it.
+func TestSharedSessionEndsWithAccounts(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{password: testPassword})
+	c := newClient(a.URL)
+	if resp, _ := c.logIn(t, testPassword, nil); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("shared login: %d", resp.StatusCode)
+	}
+	if _, err := users.Update(a.live.Path(), func(s *users.Set) error { return s.Add("keith", "", users.Admin, pwAdmin) }); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := c.do(t, "GET", "/runs", nil, nil); !toLogin(resp) {
+		t.Fatalf("the shared session works beside accounts: %d", resp.StatusCode)
+	}
+	// Every account removed by hand: back to the shared password.
+	if err := os.WriteFile(a.live.Path(), []byte("users: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.clock.add(time.Second)
+	if resp, _ := c.do(t, "GET", "/runs", nil, nil); !toLogin(resp) {
+		t.Errorf("the old shared session came back: %d", resp.StatusCode)
+	}
+}
+
+// TestHeaderNameIsClean: the display name in the header is redacted like
+// every other value from a file.
+func TestHeaderNameIsClean(t *testing.T) {
+	const secret = "display-secret-value-42"
+	a := newAccountSite(t, accountSiteOpts{accounts: true, secrets: secrets.Map{"planted": secret}})
+	if _, err := a.live.Update(func(s *users.Set) error { return s.SetDisplay("vi", "Vi "+secret) }); err != nil {
+		t.Fatal(err)
+	}
+	vi, _, _ := a.logInAs(t, "vi", pwViewer)
+	_, home := vi.do(t, "GET", "/", nil, nil)
+	if strings.Contains(home, secret) || !strings.Contains(home, "${secrets.planted}") {
+		t.Errorf("the header shows the display name unredacted")
+	}
+}
+
+// TestSettingsSaysRetiredOnlyWithAPassword: the settings page mentions a
+// retired shared password only when one is set.
+func TestSettingsSaysRetiredOnlyWithAPassword(t *testing.T) {
+	for _, pw := range []string{"", testPassword} {
+		a := newAccountSite(t, accountSiteOpts{accounts: true, password: pw})
+		ad, _, _ := a.logInAs(t, "ad", pwAdmin)
+		_, page := ad.do(t, "GET", "/settings", nil, nil)
+		if got := strings.Contains(page, "retired"); got != (pw != "") {
+			t.Errorf("password %q: the page says retired: %v", pw, got)
+		}
+		if !strings.Contains(page, "accounts (users.yaml)") {
+			t.Errorf("password %q: the page does not say accounts", pw)
 		}
 	}
 }

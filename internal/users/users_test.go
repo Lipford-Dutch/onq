@@ -302,3 +302,76 @@ func TestLiveReloads(t *testing.T) {
 		t.Errorf("after a broken edit: %d accounts, reloads %v", l.Current().Len(), reloads)
 	}
 }
+
+// TestDisplayRule refuses display names that are not plain text.
+func TestDisplayRule(t *testing.T) {
+	s := &Set{}
+	s.Add("keith", "", Admin, pw)
+	for name, d := range map[string]string{
+		"invalid UTF-8": "Keith \xff",
+		"newline":       "Keith\nB",
+		"escape":        "Keith \x1b[31m",
+		"C1 control":    "Keith \u0085B",
+		"too long":      strings.Repeat("é", MaxDisplay+1),
+	} {
+		if err := s.SetDisplay("keith", d); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+		if err := s.Add("ann", d, Viewer, pw); err == nil {
+			t.Errorf("%s accepted at add", name)
+		}
+	}
+	if err := s.SetDisplay("keith", strings.Repeat("é", MaxDisplay)); err != nil {
+		t.Errorf("64 characters: %v", err)
+	}
+}
+
+// TestLiveUpdateRace: a change written by someone else just after Live's
+// own change is not hidden behind Live's cache.
+func TestLiveUpdateRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	l, err := OpenLive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Update(func(s *Set) error { return s.Add("keith", "", Admin, pw) }); err != nil {
+		t.Fatal(err)
+	}
+	afterUpdate = func() {
+		afterUpdate = nil
+		// Another process adds an account the moment the lock is free.
+		if _, err := Update(path, func(s *Set) error { return s.Add("ann", "", Viewer, pw) }); err != nil {
+			t.Error(err)
+		}
+	}
+	defer func() { afterUpdate = nil }()
+	if _, err := l.Update(func(s *Set) error { return s.Add("bo", "", Viewer, pw) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.Current().Get("ann"); !ok {
+		t.Error("the other change is hidden: the cached accounts lack ann")
+	}
+}
+
+// TestLiveNoticesMode: making the file readable by others while serve runs
+// is noticed, and the file is refused.
+func TestLiveNoticesMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix modes")
+	}
+	path := filepath.Join(t.TempDir(), FileName)
+	if _, err := Update(path, func(s *Set) error { return s.Add("keith", "", Admin, pw) }); err != nil {
+		t.Fatal(err)
+	}
+	l, err := OpenLive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []error
+	l.OnReload = func(err error) { got = append(got, err) }
+	os.Chmod(path, 0o644)
+	l.Current()
+	if len(got) != 1 || got[0] == nil || !strings.Contains(got[0].Error(), "chmod 600") {
+		t.Errorf("reloads after chmod 644: %v", got)
+	}
+}

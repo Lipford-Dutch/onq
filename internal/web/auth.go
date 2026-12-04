@@ -146,7 +146,13 @@ func (s *server) who(r *http.Request) identity {
 	set := s.accounts()
 	switch {
 	case set.Len() > 0:
-		if token == "" || se.account == "" {
+		if token == "" {
+			return identity{}
+		}
+		if se.account == "" {
+			// A shared-password session: retired by the first account, for
+			// good, so emptying users.yaml later does not bring it back.
+			s.sessions.end(token)
 			return identity{}
 		}
 		a, ok := set.Get(se.account)

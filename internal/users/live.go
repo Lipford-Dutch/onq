@@ -23,6 +23,7 @@ type Live struct {
 type stat struct {
 	size  int64
 	mtime time.Time
+	mode  os.FileMode // a chmod alone is a change: the file may now be refused
 	ino   any
 }
 
@@ -31,7 +32,7 @@ func statOf(path string) stat {
 	if err != nil {
 		return stat{size: -1}
 	}
-	return stat{size: fi.Size(), mtime: fi.ModTime(), ino: fileID(fi)}
+	return stat{size: fi.Size(), mtime: fi.ModTime(), mode: fi.Mode(), ino: fileID(fi)}
 }
 
 // OpenLive loads the file; an error means it cannot be used.
@@ -71,11 +72,10 @@ func (l *Live) Current() *Set {
 
 // Update changes the file as Update does and returns the new accounts.
 func (l *Live) Update(change func(*Set) error) (*Set, error) {
-	s, err := Update(l.path, change)
+	s, st, err := update(l.path, change)
 	if err != nil {
 		return nil, err
 	}
-	st := statOf(l.path)
 	l.mu.Lock()
 	l.set, l.stat = s, st
 	l.mu.Unlock()

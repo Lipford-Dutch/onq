@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	yaml "go.yaml.in/yaml/v4"
 
@@ -98,11 +100,14 @@ func CheckRole(r Role) error {
 }
 
 func checkDisplay(d string) error {
-	if len([]rune(d)) > MaxDisplay {
+	if !utf8.ValidString(d) {
+		return errors.New("the display name is not valid UTF-8 text")
+	}
+	if utf8.RuneCountInString(d) > MaxDisplay {
 		return fmt.Errorf("the display name is longer than %d characters", MaxDisplay)
 	}
 	for _, r := range d {
-		if r < ' ' || r == 0x7f {
+		if unicode.IsControl(r) {
 			return errors.New("the display name holds a control character")
 		}
 	}
@@ -386,23 +391,40 @@ func (s *Set) save(path string) error {
 // not lose one another. Nothing is written when change fails. It returns
 // the accounts as written.
 func Update(path string, change func(*Set) error) (*Set, error) {
-	unlock, err := lock(path)
-	if err != nil {
-		return nil, err
+	s, _, err := update(path, change)
+	return s, err
+}
+
+// afterUpdate, when set by a test, runs as soon as an update has released
+// the lock: where another process's change can land.
+var afterUpdate func()
+
+// update is Update, also returning the file's stat as written, taken while
+// the lock is still held so it belongs to this write and no later one.
+func update(path string, change func(*Set) error) (*Set, stat, error) {
+	s, st, err := func() (*Set, stat, error) {
+		unlock, err := lock(path)
+		if err != nil {
+			return nil, stat{}, err
+		}
+		defer unlock()
+		s, err := Load(path)
+		if err != nil {
+			return nil, stat{}, err
+		}
+		if err := change(s); err != nil {
+			return nil, stat{}, err
+		}
+		if len(s.accounts) > 0 && s.admins() == 0 {
+			return nil, stat{}, ErrLastAdmin
+		}
+		if err := s.save(path); err != nil {
+			return nil, stat{}, err
+		}
+		return s, statOf(path), nil
+	}()
+	if afterUpdate != nil {
+		afterUpdate()
 	}
-	defer unlock()
-	s, err := Load(path)
-	if err != nil {
-		return nil, err
-	}
-	if err := change(s); err != nil {
-		return nil, err
-	}
-	if len(s.accounts) > 0 && s.admins() == 0 {
-		return nil, ErrLastAdmin
-	}
-	if err := s.save(path); err != nil {
-		return nil, err
-	}
-	return s, nil
+	return s, st, err
 }
