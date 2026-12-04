@@ -1,0 +1,17 @@
+{{define "title"}}Remove {{.Name}}{{end}}
+{{define "main"}}
+<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/users">{{icon "arrow-left"}}Users</a></nav>
+<div class="page-heading">
+  <div class="page-heading__title"><h1>Remove {{.Name}}?</h1></div>
+</div>
+<div class="panel">
+  <p>The account <code>{{.Name}}</code>{{if .Display}} ({{.Display}}){{end}}, role {{.Role}}, will no longer log in, and every browser using it is logged out.{{if .Self}} That includes this one: it is your account.{{end}} Runs it fired stay in the history.</p>
+  <form method="post" action="/users/{{.Name}}/remove">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="actions">
+      <button class="button" type="submit">{{icon "x"}}Remove {{.Name}}</button>
+      <a class="button button--quiet" href="/users">Keep it</a>
+    </div>
+  </form>
+</div>
+{{end}}

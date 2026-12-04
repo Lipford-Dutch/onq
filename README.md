@@ -63,12 +63,14 @@ lists the runs. `onq show <run-id>` prints what each step got and gave.
   a failed step is retried as the workflow says; `onq rerun` runs it again.
 - **Secrets** by name, redacted everywhere they could be printed.
 - **A web UI** for workflows (browse, create, edit, check, delete and run)
-  and runs, built in (at `http://127.0.0.1:8377/` while `onq serve` runs), and
-  a CLI with `--json` for agents.
+  and runs, built in (at `http://127.0.0.1:8377/` while `onq serve` runs),
+  with accounts and roles (viewer, editor, admin) for more than one person,
+  and a CLI with `--json` for agents.
 
 ## What it is not
 
-- Not a hosted service: there are no accounts and no billing.
+- Not a hosted service: there is no sign-up and no billing. The accounts
+  for your own web UI live in a file in your data folder.
 - Not a visual editor: the files are the source of truth.
 - Not a library of connectors: you reach other services over HTTP, the
   shell or MCP servers; there is no OAuth broker for third-party services.

@@ -26,6 +26,7 @@ type runSummary struct {
 	ID         int64   `json:"id"`
 	Workflow   string  `json:"workflow"`
 	Trigger    string  `json:"trigger"`
+	FiredBy    string  `json:"fired_by"` // the account that fired it in the web UI; "" otherwise
 	Status     string  `json:"status"`
 	Started    string  `json:"started"`
 	Finished   *string `json:"finished"`    // null while running
@@ -35,7 +36,7 @@ type runSummary struct {
 }
 
 func summarize(r store.Run) runSummary {
-	s := runSummary{ID: r.ID, Workflow: r.Workflow, Trigger: r.Trigger, Status: r.Status, Started: utcTime(r.Started), Error: r.Error}
+	s := runSummary{ID: r.ID, Workflow: r.Workflow, Trigger: r.Trigger, FiredBy: r.FiredBy, Status: r.Status, Started: utcTime(r.Started), Error: r.Error}
 	if !r.Finished.IsZero() {
 		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
 		s.Finished, s.DurationMS = &f, &ms
@@ -44,6 +45,15 @@ func summarize(r store.Run) runSummary {
 		s.RerunOf = &r.RerunOf
 	}
 	return s
+}
+
+// triggerText is the trigger kind, with who fired it when someone did:
+// manual, by keith.
+func triggerText(r store.Run) string {
+	if r.FiredBy != "" {
+		return r.Trigger + ", by " + r.FiredBy
+	}
+	return r.Trigger
 }
 
 // openHistory opens the run history, printing why when it cannot.
@@ -108,7 +118,7 @@ func runRuns(c *Context) int {
 		if !r.Finished.IsZero() {
 			took = out.Duration(r.Finished.Sub(r.Started))
 		}
-		trigger := r.Trigger
+		trigger := triggerText(r)
 		if r.RerunOf != 0 {
 			trigger += fmt.Sprintf(", rerun of %d", r.RerunOf)
 		}
@@ -195,7 +205,7 @@ func runShow(c *Context) int {
 	p := c.Out()
 	w := p.Writer()
 	fmt.Fprintf(w, "run %d  %s  %s\n", run.ID, run.Workflow, p.Status(run.Status))
-	trigger := run.Trigger
+	trigger := triggerText(*run)
 	if run.RerunOf != 0 {
 		trigger += fmt.Sprintf(", rerun of run %d", run.RerunOf)
 	}

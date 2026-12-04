@@ -354,39 +354,104 @@ defined secret names (never values). A workflow's page has a button
 to fire it by hand, and a run's page has Re-run. The header also includes a
 theme toggle (system, light, or dark) and a `Docs` link, which opens
 `https://onq.kodade.com/docs/` by default; set `docs_url` in `config.yaml`
-to point it at another `http` or `https` address. It does not edit anything:
-where another tool would show an edit button, it shows the file's path.
+to point it at another `http` or `https` address. New workflow, Edit and
+Delete change the workflow files themselves, as plain text, after
+checking them as `onq validate` does. What each person may do follows their
+role (see [Accounts](#accounts)): only an editor or admin fires, re-runs or
+changes a workflow, and only an admin opens Settings.
 
 ![The run page](screenshots/run-light.png#only-light)
 ![The run page](screenshots/run-dark.png#only-dark)
 
 Who can open it follows one rule:
 
-- **A password is set** (the secret `web_password`, at least 8 characters):
-  every page asks for it, on any address, `127.0.0.1` included.
-- **No password and `onq serve` on `127.0.0.1`** (the default): no login;
-  only this machine can reach it.
-- **No password and any other address, or `trust_proxy: true`** (below):
-  `onq serve` refuses to start.
+- **There is an account** (in `users.yaml`, see [Accounts](#accounts)):
+  every page asks for a name and password, on any address, `127.0.0.1`
+  included, and each account's role says what it may do. `web_password`
+  no longer logs anyone in.
+- **No account, and a password is set** (the secret `web_password`, at
+  least 8 characters): every page asks for it, on any address. It is one
+  shared login that may do everything.
+- **No account, no password and `onq serve` on `127.0.0.1`** (the default):
+  no login; only this machine can reach it.
+- **No account, no password and any other address, or `trust_proxy: true`**
+  (below): `onq serve` refuses to start.
 
 `/hooks/`, `/healthz` and (when `mcp_token` is set) `/mcp` stay open to the
 web login in every mode; webhooks and `/mcp` have their own secrets. The
-`listening` log line says which modes are in force: `web=open-loopback` or
-`web=password`, and `mcp=on` or `mcp=off`.
+`listening` log line says which modes are in force: `web=accounts`,
+`web=password` or `web=open-loopback`, and `mcp=on` or `mcp=off`.
 
 ```text
 $ onq serve --listen 0.0.0.0:8377
-onq: serve listens on [::]:8377, beyond this machine, so the web UI needs a password and none is set.
-Set one with: onq secrets set web_password (or the variable ONQ_SECRET_WEB_PASSWORD), or listen on 127.0.0.1.
-$ printf '%s' 'choose-a-long-password' | onq secrets set web_password
-$ onq serve
-time=... event=listening addr=127.0.0.1:8377 version=0.1.0 workflows=2 invalid=0 web=password
+onq: serve listens on [::]:8377, beyond this machine, so the web UI needs a password or an account and has neither.
+Add an account with: onq users add <name>, or set a shared password with: onq secrets set web_password (or the variable ONQ_SECRET_WEB_PASSWORD); or listen on 127.0.0.1.
+$ onq users add keith
+Password for keith:
+Again:
+account keith added as admin to /home/keith/.local/share/onq/users.yaml
+$ onq serve --listen 0.0.0.0:8377
+time=... event=listening addr=[::]:8377 version=0.2.0 workflows=2 invalid=0 web=accounts
 ```
 
 A login lasts 30 days, until Log out, or until `serve` restarts. After 5
 wrong passwords from one address, each try waits a second, then longer, up
-to 5 minutes. Treat it as a shared password for one trusted owner, not as an
-account system.
+to 5 minutes.
+
+## Accounts
+
+More than one person can log in, each with their own name, password and
+role. The accounts live in `users.yaml` in the data folder, beside
+`secrets`: mode `0600` (OnQ refuses the file when other users can read it),
+each password stored only as a salted PBKDF2-SHA256 hash. Change them with
+`onq users` on the machine or, as an admin, on the web UI's Users page;
+`onq serve` notices a change to the file and applies it at once.
+
+| Role | May |
+|---|---|
+| `viewer` | read workflows and runs, set the theme, change their own display name and password |
+| `editor` | also fire and re-run workflows, and create, edit and delete them |
+| `admin` | also open Settings and manage accounts on the Users page |
+
+**An editor is trusted with the machine.** A `command` step runs anything
+as the user OnQ runs as, so whoever can fire or change a workflow can run
+commands there. Give `editor` and `admin` only to people you would give a
+shell; give everyone else `viewer`.
+
+```text
+onq users add <name> [--role viewer|editor|admin] [--display "Their Name"]
+onq users list [--json]
+onq users passwd <name>
+onq users role <name> <role>
+onq users rm <name>
+```
+
+A password is read from the terminal without being shown, twice, or from
+standard input when it is not a terminal (`onq users add ann < password-file`);
+never from the command line. It has 10 to 256 characters. A name is 1 to 32
+lower case letters, digits, `-` and `_`.
+
+**The first account** is an admin (`onq users add` makes it one when the file
+is empty). Add it with `onq users add <name>`, or in the browser: the
+shared-password login, or the open UI on `127.0.0.1`, may open
+`/users` as an admin. Creating the first account retires the shared password
+and the open access: from then on every address needs an account, and the
+browser that made it logs in again. Remove `web_password` once everyone has
+an account: `onq secrets rm web_password`.
+
+A run fired or re-run by hand from the web UI records the account that fired
+it: the run list and the run's page say `manual, by keith`, and `onq show` and
+`onq runs --json` carry it as `fired_by`. A trigger, or `onq run` from the
+CLI, records no one.
+
+Changing an account's role or password, or removing it, logs it out
+everywhere; changing your own password on your profile (`/profile`, the
+name at the right of the header) logs out your other browsers only. There
+is always at least one admin: the last one can be neither removed nor given
+a lesser role.
+
+**Lost the last admin's password?** On the machine, as the user OnQ runs as:
+`onq users passwd <name>` sets a new one, and `onq users list` shows the names.
 
 ## Run it as a service
 
@@ -422,7 +487,7 @@ The data folder is the volume `/data` (`ONQ_DATA=/data`), and the default
 command is `serve --listen 0.0.0.0:8377`.
 
 **The container listens beyond localhost, so the web UI needs a password
-and `onq` will not start without one.** Put it in a file only you can read
+or an account, and `onq` will not start with neither.** Put it in a file only you can read
 and hand the file to Docker; it is never in the image or in a Compose file:
 
 ```text
@@ -439,7 +504,9 @@ Other `ONQ_SECRET_<NAME>` lines in the same file are secrets for workflows.
 Behind a proxy, add `trust_proxy: true` to `config.yaml` in the volume (see
 "Put it on the internet").
 Instead of the file, `printf '%s' "$PASSWORD" | docker run --rm -i -v onq-data:/data onq secrets set web_password`
-stores the password in the volume before the first start.
+stores the password in the volume before the first start. For
+[accounts](#accounts) instead, add the first one to the volume the same way:
+`printf '%s\n' "$PASSWORD" | docker run --rm -i -v onq-data:/data onq users add keith`.
 
 With Compose, [`deploy/compose.yaml`](https://github.com/Lipford-Dutch/onq/blob/main/deploy/compose.yaml) does the same
 with a named volume, a port bound to localhost and the password from
@@ -493,7 +560,8 @@ trust_proxy: true      # in config.yaml; restart onq serve
 
 Then point the proxy or tunnel at `http://127.0.0.1:8377` and pass everything
 through. Every page is behind the login; `/hooks/` and `/healthz` stay open.
-`onq serve` refuses to start with `trust_proxy: true` and no password.
+`onq serve` refuses to start with `trust_proxy: true` and neither an account
+nor a password.
 
 Caddy gets its certificate by itself:
 
@@ -566,8 +634,9 @@ Everything OnQ keeps is in the data folder:
 | Workflows | `workflows/` | Yes. They are the whole of what you wrote; keep them in Git too. |
 | Settings | `config.yaml` | Yes. |
 | Secrets | `secrets` (mode `0600`) | Yes, somewhere private. Or keep them in your password manager and set them again. |
+| Accounts | `users.yaml` (mode `0600`) | Yes, somewhere private. It holds password hashes, never passwords. |
 | Run history and poll cursors | `onq.db` (and `onq.db-wal`, `onq.db-shm` while running) | If you want the past. Deleting it loses history, never a workflow, but a poll then starts again with a first poll. |
-| Lock | `serve.lock` | No. |
+| Locks | `serve.lock`, `users.yaml.lock` | No. |
 
 The database can be copied while OnQ runs only in a safe way: ask SQLite
 for a consistent copy, or stop `onq serve` and copy the files.
@@ -598,5 +667,8 @@ One trusted owner writes every workflow, and a `command` step runs anything,
 as the user OnQ runs as. So anyone who can write a file in the `workflows`
 folder — or anyone holding `mcp_token` — can run commands on that machine:
 guard the data folder, `mcp_token` and whatever reaches OnQ's port as you
-would a shell. The web UI's password lets whoever holds it fire and
-re-run the workflows that exist, so keep it long and private.
+would a shell. An account with the `editor` or `admin` role, and the shared
+`web_password` while there is no account, may fire and re-run workflows and
+create, edit and delete them in the browser (and so run any command): give those only to people you would
+give a shell, and keep passwords long and private. A `viewer` reads and runs
+nothing.

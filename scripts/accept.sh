@@ -549,6 +549,70 @@ kill -TERM "$serve_pid"
 wait "$serve_pid" || true
 serve_pid=""
 
+# M11: accounts. onq users adds them from standard input; serve starts
+# beyond loopback with them and no password; a viewer is refused a fire
+# (403), an editor fires, and the run says who fired it.
+acc="$scratch/acc"
+mkdir -p "$acc/workflows"
+cp "$srv/workflows/burst.yaml" "$acc/workflows/"
+printf 'accept-admin-pass-1\n' | "$bin" --data "$acc" users add boss >/dev/null
+printf 'accept-viewer-pass-2\n' | "$bin" --data "$acc" users add vic --role viewer >/dev/null
+printf 'accept-editor-pass-3\n' | "$bin" --data "$acc" users add eddie --role editor --display "Eddie E" >/dev/null
+"$bin" --data "$acc" users list --json >"$scratch/users.json"
+grep -qF '{"name":"eddie","display":"Eddie E","role":"editor"}' "$scratch/users.json"
+if grep -q 'accept-\|pbkdf2' "$scratch/users.json"; then echo "users list shows a password or hash"; exit 1; fi
+if grep -q 'accept-' "$acc/users.yaml"; then echo "a password is in users.yaml"; exit 1; fi
+code=0
+"$bin" --data "$acc" users rm nobody >/dev/null 2>&1 || code=$?
+test "$code" -eq 3
+"$bin" --data "$acc" serve --listen 0.0.0.0:0 2>"$scratch/serve4.log" &
+serve_pid=$!
+wait_for 100 grep -q 'event=listening' "$scratch/serve4.log"
+grep -q 'web=accounts' "$scratch/serve4.log"
+port="$(sed -n 's/.*event=listening addr=[^ ]*:\([0-9][0-9]*\) .*/\1/p' "$scratch/serve4.log" | head -n 1)"
+base="http://127.0.0.1:$port"
+wait_for 100 curl -fsS "$base/healthz"
+# form_token <jar> <path>: the form token of a page, opened with the jar.
+form_token() {
+  curl -sS -b "$1" -c "$1" -o "$scratch/form.html" "$base$2"
+  sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' "$scratch/form.html" | head -n 1
+}
+# login <name> <password> <jar>: prints the status code of the login.
+login() {
+  tok="$(form_token "$3" /login)"
+  curl -sS -b "$3" -c "$3" -o /dev/null -w '%{http_code}' -X POST "$base/login" -H "Origin: $base" \
+    --data-urlencode "csrf=$tok" --data-urlencode "name=$1" --data-urlencode "password=$2"
+}
+# fire_as <jar>: fires burst by hand; prints the status code, headers to fire.head.
+fire_as() {
+  tok="$(form_token "$1" /workflows/burst)"
+  curl -sS -b "$1" -D "$scratch/fire.head" -o /dev/null -w '%{http_code}' -X POST "$base/workflows/burst/run" \
+    -H "Origin: $base" --data-urlencode "csrf=$tok" --data-urlencode 'payload={"word":"by-hand"}'
+}
+test "$(login vic wrong-password-0 "$scratch/vic.jar")" = 401
+test "$(login vic accept-viewer-pass-2 "$scratch/vic.jar")" = 303
+if curl -fsS -b "$scratch/vic.jar" "$base/workflows/burst" | grep -q 'action="/workflows/burst/run"'; then echo "a viewer is shown the fire form"; exit 1; fi
+test "$(fire_as "$scratch/vic.jar")" = 403
+test "$(login eddie accept-editor-pass-3 "$scratch/eddie.jar")" = 303
+curl -fsS -b "$scratch/eddie.jar" "$base/" | grep -q 'Eddie E'
+test "$(fire_as "$scratch/eddie.jar")" = 303
+id="$(tr -d '\r' <"$scratch/fire.head" | sed -n 's/^[Ll]ocation: \/runs\/\([0-9][0-9]*\)$/\1/p')"
+test -n "$id"
+"$bin" --data "$acc" show "$id" --json | grep -qF '"fired_by":"eddie"'
+curl -fsS -b "$scratch/eddie.jar" "$base/runs/$id" | grep -q 'manual, by eddie'
+# A viewer is refused the editor; an editor creates a workflow with its form.
+test "$(curl -sS -b "$scratch/vic.jar" -o /dev/null -w '%{http_code}' "$base/new")" = 403
+tok="$(form_token "$scratch/eddie.jar" /new)"
+test "$(curl -sS -b "$scratch/eddie.jar" -o /dev/null -w '%{http_code}' -X POST "$base/workflows" -H "Origin: $base" \
+  --data-urlencode "csrf=$tok" --data-urlencode "slug=made-in-browser" --data-urlencode "action=save" \
+  --data-urlencode "text=$(printf 'name: Made in the browser\non:\n  webhook:\n    path: /hooks/made\nsteps:\n  - name: say\n    command:\n      argv: [echo, made]\n')")" = 303
+test -f "$acc/workflows/made-in-browser.yaml"
+"$bin" --data "$acc" validate made-in-browser >/dev/null
+if grep -q 'accept-\|pbkdf2' "$scratch/serve4.log"; then echo "a password or hash is in the serve log"; exit 1; fi
+kill -TERM "$serve_pid"
+wait "$serve_pid" || true
+serve_pid=""
+
 # M6: packaging and docs. The examples validate, and those that need nothing
 # but OnQ run; the yaml in the docs validates; no relative link is dead; a
 # release archive for this host holds the licences and a binary that prints

@@ -53,7 +53,7 @@ func (s *Served) Workflows() ([]File, error) {
 // Start fires the version of the workflow serve runs, as kind manual,
 // through serve's runner. A busy workflow with overlap: skip stores the
 // firing as a skipped run with the reason, which the page then shows.
-func (s *Served) Start(slug string, payload any, rerunOf int64) (int64, error) {
+func (s *Served) Start(slug string, payload any, rerunOf int64, firedBy string) (int64, error) {
 	for _, l := range s.Service.Loaded() {
 		if workflow.Slug(l.File) != slug {
 			continue
@@ -61,7 +61,7 @@ func (s *Served) Start(slug string, payload any, rerunOf int64) (int64, error) {
 		if l.Workflow == nil {
 			return 0, &InvalidError{Errors: l.Invalid}
 		}
-		f, err := s.Service.Runner().FireMeta(l.Workflow, store.Meta{Trigger: "manual", RerunOf: rerunOf}, payload)
+		f, err := s.Service.Runner().FireMeta(l.Workflow, store.Meta{Trigger: "manual", RerunOf: rerunOf, FiredBy: firedBy}, payload)
 		if errors.Is(err, triggers.ErrStopping) {
 			return 0, errors.New("onq is stopping, so the run was not started")
 		}

@@ -384,3 +384,37 @@ func writeRuns(t *testing.T, dir string) {
 		}
 	}
 }
+
+// TestFiredBy checks who fired a run is stored on every path a run is
+// written, and is empty for a trigger.
+func TestFiredBy(t *testing.T) {
+	db := open(t, t.TempDir())
+	red := secrets.NewRedactor(secrets.Map{})
+	reserved, err := db.Recorder(red, Meta{Trigger: "manual", FiredBy: "keith"}).Reserve("w", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	skipped, err := db.Recorder(red, Meta{Trigger: "manual", FiredBy: "ann"}).Skipped("w", nil, time.Now(), "busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := load(t, "name: W\non:\n  webhook:\n    path: /hooks/w\nsteps:\n  - name: s\n    stop: done\n", secrets.Map{})
+	rec := db.Recorder(red, Meta{Trigger: "manual", FiredBy: "bo"})
+	res := engine.Run(context.Background(), wf, nil, engine.Options{Recorder: rec})
+	hook, err := db.Recorder(red, Meta{Trigger: "webhook"}).Reserve("w", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]string{reserved: "keith", skipped: "ann", res.ID: "bo", hook: ""} {
+		run, err := db.Get(id)
+		if err != nil || run.FiredBy != want {
+			t.Errorf("run %d: fired_by %q, want %q (%v)", id, run.FiredBy, want, err)
+		}
+	}
+	runs, _ := db.List(Filter{})
+	for _, r := range runs {
+		if r.ID == reserved && r.FiredBy != "keith" {
+			t.Errorf("List: fired_by %q", r.FiredBy)
+		}
+	}
+}

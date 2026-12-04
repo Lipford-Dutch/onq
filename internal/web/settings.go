@@ -66,7 +66,12 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		grace = config.DefaultShutdownGrace
 	}
 	access := s.clean(st.Access)
-	if access == "" {
+	if s.accounts().Len() > 0 {
+		access = "accounts (users.yaml)"
+		if s.Password != "" {
+			access += "; the shared password (web_password) is retired"
+		}
+	} else if access == "" {
 		if s.Password != "" {
 			access = "password (web_password)"
 		} else {

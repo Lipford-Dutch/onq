@@ -219,25 +219,40 @@ func TestWebAccess(t *testing.T) {
 		addr     net.Addr
 		password string
 		proxy    bool
+		accounts int
 		mode     string
 		problem  string // a substring
 	}{
-		{"loopback, no password", loop, "", false, "open-loopback", ""},
-		{"loopback v6, no password", loop6, "", false, "open-loopback", ""},
-		{"loopback with a password", loop, "pw", false, "password", ""},
-		{"loopback with a password and a proxy", loop, "pw", true, "password", ""},
-		{"beyond with a password", beyond, "pw", false, "password", ""},
-		{"beyond, no password", beyond, "", false, "", "beyond this machine"},
-		{"loopback, trust_proxy, no password", loop, "", true, "", "trust_proxy is set"},
-		{"beyond, trust_proxy, no password", beyond, "", true, "", "beyond this machine"},
+		{"loopback, no password", loop, "", false, 0, "open-loopback", ""},
+		{"loopback v6, no password", loop6, "", false, 0, "open-loopback", ""},
+		{"loopback with a password", loop, "pw", false, 0, "password", ""},
+		{"loopback with a password and a proxy", loop, "pw", true, 0, "password", ""},
+		{"beyond with a password", beyond, "pw", false, 0, "password", ""},
+		{"beyond with a password and a proxy", beyond, "pw", true, 0, "password", ""},
+		{"beyond, no password", beyond, "", false, 0, "", "beyond this machine"},
+		{"loopback, trust_proxy, no password", loop, "", true, 0, "", "trust_proxy is set"},
+		{"beyond, trust_proxy, no password", beyond, "", true, 0, "", "beyond this machine"},
+		// Once there is an account, it is the login everywhere, password or not.
+		{"loopback, an account", loop, "", false, 1, "accounts", ""},
+		{"loopback v6, an account", loop6, "", false, 1, "accounts", ""},
+		{"loopback, an account and a password", loop, "pw", false, 2, "accounts", ""},
+		{"loopback, an account and a proxy", loop, "", true, 1, "accounts", ""},
+		{"loopback, an account, a password and a proxy", loop, "pw", true, 1, "accounts", ""},
+		{"beyond, an account", beyond, "", false, 1, "accounts", ""},
+		{"beyond, an account and a password", beyond, "pw", false, 1, "accounts", ""},
+		{"beyond, an account and a proxy", beyond, "", true, 1, "accounts", ""},
+		{"beyond, an account, a password and a proxy", beyond, "pw", true, 1, "accounts", ""},
 	}
 	for _, c := range cases {
-		mode, problem := webAccess(c.addr, c.password, c.proxy)
+		mode, problem := webAccess(c.addr, c.password, c.proxy, c.accounts)
 		if mode != c.mode || (c.problem == "") != (problem == "") || !strings.Contains(problem, c.problem) {
 			t.Errorf("%s: mode %q problem %q, want %q and %q", c.name, mode, problem, c.mode, c.problem)
 		}
 		if problem != "" && !strings.Contains(problem, "onq secrets set web_password") {
 			t.Errorf("%s: the message does not say how to set a password: %s", c.name, problem)
+		}
+		if problem != "" && !strings.Contains(problem, "onq users add") {
+			t.Errorf("%s: the message does not say how to add an account: %s", c.name, problem)
 		}
 	}
 }
@@ -304,5 +319,74 @@ func TestServeLoopbackModes(t *testing.T) {
 	if code := c.serve(make(chan os.Signal)); code != exit.Error || !strings.Contains(errs.String(), "trust_proxy") ||
 		!strings.Contains(errs.String(), "onq secrets set web_password") {
 		t.Errorf("trust_proxy without a password: exit %d\n%s", code, errs)
+	}
+}
+
+// TestServeAccounts adds accounts with onq users while serve runs: serve
+// applies them at once, a viewer is refused a fire, an editor fires, and
+// the run records who fired it. A bad edit of users.yaml is logged and the
+// accounts before it stay. Nothing logged holds a password or a hash.
+func TestServeAccounts(t *testing.T) {
+	skipWithoutShell(t)
+	data := webData(t)
+	// An account before start lets serve start beyond loopback with no password.
+	if code, _, e := usersRun(t, data, pwAdmin+"\n", nil, "add", "keith"); code != exit.OK {
+		t.Fatalf("add keith: %s", e)
+	}
+	base, logs, stop := startServeOn(t, data, fixtureSecrets, "0.0.0.0:0")
+	if !strings.Contains(logs.String(), "web=accounts") {
+		t.Errorf("the log does not name the access mode:\n%s", logs)
+	}
+	for _, args := range [][]string{{"add", "vi", "--role", "viewer"}, {"add", "ed", "--role", "editor"}} {
+		if code, _, e := usersRun(t, data, pwViewer+"\n", nil, args...); code != exit.OK {
+			t.Fatalf("%v: %s", args, e)
+		}
+	}
+	logIn := func(name string) *http.Client {
+		c := browser()
+		_, page := get(t, c, base+"/login")
+		tok := formToken.FindStringSubmatch(page)
+		if tok == nil || !strings.Contains(page, `name="name"`) {
+			t.Fatalf("login page: %s", page)
+		}
+		resp, _ := postForm(t, c, base, "/login", url.Values{"csrf": {tok[1]}, "name": {name}, "password": {pwViewer}})
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("log in as %s: %d", name, resp.StatusCode)
+		}
+		return c
+	}
+	fire := func(c *http.Client) *http.Response {
+		_, page := get(t, c, base+"/runs")
+		tok := formToken.FindStringSubmatch(page)
+		resp, _ := postForm(t, c, base, "/workflows/hi/run", url.Values{"csrf": {tok[1]}, "payload": {`{"body":{"word":"x"}}`}})
+		return resp
+	}
+	if resp := fire(logIn("vi")); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("viewer fire: %d", resp.StatusCode)
+	}
+	resp := fire(logIn("ed"))
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("editor fire: %d", resp.StatusCode)
+	}
+	id := strings.TrimPrefix(resp.Header.Get("Location"), "/runs/")
+	waitFor(t, "the run to be stored", func() bool {
+		_, o, _ := runEnv(t, map[string]string{"ONQ_DATA": data}, "show", id, "--json")
+		return strings.Contains(o, `"fired_by":"ed"`)
+	})
+	_, o, _ := runEnv(t, map[string]string{"ONQ_DATA": data, "TZ": "UTC"}, "show", id)
+	if !strings.Contains(o, "trigger  manual, by ed") {
+		t.Errorf("show does not say who fired it:\n%s", o)
+	}
+	// A broken edit is logged; the accounts before it still log in.
+	os.WriteFile(filepath.Join(data, "users.yaml"), []byte("users: [\n"), 0o600)
+	logIn("ed")
+	if !strings.Contains(logs.String(), "event=users-invalid") {
+		t.Errorf("a broken users.yaml was not logged:\n%s", logs)
+	}
+	stop()
+	for _, s := range []string{pwAdmin, pwViewer, "pbkdf2"} {
+		if strings.Contains(logs.String(), s) {
+			t.Errorf("%q is in the serve log", s)
+		}
 	}
 }

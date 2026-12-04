@@ -1,0 +1,113 @@
+{{define "title"}}Users{{end}}
+{{define "main"}}
+<div class="page-heading">
+  <div>
+    <div class="page-heading__title"><h1>Users</h1></div>
+    <div class="page-heading__facts">
+      <span class="page-heading__note">Accounts live in <code>users.yaml</code> in the data folder; <code>onq users</code> changes them on the machine too.</span>
+    </div>
+  </div>
+</div>
+{{- if .Problem}}
+<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Problem}}</p></div></div>
+{{- end}}
+<section class="section">
+  <h2>Roles</h2>
+  <div class="panel">
+    <dl class="kv">
+      <div class="kv__row"><dt>viewer</dt><dd>Reads workflows and runs.</dd></div>
+      <div class="kv__row"><dt>editor</dt><dd>Also fires and re-runs workflows, and creates, edits and deletes them. A command step runs anything on this machine, so an editor is trusted with the machine.</dd></div>
+      <div class="kv__row"><dt>admin</dt><dd>Also sees the settings and manages accounts.</dd></div>
+    </dl>
+  </div>
+</section>
+{{- if .Users}}
+<section class="section">
+  <h2>Accounts</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Display name</th>
+          <th scope="col">Role</th>
+          <th scope="col">New password</th>
+          <th scope="col"><span class="visually-hidden">Remove</span></th>
+        </tr>
+      </thead>
+      <tbody>
+      {{- range .Users}}
+        <tr>
+          <td class="data">{{.Name}}{{if .Self}} <span class="muted">(you)</span>{{end}}</td>
+          <td>{{.Display}}</td>
+          <td>
+            <form class="inline-form" method="post" action="/users/{{.Name}}/role">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <label class="visually-hidden" for="role-{{.Name}}">Role of {{.Name}}</label>
+              <select id="role-{{.Name}}" name="role">
+                {{- $role := .Role}}
+                {{- range $.Roles}}
+                <option value="{{.}}"{{if eq . $role}} selected{{end}}>{{.}}</option>
+                {{- end}}
+              </select>
+              <button class="button button--quiet" type="submit">Change role</button>
+            </form>
+          </td>
+          <td>
+            <form class="inline-form" method="post" action="/users/{{.Name}}/password">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <label class="visually-hidden" for="password-{{.Name}}">New password for {{.Name}}</label>
+              <input id="password-{{.Name}}" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required>
+              <button class="button button--quiet" type="submit">{{icon "key"}}Set</button>
+            </form>
+          </td>
+          <td class="table__end"><a href="/users/{{.Name}}/remove">Remove</a></td>
+        </tr>
+      {{- end}}
+      </tbody>
+    </table>
+  </div>
+  <p class="hint">Changing an account's role or password logs it out everywhere. The last admin can be neither removed nor given a lesser role.</p>
+</section>
+{{- end}}
+<section class="section">
+  <h2>{{if .First}}Add the first account{{else}}Add an account{{end}}</h2>
+  {{- if .First}}
+  <div class="notice">{{icon "users"}}<p>There are no accounts yet. The first one is an admin, and creating it retires {{if .Shared}}the shared password (the secret <code>web_password</code>){{else}}the open access this machine has now{{end}}: from then on everyone logs in with an account, and this browser logs in again.</p></div>
+  {{- end}}
+  {{- if .Available}}
+  <div class="panel">
+    <form method="post" action="/users">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="form-row">
+        <div class="field">
+          <label for="add-name">Name</label>
+          <input id="add-name" name="name" type="text" maxlength="32" pattern="[a-z0-9_\-]+" autocapitalize="none" spellcheck="false" value="{{.Name}}" required>
+        </div>
+        <div class="field">
+          <label for="add-display">Display name</label>
+          <input id="add-display" name="display" type="text" maxlength="64" value="{{.Display}}">
+        </div>
+        <div class="field">
+          <label for="add-role">Role</label>
+          <select id="add-role" name="role">
+            {{- $role := .Role}}
+            {{- range .Roles}}
+            <option value="{{.}}"{{if eq . $role}} selected{{end}}>{{.}}</option>
+            {{- end}}
+          </select>
+        </div>
+        <div class="field">
+          <label for="add-password">Password</label>
+          <input id="add-password" name="password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required>
+        </div>
+      </div>
+      <p class="hint">A name is lower case letters, digits, <code>-</code> and <code>_</code>, at most 32. A password has at least 10 characters.</p>
+      <div class="actions"><button class="button" type="submit">{{icon "user"}}Add account</button></div>
+    </form>
+  </div>
+  {{- else}}
+  <div class="panel"><p>This UI has no accounts file. Run <code>onq serve</code>, or add accounts with <code>onq users add &lt;name&gt;</code>.</p></div>
+  {{- end}}
+</section>
+{{end}}
