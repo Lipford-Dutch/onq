@@ -96,6 +96,19 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	ui := web.New(web.Options{
 		History: fromServe, Workflows: fromServe, Runner: fromServe, Redactor: fromServe,
 		Password: password, TrustProxy: cfg.TrustProxy,
+		Settings: web.Settings{
+			Version:       c.Env.Version,
+			DataDir:       dir,
+			Listen:        ln.Addr().String(),
+			MaxRuns:       cfg.Runs(),
+			MaxQueue:      cfg.Queue(),
+			ShutdownGrace: cfg.Grace(),
+			TrustProxy:    cfg.TrustProxy,
+			Access:        webAccessLabel(mode),
+			DocsURL:       cfg.Docs(),
+			MCPServers:    cfg.MCPServers,
+			SecretNames:   func() []string { return svc.Secrets().Names() },
+		},
 	})
 	srv := &http.Server{Handler: newMux(svc, c.Env.Version, ui), ReadHeaderTimeout: 10 * time.Second}
 	svc.Start()
@@ -180,6 +193,14 @@ func webAccess(addr net.Addr, password string, trustProxy bool) (mode, problem s
 		return "", fmt.Sprintf("onq: trust_proxy is set, so requests arrive through a proxy from elsewhere and the web UI needs a password; none is set.\n%s, or remove trust_proxy from config.yaml.\n", set)
 	}
 	return webOpen, ""
+}
+
+// webAccessLabel turns the log mode into the text shown on /settings.
+func webAccessLabel(mode string) string {
+	if mode == webPassworded {
+		return "password (web_password)"
+	}
+	return "open on loopback only"
 }
 
 // isLoopback reports whether a listener's address reaches this machine only.

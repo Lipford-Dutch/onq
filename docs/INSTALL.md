@@ -216,9 +216,15 @@ FORMAT.md has the whole table. Config changes need a restart of `onq serve`.
 
 `onq serve` also serves a web UI on the same address, at
 <http://127.0.0.1:8377/>. It shows the workflows (each with its file path,
-its trigger and any validation errors), the runs, and one run with every
-step's input, output, duration and attempts. A workflow's page has a button
-to fire it by hand, and a run's page has Re-run. It does not edit anything:
+its trigger and any validation errors), the runs, one run with every
+step's input, output, duration and attempts, and a read-only Settings page
+(`/settings`) showing the version, data folder, listen address, concurrency
+and proxy settings, configured MCP servers (with secrets by name only) and
+defined secret names (never values). A workflow's page has a button
+to fire it by hand, and a run's page has Re-run. The header also includes a
+theme toggle (system, light, or dark) and a `Docs` link, which opens
+`https://onq.kodade.com/docs/` by default; set `docs_url` in `config.yaml`
+to point it at another `http` or `https` address. It does not edit anything:
 where another tool would show an edit button, it shows the file's path.
 
 ![The run page](screenshots/run-light.png#only-light)

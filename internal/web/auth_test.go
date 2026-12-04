@@ -97,7 +97,7 @@ func (c *client) logIn(t *testing.T, password string, hdr map[string]string) (*h
 func TestLoginRequired(t *testing.T) {
 	srv, _ := loginSite(t, false)
 	c := newClient(srv.URL)
-	for _, p := range []string{"/", "/runs", "/runs/1", "/workflows/w", "/nope"} {
+	for _, p := range []string{"/", "/runs", "/runs/1", "/workflows/w", "/settings", "/nope"} {
 		resp, _ := c.do(t, "GET", p, nil, nil)
 		if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/login") {
 			t.Errorf("%s: %d %q", p, resp.StatusCode, resp.Header.Get("Location"))

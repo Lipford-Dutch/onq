@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -29,7 +30,8 @@ type Config struct {
 
 	// M5: the web UI. Set only when a reverse proxy in front of serve sets
 	// X-Forwarded-Proto and X-Forwarded-For; serve then trusts them.
-	TrustProxy bool `yaml:"trust_proxy"`
+	TrustProxy bool   `yaml:"trust_proxy"`
+	DocsURL    string `yaml:"docs_url"` // M7: where Docs in the web UI opens
 }
 
 // Load reads dir/config.yaml. A missing file is the default config.
@@ -62,6 +64,7 @@ const (
 	DefaultMaxRuns       = 8
 	DefaultMaxQueue      = 100
 	DefaultShutdownGrace = 30 * time.Second
+	DefaultDocsURL       = "https://onq.kodade.com/docs/"
 )
 
 func (c *Config) checkServe() error {
@@ -74,6 +77,12 @@ func (c *Config) checkServe() error {
 	if c.ShutdownGrace != "" {
 		if d, err := time.ParseDuration(c.ShutdownGrace); err != nil || d < 0 {
 			return fmt.Errorf("shutdown_grace: %q is not a duration; write it like 30s or 2m", c.ShutdownGrace)
+		}
+	}
+	if c.DocsURL != "" {
+		u, err := url.Parse(c.DocsURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("docs_url: %q is not an http or https URL", c.DocsURL)
 		}
 	}
 	return nil
@@ -110,4 +119,12 @@ func (c Config) Grace() time.Duration {
 		return DefaultShutdownGrace
 	}
 	return d
+}
+
+// Docs is docs_url, or DefaultDocsURL.
+func (c Config) Docs() string {
+	if c.DocsURL == "" {
+		return DefaultDocsURL
+	}
+	return c.DocsURL
 }

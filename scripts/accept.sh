@@ -325,6 +325,20 @@ grep -qi "^content-security-policy: default-src 'none'" "$scratch/ui.head"
 grep -q 'Burst' "$scratch/ui.html"
 curl -fsS "$base/runs/$id" | grep -q '</svg>ok</span>'
 test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/runs/$id/rerun")" = 403
+# M7: /settings shows the version and secret names (never values), and
+# POST /theme sets onq_theme and returns to the page.
+ver_html="$(printf '%s' "${ver#onq }" | sed 's/+/\&\#43;/g')"
+curl -sS -D "$scratch/settings.head" -o "$scratch/settings.html" "$base/settings"
+grep -q '^HTTP/1.1 200' "$scratch/settings.head"
+grep -qF "$ver_html" "$scratch/settings.html"
+if grep -qF "$ONQ_SECRET_HOOK_TOKEN" "$scratch/settings.html"; then echo "a secret value appears on /settings"; exit 1; fi
+curl -sS -c "$scratch/cookies.txt" -o "$scratch/theme-page.html" "$base/settings"
+csrf="$(sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' "$scratch/theme-page.html" | head -n 1)"
+test -n "$csrf"
+test "$(curl -sS -b "$scratch/cookies.txt" -c "$scratch/cookies.txt" -o /dev/null -w '%{http_code}' \
+  -X POST "$base/theme" -H "Origin: $base" -d "csrf=$csrf&theme=dark&return=/settings")" = 303
+grep -q 'onq_theme[[:space:]]dark' "$scratch/cookies.txt"
+curl -fsS -b "$scratch/cookies.txt" "$base/settings" | grep -q 'data-theme="dark"'
 # SIGTERM stops it cleanly: exit 0.
 kill -TERM "$serve_pid"
 code=0

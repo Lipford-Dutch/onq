@@ -1,6 +1,6 @@
 {{define "layout" -}}
 <!doctype html>
-<html lang="en">
+<html lang="en"{{if .Theme}} data-theme="{{.Theme}}"{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -20,14 +20,23 @@
     <nav class="app-nav" aria-label="Main">
       <a href="/"{{if eq .Nav "workflows"}} aria-current="page"{{end}}>Workflows</a>
       <a href="/runs"{{if eq .Nav "runs"}} aria-current="page"{{end}}>Runs</a>
+      <a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>Settings</a>
+      <a href="{{.DocsURL}}" target="_blank" rel="noopener noreferrer">Docs{{icon "external-link"}}</a>
     </nav>
-    <span class="app-header__data data"><span class="visually-hidden">Data folder: </span>{{.Data}}</span>
-    {{- if .LoggedIn}}
-    <form class="app-header__logout" method="post" action="/logout">
-      <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <button class="button button--quiet" type="submit">Log out</button>
-    </form>
-    {{- end}}
+    <div class="app-header__tools">
+      <form class="app-header__theme" method="post" action="/theme">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="return" value="{{.Return}}">
+        <input type="hidden" name="theme" value="{{.NextTheme}}">
+        <button class="button button--quiet theme-toggle" type="submit" aria-label="Theme: {{.ThemeLabel}}. Switch to {{.NextThemeLabel}}" title="Theme: {{.ThemeLabel}} (switch to {{.NextThemeLabel}})">{{icon .ThemeIcon}}<span class="theme-toggle__label">{{.ThemeLabel}}</span></button>
+      </form>
+      {{- if .LoggedIn}}
+      <form class="app-header__logout" method="post" action="/logout">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button class="button button--quiet" type="submit">Log out</button>
+      </form>
+      {{- end}}
+    </div>
     {{- end}}
   </div>
 </header>

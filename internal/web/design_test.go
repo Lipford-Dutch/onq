@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -205,7 +206,7 @@ func TestNoOutsideRequests(t *testing.T) {
 	s.fire(t, "early-stop", "{}")
 	attrRE := regexp.MustCompile(`(?i)\b(?:href|src|action|formaction|srcset|poster|data|content)\s*=\s*"([^"]*)"`)
 	cssURLRE := regexp.MustCompile(`url\(\s*['"]?([^'")]*)`)
-	pages := []string{"/", "/runs", "/runs/1", "/runs/2", "/runs/99", "/nope", "/runs?status=bad"}
+	pages := []string{"/", "/runs", "/runs/1", "/runs/2", "/runs/99", "/settings", "/nope", "/runs?status=bad"}
 	for _, f := range []string{"command-fails", "early-stop", "retry-fails", "poll-skip", "schedule-command"} {
 		pages = append(pages, "/workflows/"+f)
 	}
@@ -242,6 +243,9 @@ func TestNoOutsideRequests(t *testing.T) {
 		page, raw, _ := strings.Cut(ref, " ")
 		if _, err := strconv.Atoi(raw); err == nil {
 			continue // a meta refresh's seconds
+		}
+		if raw == config.DefaultDocsURL {
+			continue // the Docs navigation link (opens in a new tab, never fetched)
 		}
 		u, err := url.Parse(strings.ReplaceAll(raw, "&amp;", "&"))
 		if err != nil || u.Scheme != "" || u.Host != "" || strings.HasPrefix(raw, "//") {
@@ -321,7 +325,7 @@ steps:
 	tok := s.token(t, "/workflows/leak")
 	_, _, badForm := s.post(t, "/workflows/leak/run", url.Values{"csrf": {tok}, "payload": {`{"x": "` + value + `"`}}, nil)
 	all := badForm
-	for _, p := range []string{"/", "/runs", "/runs/1", "/runs/2", "/workflows/leak", "/workflows/careless", "/runs?workflow=" + value, "/" + value} {
+	for _, p := range []string{"/", "/runs", "/runs/1", "/runs/2", "/settings", "/workflows/leak", "/workflows/careless", "/runs?workflow=" + value, "/" + value} {
 		_, body, _ := s.get(t, p)
 		all += body
 	}
@@ -362,8 +366,9 @@ func TestPagesRedactOnTheirOwn(t *testing.T) {
 	}
 }
 
-// cssTokens reads the custom properties of the light :root block and the
-// dark one inside the prefers-color-scheme media query.
+// cssTokens reads the custom properties of the light :root block and both
+// dark blocks (:root[data-theme="dark"] and the prefers-color-scheme media
+// query), failing if the two dark copies differ.
 func cssTokens(t *testing.T) (light, dark map[string]string) {
 	t.Helper()
 	b, err := fs.ReadFile(staticFS, "onq.css")
@@ -379,18 +384,33 @@ func cssTokens(t *testing.T) (light, dark map[string]string) {
 		}
 		return m
 	}
-	i := strings.Index(css, ":root {")
-	j := strings.Index(css, "@media (prefers-color-scheme: dark)")
-	if i < 0 || j < i {
-		t.Fatal("onq.css lacks a :root block followed by a dark block")
-	}
-	light = block(css[i:j])
-	end := strings.Index(css[j:], "\n}\n")
-	dark = block(css[j : j+end])
-	for k, v := range light {
-		if _, ok := dark[k]; !ok {
-			dark[k] = v
+	extract := func(re *regexp.Regexp, label string) map[string]string {
+		m := re.FindStringSubmatch(css)
+		if m == nil {
+			t.Fatalf("onq.css lacks %s", label)
 		}
+		return block(m[1])
+	}
+	light = extract(regexp.MustCompile(`(?s):root\s*\{([^}]*)\}`), ":root light block")
+	darkAttr := extract(regexp.MustCompile(`(?s):root\[data-theme="dark"\]\s*\{([^}]*)\}`), `:root[data-theme="dark"] block`)
+	darkMedia := extract(regexp.MustCompile(`(?s)@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{([^}]*)\}`), "@media (prefers-color-scheme: dark) :root:not([data-theme]) block")
+	if len(darkAttr) == 0 || len(darkAttr) != len(darkMedia) {
+		t.Fatalf("dark token blocks differ in size: attr=%d media=%d", len(darkAttr), len(darkMedia))
+	}
+	for k, v := range darkAttr {
+		if darkMedia[k] != v {
+			t.Errorf("dark token --%s differs: data-theme=%q media=%q", k, v, darkMedia[k])
+		}
+	}
+	if !regexp.MustCompile(`(?s):root\[data-theme="light"\]\s*\{[^}]*color-scheme:\s*light;`).MatchString(css) {
+		t.Error(`onq.css lacks :root[data-theme="light"] forcing light color-scheme`)
+	}
+	dark = make(map[string]string, len(light))
+	for k, v := range light {
+		dark[k] = v
+	}
+	for k, v := range darkAttr {
+		dark[k] = v
 	}
 	return light, dark
 }
@@ -585,7 +605,7 @@ func TestIcons(t *testing.T) {
 // no style attribute and no <style> element, icons included.
 func TestPagesHaveNoInlineStyle(t *testing.T) {
 	srv := fakeSite(t, secrets.Map{}, everyStatus(), nil)
-	for _, p := range []string{"/", "/runs", "/runs/1", "/runs/4", "/nope"} {
+	for _, p := range []string{"/", "/runs", "/runs/1", "/runs/4", "/settings", "/nope"} {
 		_, body := fetch(t, srv.URL+p)
 		if regexp.MustCompile(`(?i)\sstyle\s*=|<style`).MatchString(body) {
 			t.Errorf("%s has an inline style", p)
@@ -596,12 +616,12 @@ func TestPagesHaveNoInlineStyle(t *testing.T) {
 	}
 }
 
-// TestNoColorOutsideTokens checks onq.css names a hex color only in the two
-// :root blocks, so every color is a token.
+// TestNoColorOutsideTokens checks onq.css names a hex color only in the
+// :root token blocks, so every color is a token.
 func TestNoColorOutsideTokens(t *testing.T) {
 	b, _ := fs.ReadFile(staticFS, "onq.css")
 	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
-	css = regexp.MustCompile(`(?s):root \{[^}]*\}`).ReplaceAllString(css, "")
+	css = regexp.MustCompile(`(?s):root(?:\[data-theme="dark"\]|:not\(\[data-theme\]\))?\s*\{[^}]*\}`).ReplaceAllString(css, "")
 	if m := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`).FindAllString(css, -1); len(m) > 0 {
 		t.Errorf("hex colors outside :root: %v", m)
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
@@ -79,6 +80,26 @@ type Options struct {
 	// in front: the cookies get Secure over https, and wrong passwords are
 	// counted by the client's address. Set only when a proxy sets them.
 	TrustProxy bool
+
+	// Settings holds the read-only facts shown on GET /settings and the
+	// Docs link address in the navigation.
+	Settings Settings
+}
+
+// Settings is what GET /settings shows. Secret values are never stored here;
+// MCPServer holds its raw config values with ${secrets.<name>} unexpanded.
+type Settings struct {
+	Version       string
+	DataDir       string
+	Listen        string
+	MaxRuns       int
+	MaxQueue      int
+	ShutdownGrace time.Duration
+	TrustProxy    bool
+	Access        string // how the UI is protected
+	DocsURL       string // empty: config.DefaultDocsURL
+	MCPServers    map[string]config.MCPServer
+	SecretNames   func() []string // names only; values are never read
 }
 
 type server struct {
@@ -108,6 +129,8 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /runs", s.runs)
 	mux.HandleFunc("GET /runs/{id}", s.run)
 	mux.HandleFunc("POST /runs/{id}/rerun", s.rerun)
+	mux.HandleFunc("GET /settings", s.settings)
+	mux.HandleFunc("POST /theme", s.setTheme)
 	mux.HandleFunc("GET /login", s.loginForm)
 	mux.HandleFunc("POST /login", s.logIn)
 	mux.HandleFunc("POST /logout", s.logOut)
@@ -172,25 +195,58 @@ func (s *server) serverError(w http.ResponseWriter, r *http.Request, err error) 
 
 // base is what the layout needs on every page.
 type base struct {
-	Nav      string // workflows or runs: the current section
-	CSS      string // the stylesheet's URL, which changes with its content
-	CSRF     string // the token every form posts
-	Refresh  int    // seconds; 0 for none
-	Icon     string // the favicon's URL
-	Data     string // the data folder, shown in the header
-	Bare     bool   // no navigation and no data folder: not logged in
-	LoggedIn bool   // show the log out button
+	Nav            string // workflows, runs, or settings: the current section
+	CSS            string // the stylesheet's URL, which changes with its content
+	CSRF           string // the token every form posts
+	Refresh        int    // seconds; 0 for none
+	Icon           string // the favicon's URL
+	Theme          string // "", "light", or "dark": written to <html data-theme>
+	ThemeLabel     string // "System", "Light", or "Dark"
+	ThemeIcon      string // "monitor", "sun", or "moon"
+	NextTheme      string // "light", "dark", or "system"
+	NextThemeLabel string // "Light", "Dark", or "System"
+	Return         string // same-origin path for POST /theme to return to
+	DocsURL        string // where Docs in the navigation opens
+	Bare           bool   // no navigation: not logged in
+	LoggedIn       bool   // show the log out button
+}
+
+func (s *server) docsURL() string {
+	if s.Settings.DocsURL != "" {
+		return s.Settings.DocsURL
+	}
+	return config.DefaultDocsURL
 }
 
 func (s *server) base(w http.ResponseWriter, r *http.Request, nav string) base {
-	b := base{Nav: nav, CSS: assetURL("onq.css"), Icon: assetURL("icon.svg"), CSRF: s.token(w, r)}
+	tc := themeFor(readTheme(r))
+	b := base{
+		Nav:            nav,
+		CSS:            assetURL("onq.css"),
+		Icon:           assetURL("icon.svg"),
+		CSRF:           s.token(w, r),
+		Theme:          tc.Current,
+		ThemeLabel:     tc.Label,
+		ThemeIcon:      tc.Icon,
+		NextTheme:      tc.Next,
+		NextThemeLabel: tc.NextLabel,
+		Return:         localPath(s.clean(r.URL.RequestURI())),
+		DocsURL:        s.docsURL(),
+	}
 	if s.Password != "" && !s.loggedIn(r) {
 		b.Bare = true
 		return b
 	}
 	b.LoggedIn = s.Password != ""
-	b.Data = s.clean(filepath.Dir(s.Workflows.Dir()))
 	return b
+}
+
+// dataDir returns the data folder path, redacted.
+func (s *server) dataDir() string {
+	if s.Settings.DataDir != "" {
+		return s.clean(s.Settings.DataDir)
+	}
+	return s.clean(filepath.Dir(s.Workflows.Dir()))
 }
 
 // clean turns a value from a file or the history into display text with

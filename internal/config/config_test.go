@@ -20,6 +20,11 @@ func TestLoad(t *testing.T) {
 		{"bad max_runs", "max_runs: -1\n", "max_runs"},
 		{"bad max_queue", "max_queue: -1\n", "max_queue"},
 		{"bad grace", "shutdown_grace: soon\n", "shutdown_grace"},
+		{"docs_url https", "docs_url: https://docs.example.com/onq/\n", ""},
+		{"docs_url http", "docs_url: http://localhost:8000/\n", ""},
+		{"bad docs_url scheme", "docs_url: javascript:alert(1)\n", "docs_url"},
+		{"bad docs_url relative", "docs_url: /docs/\n", "docs_url"},
+		{"bad docs_url host", "docs_url: https://\n", "docs_url"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -45,13 +50,13 @@ func TestServeDefaults(t *testing.T) {
 	if c.TrustProxy {
 		t.Error("trust_proxy is on by default")
 	}
-	if c.ListenAddr() != DefaultListen || c.Runs() != DefaultMaxRuns || c.Queue() != DefaultMaxQueue || c.Grace() != DefaultShutdownGrace {
-		t.Errorf("defaults %q %d %s", c.ListenAddr(), c.Runs(), c.Grace())
+	if c.ListenAddr() != DefaultListen || c.Runs() != DefaultMaxRuns || c.Queue() != DefaultMaxQueue || c.Grace() != DefaultShutdownGrace || c.Docs() != DefaultDocsURL {
+		t.Errorf("defaults %q %d %s %q", c.ListenAddr(), c.Runs(), c.Grace(), c.Docs())
 	}
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, FileName), []byte("listen: 0.0.0.0:9000\nmax_runs: 2\nmax_queue: 5\nshutdown_grace: 1m\ntrust_proxy: true\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, FileName), []byte("listen: 0.0.0.0:9000\nmax_runs: 2\nmax_queue: 5\nshutdown_grace: 1m\ntrust_proxy: true\ndocs_url: https://docs.example.com/\n"), 0o644)
 	c, err := Load(dir)
-	if err != nil || c.ListenAddr() != "0.0.0.0:9000" || c.Runs() != 2 || c.Queue() != 5 || c.Grace().String() != "1m0s" || !c.TrustProxy {
+	if err != nil || c.ListenAddr() != "0.0.0.0:9000" || c.Runs() != 2 || c.Queue() != 5 || c.Grace().String() != "1m0s" || !c.TrustProxy || c.Docs() != "https://docs.example.com/" {
 		t.Errorf("loaded %+v %v", c, err)
 	}
 }

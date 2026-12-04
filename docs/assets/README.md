@@ -31,6 +31,7 @@ maintainers on 2026-11-30 for M5.
 - Elsewhere: `rotate-cw` (Re-run), `arrow-left` (breadcrumbs), `chevron-right`
   (disclosures; turned when open), `search` (the run filter), `file-text`
   (file paths), `triangle-alert` (problems), `clock` and `timer` (a run's start
-  and duration).
+  and duration), `key` (login and secrets), `external-link` (Docs nav link),
+  `monitor`, `sun` and `moon` (theme toggle).
 - Delivered and not used yet: `check`, `chevron-down`, `copy` (needs
-  JavaScript), `external-link`, `key`, `repeat`, `x`.
+  JavaScript), `repeat`, `x`.
