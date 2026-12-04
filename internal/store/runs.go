@@ -27,6 +27,7 @@ type Run struct {
 	Payload  any       // redacted
 	Error    string
 	RerunOf  int64     // the run this one re-ran; 0 if none
+	FiredBy  string    // the account that fired it by hand; "" for triggers and the CLI
 	Steps    []Attempt // every attempt, in order; filled by Get only
 }
 
@@ -49,6 +50,7 @@ type Attempt struct {
 type Meta struct {
 	Trigger string // schedule, webhook, poll or manual
 	RerunOf int64  // 0 unless this run re-runs another
+	FiredBy string // the account that fired it from the web UI; "" otherwise
 }
 
 // Recorder stores a run as the engine reports it. Every value passes
@@ -112,9 +114,9 @@ func (r *Recorder) insert(workflow, status string, started, finished time.Time, 
 	if r.meta.RerunOf != 0 {
 		rerun = r.meta.RerunOf
 	}
-	res, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, rerun_of, pid)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		workflow, r.meta.Trigger, status, formatTime(started), end, r.encode(payload), r.text(reason), rerun, os.Getpid())
+	res, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, rerun_of, pid, fired_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		workflow, r.meta.Trigger, status, formatTime(started), end, r.encode(payload), r.text(reason), rerun, os.Getpid(), r.meta.FiredBy)
 	if err != nil {
 		return 0, fmt.Errorf("history: %v", err)
 	}
@@ -137,9 +139,9 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 	if r.meta.RerunOf != 0 {
 		rerun = r.meta.RerunOf
 	}
-	resID, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, payload, rerun_of, pid)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		res.Workflow, r.meta.Trigger, out.Running, formatTime(res.Started), r.encode(res.Payload), rerun, os.Getpid())
+	resID, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, payload, rerun_of, pid, fired_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		res.Workflow, r.meta.Trigger, out.Running, formatTime(res.Started), r.encode(res.Payload), rerun, os.Getpid(), r.meta.FiredBy)
 	if err != nil {
 		r.err = fmt.Errorf("history: %v", err)
 		return
@@ -268,7 +270,7 @@ func (d *DB) Runs(workflow string, limit int) ([]Run, error) {
 
 // List lists the runs f picks, newest first.
 func (d *DB) List(f Filter) ([]Run, error) {
-	q := `SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of FROM runs WHERE 1 = 1`
+	q := `SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by FROM runs WHERE 1 = 1`
 	var args []any
 	if f.Workflow != "" {
 		q += ` AND workflow = ?`
@@ -305,7 +307,7 @@ func (d *DB) List(f Filter) ([]Run, error) {
 
 // Get returns one run with every attempt of its steps, or ErrNotFound.
 func (d *DB) Get(id int64) (*Run, error) {
-	row := d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of FROM runs WHERE id = ?`, id)
+	row := d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by FROM runs WHERE id = ?`, id)
 	r, err := scanRun(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -371,7 +373,7 @@ func scanRun(s scanner) (Run, error) {
 	var started, payload string
 	var finished sql.NullString
 	var rerun sql.NullInt64
-	if err := s.Scan(&r.ID, &r.Workflow, &r.Trigger, &r.Status, &started, &finished, &payload, &r.Error, &rerun); err != nil {
+	if err := s.Scan(&r.ID, &r.Workflow, &r.Trigger, &r.Status, &started, &finished, &payload, &r.Error, &rerun, &r.FiredBy); err != nil {
 		return r, err
 	}
 	r.Started, r.RerunOf, r.Payload = parseTime(started), rerun.Int64, decode(payload)
