@@ -20,6 +20,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
+	"github.com/Lipford-Dutch/onq/internal/users"
 	"github.com/Lipford-Dutch/onq/internal/web"
 )
 
@@ -88,8 +89,21 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
 		return exit.Error
 	}
+	accounts, err := users.OpenLive(filepath.Join(dir, users.FileName))
+	if err != nil {
+		ln.Close()
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Error
+	}
+	accounts.OnReload = func(err error) {
+		if err != nil {
+			log.Log("users-invalid", "error", err.Error())
+			return
+		}
+		log.Log("users-reloaded")
+	}
 	password, _ := sec.Get(webPassword)
-	mode, problem := webAccess(ln.Addr(), password, cfg.TrustProxy)
+	mode, problem := webAccess(ln.Addr(), password, cfg.TrustProxy, accounts.Current().Len())
 	if problem != "" {
 		ln.Close()
 		fmt.Fprint(c.Env.Stderr, problem)
@@ -101,7 +115,8 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	fromServe := &web.Served{DB: db, Service: svc, Files: servedBackend.Files()}
 	ui := web.New(web.Options{
 		History: fromServe, Workflows: fromServe, Editor: fromServe, Runner: fromServe, Redactor: fromServe,
-		Password: password, TrustProxy: cfg.TrustProxy,
+		Users: accounts, Password: password, TrustProxy: cfg.TrustProxy,
+		NeedLogin: !isLoopback(ln.Addr()) || cfg.TrustProxy,
 		Settings: web.Settings{
 			Version:       c.Env.Version,
 			DataDir:       dir,
@@ -193,32 +208,40 @@ const mcpToken = "mcp_token"
 
 // Web access modes, as the listening log line names them.
 const (
+	webAccounts   = "accounts"      // every page asks for an account's name and password
 	webPassworded = "password"      // every page asks for the password
 	webOpen       = "open-loopback" // no login: only this machine can reach it
 )
 
-// webAccess decides who may open the web UI. A password protects every page,
-// whatever the address, since a tunnel or a proxy on this machine reaches a
-// loopback address for the whole internet. With no password the UI is open
+// webAccess decides who may open the web UI. Accounts, once there is one,
+// protect every page whatever the address, and so does a password when
+// there is no account, since a tunnel or a proxy on this machine reaches a
+// loopback address for the whole internet. With neither the UI is open
 // only when serve listens on loopback and no proxy is trusted; otherwise
 // problem is the message that stops serve from starting.
-func webAccess(addr net.Addr, password string, trustProxy bool) (mode, problem string) {
+func webAccess(addr net.Addr, password string, trustProxy bool, accounts int) (mode, problem string) {
+	if accounts > 0 {
+		return webAccounts, ""
+	}
 	if password != "" {
 		return webPassworded, ""
 	}
-	set := fmt.Sprintf("Set one with: onq secrets set %s (or the variable %s)", webPassword, secrets.EnvName(webPassword))
+	set := fmt.Sprintf("Add an account with: onq users add <name>, or set a shared password with: onq secrets set %s (or the variable %s)", webPassword, secrets.EnvName(webPassword))
 	if !isLoopback(addr) {
-		return "", fmt.Sprintf("onq: serve listens on %s, beyond this machine, so the web UI needs a password and none is set.\n%s, or listen on 127.0.0.1.\n", addr, set)
+		return "", fmt.Sprintf("onq: serve listens on %s, beyond this machine, so the web UI needs a password or an account and has neither.\n%s; or listen on 127.0.0.1.\n", addr, set)
 	}
 	if trustProxy {
-		return "", fmt.Sprintf("onq: trust_proxy is set, so requests arrive through a proxy from elsewhere and the web UI needs a password; none is set.\n%s, or remove trust_proxy from config.yaml.\n", set)
+		return "", fmt.Sprintf("onq: trust_proxy is set, so requests arrive through a proxy from elsewhere and the web UI needs a password or an account; it has neither.\n%s; or remove trust_proxy from config.yaml.\n", set)
 	}
 	return webOpen, ""
 }
 
 // webAccessLabel turns the log mode into the text shown on /settings.
 func webAccessLabel(mode string) string {
-	if mode == webPassworded {
+	switch mode {
+	case webAccounts:
+		return "accounts (users.yaml)"
+	case webPassworded:
 		return "password (web_password)"
 	}
 	return "open on loopback only"

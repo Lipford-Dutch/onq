@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/Lipford-Dutch/onq/internal/users"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 var fakeBin string
 
 func TestMain(m *testing.M) {
+	users.SetTestCost(1000) // logins in these tests need not be slow
 	dir, err := os.MkdirTemp("", "onq-cli-test")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

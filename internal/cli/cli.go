@@ -16,8 +16,11 @@ import (
 
 // Env is everything the CLI takes from the process, so tests can fake it.
 type Env struct {
-	Stdin          io.Reader // secrets set reads the value from here
-	StdinTerminal  bool      // stdin is a terminal
+	Stdin         io.Reader // secrets set reads the value from here
+	StdinTerminal bool      // stdin is a terminal
+	// ReadPassword reads one line from the terminal without echo; nil
+	// when there is none to read from.
+	ReadPassword   func() (string, error)
 	Stdout, Stderr io.Writer
 	Getenv         func(string) string
 	Environ        func() []string // KEY=value entries; secrets come from here
