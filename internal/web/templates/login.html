@@ -4,17 +4,34 @@
   <div class="page-heading">
     <div class="page-heading__title"><h1>Log in</h1></div>
   </div>
+  {{- if .Accounts}}
+  <p class="hint">Log in with your OnQ account. An admin manages accounts on the Users page or with <code>onq users</code>.</p>
+  {{- else if .NoWayIn}}
+  <p class="hint">This OnQ has no account and no password, so nobody can log in. On the machine, add an account with <code>onq users add &lt;name&gt;</code>, or set the secret <code>web_password</code>.</p>
+  {{- else}}
   <p class="hint">This OnQ listens beyond this machine, so it asks for its password: the secret <code>web_password</code>.</p>
+  {{- end}}
   {{- if .Problem}}
   <div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Problem}}</p></div></div>
   {{- end}}
   <form method="post" action="/login">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="next" value="{{.Next}}">
+    {{- if .Accounts}}
+    <div class="field">
+      <label for="name">Name</label>
+      <input id="name" name="name" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" value="{{.Name}}" required{{if not .Name}} autofocus{{end}}>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required{{if .Name}} autofocus{{end}}>
+    </div>
+    {{- else}}
     <div class="field">
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
     </div>
+    {{- end}}
     <div class="actions">
       <button class="button button--primary login__submit" type="submit">{{icon "key"}}Log in</button>
     </div>

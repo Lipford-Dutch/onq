@@ -78,7 +78,7 @@ func (w fakeWorkflows) Dir() string                { return "/data/workflows" }
 
 type noRunner struct{}
 
-func (noRunner) Start(string, any, int64) (int64, error) { return 0, ErrNoWorkflow }
+func (noRunner) Start(string, any, int64, string) (int64, error) { return 0, ErrNoWorkflow }
 
 var t0 = time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 

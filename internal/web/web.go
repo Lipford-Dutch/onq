@@ -15,6 +15,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/lockout"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/users"
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
@@ -56,9 +57,16 @@ type File struct {
 type Runner interface {
 	// Start starts a run of the workflow with this slug and returns its id
 	// once the run is stored; the run goes on in the background. rerunOf is
-	// the run it re-runs, or 0. It returns *InvalidError for an invalid
-	// workflow and ErrNoWorkflow for one that does not exist.
-	Start(slug string, payload any, rerunOf int64) (int64, error)
+	// the run it re-runs, or 0; firedBy is the account that fired it, or
+	// "". It returns *InvalidError for an invalid workflow and
+	// ErrNoWorkflow for one that does not exist.
+	Start(slug string, payload any, rerunOf int64, firedBy string) (int64, error)
+}
+
+// Accounts are the logins in users.yaml. *users.Live satisfies it.
+type Accounts interface {
+	Current() *users.Set // the accounts now; never changed once returned
+	Update(change func(*users.Set) error) (*users.Set, error)
 }
 
 // Redactor hides secret values. *secrets.Redactor satisfies it.
@@ -88,9 +96,19 @@ type Options struct {
 	Now       func() time.Time // nil: time.Now; how long a running run has taken, sessions, lockouts
 	Log       *log.Logger      // nil: the standard logger; gets server errors only
 
-	// Password, when set, puts every page behind a login form. serve sets it
-	// from the secret web_password when it listens beyond loopback.
+	// Users, when it holds an account, puts every page behind a login by
+	// name and password, and each account's role says what it may do. With
+	// no account the UI behaves as it did before accounts: Password, or
+	// open. Nil means no accounts and no Users page to make one.
+	Users Accounts
+	// Password, when set and there is no account, puts every page behind
+	// one shared login with the admin role. serve sets it from the secret
+	// web_password.
 	Password string
+	// NeedLogin refuses the open UI: with no account and no Password,
+	// nobody gets in. serve sets it when it listens beyond loopback or
+	// trusts a proxy, so removing every account by hand never opens it.
+	NeedLogin bool
 	// TrustProxy takes X-Forwarded-Proto and X-Forwarded-For from a proxy
 	// in front: the cookies get Secure over https, and wrong passwords are
 	// counted by the client's address. Set only when a proxy sets them.
@@ -129,6 +147,11 @@ type server struct {
 // New returns the web UI as one handler. It answers every path it is given;
 // mount it at / and put other routes (/hooks/, /healthz) beside it.
 func New(o Options) http.Handler {
+	_, h := newServer(o)
+	return h
+}
+
+func newServer(o Options) (*server, http.Handler) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
@@ -136,28 +159,10 @@ func New(o Options) http.Handler {
 		o.Log = log.Default()
 	}
 	s := &server{Options: o, pages: parsePages(), csrf: http.NewCrossOriginProtection(),
-		sessions: sessions{expires: map[string]time.Time{}}, lockout: lockout.New()}
+		sessions: sessions{byToken: map[string]*session{}}, lockout: lockout.New()}
 	mux := http.NewServeMux()
-	mux.Handle("GET /static/", staticHandler())
-	mux.HandleFunc("GET /{$}", s.workflows)
-	mux.HandleFunc("GET /workflows/{slug}", s.workflow)
-	mux.HandleFunc("POST /workflows/{slug}/run", s.fire)
-	mux.HandleFunc("GET /new", s.workflowNew)
-	mux.HandleFunc("POST /workflows", s.workflowCreate)
-	mux.HandleFunc("GET /workflows/{slug}/edit", s.workflowEdit)
-	mux.HandleFunc("POST /workflows/{slug}/edit", s.workflowSave)
-	mux.HandleFunc("GET /workflows/{slug}/delete", s.workflowDeleteAsk)
-	mux.HandleFunc("POST /workflows/{slug}/delete", s.workflowDelete)
-	mux.HandleFunc("GET /runs", s.runs)
-	mux.HandleFunc("GET /runs/{id}", s.run)
-	mux.HandleFunc("POST /runs/{id}/rerun", s.rerun)
-	mux.HandleFunc("GET /settings", s.settings)
-	mux.HandleFunc("POST /theme", s.setTheme)
-	mux.HandleFunc("GET /login", s.loginForm)
-	mux.HandleFunc("POST /login", s.logIn)
-	mux.HandleFunc("POST /logout", s.logOut)
-	mux.HandleFunc("/", s.notFound)
-	return headers(s.checkPost(s.requireLogin(mux)))
+	s.register(mux, s.routes())
+	return s, headers(s.checkPost(mux))
 }
 
 // CSP allows this origin's stylesheet, fonts and forms only: no script at
@@ -231,6 +236,9 @@ type base struct {
 	DocsURL        string // where Docs in the navigation opens
 	Bare           bool   // no navigation: not logged in
 	LoggedIn       bool   // show the log out button
+	Account        string // the account's display name, linking to /profile; "" without accounts
+	CanRun         bool   // the role may fire and re-run (editor or admin)
+	IsAdmin        bool   // the role may see the settings and manage accounts
 }
 
 func (s *server) docsURL() string {
@@ -269,11 +277,15 @@ func (s *server) base(w http.ResponseWriter, r *http.Request, nav string) base {
 		Return:         localPath(s.clean(r.URL.RequestURI())),
 		DocsURL:        s.docsURL(),
 	}
-	if s.Password != "" && !s.loggedIn(r) {
+	id := s.who(r)
+	if !id.in {
 		b.Bare = true
 		return b
 	}
-	b.LoggedIn = s.Password != ""
+	b.LoggedIn = s.loginNeeded()
+	b.Account = id.display
+	b.CanRun = id.level() >= editor
+	b.IsAdmin = id.level() >= admin
 	return b
 }
 

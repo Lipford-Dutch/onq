@@ -62,7 +62,7 @@
     </details>
   </div>
 
-  {{if .WF.Active}}
+  {{if and .WF.Active .CanRun}}
   <aside class="workflow-side">
     <section class="section panel">
       <h2>Run it now</h2>

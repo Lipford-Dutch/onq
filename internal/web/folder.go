@@ -72,7 +72,7 @@ func (f *Folder) Workflows() ([]File, error) {
 
 // Start loads the workflow file as it is now and starts a run of it in the
 // background, returning the run's id once it is stored.
-func (f *Folder) Start(slug string, payload any, rerunOf int64) (int64, error) {
+func (f *Folder) Start(slug string, payload any, rerunOf int64, firedBy string) (int64, error) {
 	if slug == "" || strings.ContainsAny(slug, `/\`) || strings.HasPrefix(slug, ".") {
 		return 0, ErrNoWorkflow
 	}
@@ -95,7 +95,7 @@ func (f *Folder) Start(slug string, payload any, rerunOf int64) (int64, error) {
 		m.Close()
 		return 0, &InvalidError{Errors: errorStrings(errs)}
 	}
-	rec := f.DB.Recorder(secrets.NewRedactor(f.Secrets), store.Meta{Trigger: "manual", RerunOf: rerunOf})
+	rec := f.DB.Recorder(secrets.NewRedactor(f.Secrets), store.Meta{Trigger: "manual", RerunOf: rerunOf, FiredBy: firedBy})
 	started := &startSignal{Recorder: rec, id: make(chan int64, 1)}
 	f.wg.Add(1)
 	go func() {

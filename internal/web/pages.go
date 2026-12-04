@@ -44,7 +44,7 @@ func parsePages() map[string]*template.Template {
 		}
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"workflows", "workflow", "editor", "delete", "runs", "run", "settings", "error", "login"} {
+	for _, name := range []string{"workflows", "workflow", "editor", "delete", "runs", "run", "settings", "error", "login", "profile", "users", "user-remove"} {
 		files := []string{"templates/layout.html", "templates/" + name + ".html"}
 		for _, f := range files {
 			b, err := templateFiles.ReadFile(f)
@@ -75,6 +75,7 @@ type runRow struct {
 	Workflow   string
 	Trigger    string
 	RerunOf    int64
+	FiredBy    string // the account that fired it by hand; "" otherwise
 	Status     string
 	Started    string // local time, as the CLI shows it
 	StartedISO string
@@ -93,7 +94,7 @@ func (s *server) runRow(r store.Run) runRow {
 		end = s.Now()
 	}
 	return runRow{
-		ID: r.ID, Workflow: s.clean(r.Workflow), Trigger: s.clean(r.Trigger), RerunOf: r.RerunOf,
+		ID: r.ID, Workflow: s.clean(r.Workflow), Trigger: s.clean(r.Trigger), RerunOf: r.RerunOf, FiredBy: s.clean(r.FiredBy),
 		Status: status(r.Status), Started: out.Time(r.Started), StartedISO: r.Started.UTC().Format(time.RFC3339),
 		Took: out.Duration(max(end.Sub(r.Started), 0)),
 	}
@@ -496,7 +497,7 @@ func (s *server) fire(w http.ResponseWriter, r *http.Request) {
 
 // start starts a run and sends the browser to it.
 func (s *server) start(w http.ResponseWriter, r *http.Request, slug string, payload any, rerunOf int64) {
-	id, err := s.Runner.Start(slug, payload, rerunOf)
+	id, err := s.Runner.Start(slug, payload, rerunOf, s.who(r).account)
 	var invalid *InvalidError
 	switch {
 	case errors.As(err, &invalid):

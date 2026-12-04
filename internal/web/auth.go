@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/lockout"
+	"github.com/Lipford-Dutch/onq/internal/users"
 )
 
 // Login settings.
@@ -26,35 +28,62 @@ const (
 // sessions are the logged-in browsers, in memory: a restart logs everyone out.
 type sessions struct {
 	mu      sync.Mutex
-	expires map[string]time.Time // by token
+	byToken map[string]*session
 }
 
-func (s *sessions) create(now time.Time) string {
+// session is one logged-in browser. account is "" for the shared
+// password; stamp is the account's stamp when it logged in, so a change
+// of its role or password ends the session.
+type session struct {
+	expires        time.Time
+	account, stamp string
+}
+
+func (s *sessions) create(now time.Time, account, stamp string) string {
 	b := make([]byte, 32)
 	rand.Read(b)
 	t := base64.RawURLEncoding.EncodeToString(b)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k, exp := range s.expires {
-		if !now.Before(exp) {
-			delete(s.expires, k)
+	for k, se := range s.byToken {
+		if !now.Before(se.expires) {
+			delete(s.byToken, k)
 		}
 	}
-	s.expires[t] = now.Add(sessionLife)
+	s.byToken[t] = &session{expires: now.Add(sessionLife), account: account, stamp: stamp}
 	return t
 }
 
-func (s *sessions) valid(token string, now time.Time) bool {
+// get returns a live session.
+func (s *sessions) get(token string, now time.Time) (session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	exp, ok := s.expires[token]
-	return ok && now.Before(exp)
+	se, ok := s.byToken[token]
+	if !ok || !now.Before(se.expires) {
+		return session{}, false
+	}
+	return *se, true
+}
+
+// restamp keeps a session alive across its own account's change.
+func (s *sessions) restamp(token, stamp string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if se, ok := s.byToken[token]; ok {
+		se.stamp = stamp
+	}
 }
 
 func (s *sessions) end(token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.expires, token)
+	delete(s.byToken, token)
+}
+
+// stamp changes whenever an account's role or password does.
+func stamp(a users.Account) string {
+	h := sha256.Sum256([]byte(a.Name + "\x00" + string(a.Role) + "\x00" + a.Password))
+	return base64.RawURLEncoding.EncodeToString(h[:])
 }
 
 // secure reports whether the browser reached OnQ over TLS: directly, or
@@ -68,38 +97,115 @@ func (s *server) clientAddr(r *http.Request) string {
 	return lockout.ClientAddr(r, s.TrustProxy)
 }
 
-// loggedIn reports whether the request carries a live session.
-func (s *server) loggedIn(r *http.Request) bool {
-	c, err := r.Cookie(sessionCookie)
-	return err == nil && s.sessions.valid(c.Value, s.Now())
+// identity is who a request comes from.
+type identity struct {
+	in      bool       // logged in, or the UI is open
+	account string     // the account's name; "" for the shared password or the open UI
+	display string     // what the header shows; "" without an account
+	role    users.Role // admin for the shared password and the open UI
+	token   string     // the session's token, if any
 }
 
-// requireLogin sends every request without a session to the login page,
-// except the login page itself and the static files. With no password it
-// does nothing.
-func (s *server) requireLogin(next http.Handler) http.Handler {
+func (id identity) level() level {
+	if !id.in {
+		return public
+	}
+	return levelOf(id.role)
+}
+
+// accounts returns the accounts now; none when there is no Users.
+func (s *server) accounts() *users.Set {
+	if s.Users == nil {
+		return &users.Set{}
+	}
+	return s.Users.Current()
+}
+
+// loginNeeded reports whether pages need a login: there is an account, a
+// shared password, or serve refuses the open UI.
+func (s *server) loginNeeded() bool {
+	return s.NeedLogin || s.Password != "" || s.accounts().Len() > 0
+}
+
+type whoKey struct{}
+
+// who works out the request's identity. With accounts, only a session of
+// an account that still exists with the same role and password counts;
+// with none, the v0.1 rules: the shared password, or the open UI.
+func (s *server) who(r *http.Request) identity {
+	if id, ok := r.Context().Value(whoKey{}).(identity); ok {
+		return id
+	}
+	var se session
+	var token string
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		if got, ok := s.sessions.get(c.Value, s.Now()); ok {
+			se, token = got, c.Value
+		}
+	}
+	set := s.accounts()
+	switch {
+	case set.Len() > 0:
+		if token == "" || se.account == "" {
+			return identity{}
+		}
+		a, ok := set.Get(se.account)
+		if !ok || subtle.ConstantTimeCompare([]byte(stamp(a)), []byte(se.stamp)) != 1 {
+			s.sessions.end(token)
+			return identity{}
+		}
+		return identity{in: true, account: a.Name, display: a.Shown(), role: a.Role, token: token}
+	case s.Password != "":
+		if token == "" || se.account != "" {
+			return identity{}
+		}
+		return identity{in: true, role: users.Admin, token: token}
+	case s.NeedLogin:
+		return identity{}
+	}
+	return identity{in: true, role: users.Admin}
+}
+
+// allow lets a request through to h when its identity has at least the
+// role least: without a login it goes to the login page, and with a
+// lesser role it is refused with 403.
+func (s *server) allow(least level, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.Password == "" || r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") || s.loggedIn(r) {
-			next.ServeHTTP(w, r)
+		if least == public {
+			h(w, r)
 			return
 		}
-		to := "/login"
-		if r.Method == http.MethodGet && r.URL.Path != "/" {
-			to += "?next=" + url.QueryEscape(r.URL.RequestURI())
+		id := s.who(r)
+		if !id.in {
+			to := "/login"
+			if r.Method == http.MethodGet && r.URL.Path != "/" {
+				to += "?next=" + url.QueryEscape(r.URL.RequestURI())
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
+			return
 		}
-		http.Redirect(w, r, to, http.StatusSeeOther)
+		r = r.WithContext(context.WithValue(r.Context(), whoKey{}, id))
+		if id.level() < least {
+			s.fail(w, r, http.StatusForbidden, "Not allowed",
+				fmt.Sprintf("Your role, %s, may not do this. An admin can change roles on the Users page.", id.role), nil)
+			return
+		}
+		h(w, r)
 	})
 }
 
 type loginPage struct {
 	base
-	Next    string
-	Problem string
+	Next     string
+	Problem  string
+	Accounts bool   // ask for a name
+	Name     string // the name typed, kept after a wrong password
+	NoWayIn  bool   // no account and no password: nobody can log in
 }
 
 // loginForm is GET /login.
 func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
-	if s.Password == "" || s.loggedIn(r) {
+	if !s.loginNeeded() || s.who(r).in {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
@@ -109,12 +215,19 @@ func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
 func (s *server) login(w http.ResponseWriter, r *http.Request, code int, problem string) {
 	b := s.base(w, r, "")
 	b.Bare, b.LoggedIn = true, false
-	s.page(w, code, "login", loginPage{base: b, Next: localPath(r.FormValue("next")), Problem: problem})
+	p := loginPage{base: b, Next: localPath(r.FormValue("next")), Problem: problem, Accounts: s.accounts().Len() > 0}
+	if p.Accounts {
+		p.Name = r.PostFormValue("name")
+	}
+	p.NoWayIn = !p.Accounts && s.Password == ""
+	s.page(w, code, "login", p)
 }
 
-// logIn is POST /login: the right password starts a session.
+// logIn is POST /login: the right name and password, or with no accounts
+// the shared password, start a new session; any session the browser had
+// ends, so the token always changes at login.
 func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
-	if s.Password == "" {
+	if !s.loginNeeded() {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
@@ -125,19 +238,37 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 		s.login(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords from this address. Try again in %ds.", max(secs, 1)))
 		return
 	}
-	got := sha256.Sum256([]byte(r.PostFormValue("password")))
-	want := sha256.Sum256([]byte(s.Password))
-	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-		s.lockout.Fail(addr, now)
-		s.login(w, r, http.StatusUnauthorized, "That is not the password. It is the secret web_password.")
-		return
+	var account, st string
+	if set := s.accounts(); set.Len() > 0 {
+		a, ok := set.Verify(r.PostFormValue("name"), r.PostFormValue("password"))
+		if !ok {
+			s.lockout.Fail(addr, now)
+			s.login(w, r, http.StatusUnauthorized, "That name and password do not match an account.")
+			return
+		}
+		account, st = a.Name, stamp(a)
+	} else {
+		got := sha256.Sum256([]byte(r.PostFormValue("password")))
+		want := sha256.Sum256([]byte(s.Password))
+		if s.Password == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+			s.lockout.Fail(addr, now)
+			s.login(w, r, http.StatusUnauthorized, "That is not the password. It is the secret web_password.")
+			return
+		}
 	}
 	s.lockout.Reset(addr)
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		s.sessions.end(c.Value)
+	}
+	s.setSession(w, r, s.sessions.create(now, account, st))
+	http.Redirect(w, r, localPath(r.PostFormValue("next")), http.StatusSeeOther)
+}
+
+func (s *server) setSession(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: s.sessions.create(now), Path: "/", MaxAge: int(sessionLife / time.Second),
+		Name: sessionCookie, Value: token, Path: "/", MaxAge: int(sessionLife / time.Second),
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.secure(r),
 	})
-	http.Redirect(w, r, localPath(r.PostFormValue("next")), http.StatusSeeOther)
 }
 
 // logOut is POST /logout.

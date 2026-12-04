@@ -17,6 +17,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/users"
 	"github.com/Lipford-Dutch/onq/internal/web"
 )
 
@@ -51,9 +52,13 @@ func main() {
 	if ip := ln.Addr().(*net.TCPAddr).IP; !ip.IsLoopback() {
 		log.Fatalf("devserver listens on loopback only, not %s", ip)
 	}
+	accounts, err := users.OpenLive(filepath.Join(*data, users.FileName))
+	if err != nil {
+		log.Fatal(err)
+	}
 	folder := &web.Folder{DB: db, Data: *data, Secrets: sec}
 	h := web.New(web.Options{
-		History: folder, Workflows: folder, Editor: folder, Runner: folder, Redactor: secrets.NewRedactor(sec),
+		History: folder, Workflows: folder, Editor: folder, Runner: folder, Redactor: secrets.NewRedactor(sec), Users: accounts,
 		Settings: web.Settings{
 			Version:       "dev",
 			DataDir:       *data,

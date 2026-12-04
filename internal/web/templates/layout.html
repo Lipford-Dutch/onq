@@ -20,7 +20,10 @@
     <nav class="app-nav" aria-label="Main">
       <a href="/"{{if eq .Nav "workflows"}} aria-current="page"{{end}}>Workflows</a>
       <a href="/runs"{{if eq .Nav "runs"}} aria-current="page"{{end}}>Runs</a>
+      {{- if .IsAdmin}}
       <a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>Settings</a>
+      <a href="/users"{{if eq .Nav "users"}} aria-current="page"{{end}}>Users</a>
+      {{- end}}
       <a href="{{.DocsURL}}" target="_blank" rel="noopener noreferrer">Docs{{icon "external-link"}}</a>
     </nav>
     <div class="app-header__tools">
@@ -30,6 +33,9 @@
         <input type="hidden" name="theme" value="{{.NextTheme}}">
         <button class="button button--quiet theme-toggle" type="submit" aria-label="Theme: {{.ThemeLabel}}. Switch to {{.NextThemeLabel}}" title="Theme: {{.ThemeLabel}} (switch to {{.NextThemeLabel}})">{{icon .ThemeIcon}}<span class="theme-toggle__label">{{.ThemeLabel}}</span></button>
       </form>
+      {{- if .Account}}
+      <a class="app-header__account" href="/profile"{{if eq .Nav "profile"}} aria-current="page"{{end}} title="Your profile">{{icon "user"}}<span>{{.Account}}</span></a>
+      {{- end}}
       {{- if .LoggedIn}}
       <form class="app-header__logout" method="post" action="/logout">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -87,7 +93,7 @@
       <td>{{if .Chain}}{{template "chain-small" .Chain}}{{end}}</td>
       <td class="data table__time"><time datetime="{{.StartedISO}}">{{.Started}}</time></td>
       <td class="table__end data">{{.Took}}</td>
-      <td class="muted">{{icon (triggerIcon .Trigger)}}{{.Trigger}}{{if .RerunOf}}, rerun of <a href="/runs/{{.RerunOf}}">#{{.RerunOf}}</a>{{end}}</td>
+      <td class="muted">{{icon (triggerIcon .Trigger)}}{{.Trigger}}{{if .FiredBy}}, by {{.FiredBy}}{{end}}{{if .RerunOf}}, rerun of <a href="/runs/{{.RerunOf}}">#{{.RerunOf}}</a>{{end}}</td>
     </tr>
   {{- end}}
   </tbody>
