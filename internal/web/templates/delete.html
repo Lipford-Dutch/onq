@@ -1,0 +1,26 @@
+{{define "title"}}Delete {{.Slug}}{{end}}
+{{define "main"}}
+<div>
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/workflows/{{.Slug}}">{{icon "arrow-left"}}{{.Slug}}</a></nav>
+  <div class="page-heading">
+    <div>
+      <div class="page-heading__title"><h1>Delete {{if .Name}}{{.Name}}{{else}}{{.Slug}}{{end}}</h1></div>
+      <div class="page-heading__facts">
+        <span class="data">{{.Slug}}</span>
+        <span class="file-path">{{icon "file-text"}}{{.Path}}</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<section class="section panel">
+  <p>This removes <code>{{.Path}}</code> from disk and stops its trigger. Past runs of <code>{{.Slug}}</code> stay in the <a href="/runs?workflow={{.Slug}}">run history</a>.</p>
+  <form method="post" action="/workflows/{{.Slug}}/delete">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="actions">
+      <button class="button button--danger" type="submit">Delete {{.Slug}}</button>
+      <a class="button button--quiet" href="/workflows/{{.Slug}}">Cancel</a>
+    </div>
+  </form>
+</section>
+{{end}}

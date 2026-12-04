@@ -232,6 +232,8 @@ code { font-size: 12px; line-height: 16px; }
 .button:active:not([disabled]) { transform: translateY(1px); }
 .button--primary { border-color: var(--cue); background: var(--cue); color: var(--on-cue); font-weight: 600; }
 .button--primary:hover { background: var(--cue); box-shadow: inset 0 0 0 1px var(--on-cue); }
+.button--danger { border-color: var(--failed-border); background: var(--failed-surface); color: var(--failed); font-weight: 600; }
+.button--danger:hover { border-color: var(--failed); background: var(--failed-surface); }
 .button--quiet { border-color: transparent; background: none; }
 .button[disabled] { opacity: 0.5; cursor: default; }
 
@@ -359,6 +361,7 @@ a.table__time:hover { color: var(--ink); text-decoration-color: var(--ink); }
 .page-heading__summary { color: var(--ink); font-weight: 500; }
 .page-heading__action { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-1); flex: none; }
 .page-heading__action .hint { text-align: right; }
+.page-heading__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); flex: none; }
 .trigger { display: inline-flex; align-items: center; gap: var(--space-1); }
 .trigger .icon { margin-right: 0; color: var(--ink-muted); }
 .trigger__kind { color: var(--ink-muted); font-size: 12px; line-height: 16px; font-weight: 500; }
@@ -395,6 +398,14 @@ a.chain__node:hover { background: var(--surface-200); }
 .problem ul { margin: var(--space-1) 0 0; padding: 0; list-style: none; font: 400 12px/18px var(--font-mono); }
 .problem p + ul { margin-top: var(--space-2); }
 .problem__body { min-width: 0; overflow-wrap: anywhere; }
+.notice {
+  display: flex; gap: var(--space-2); padding: var(--space-3);
+  background: var(--ok-surface);
+  border: 1px solid var(--ok-border); border-left: 3px solid var(--ok); border-radius: var(--radius-md);
+  color: var(--ok);
+}
+.notice .icon { margin-top: 2px; }
+.notice__body { min-width: 0; overflow-wrap: anywhere; }
 .payload pre { max-height: 32em; overflow-y: auto; }
 
 /* Disclosures: input, output, earlier attempts, the workflow file. */
@@ -426,7 +437,14 @@ textarea {
   width: 100%; min-height: 8em; padding: var(--space-2);
   font: 400 12px/18px var(--font-mono); resize: vertical;
 }
-textarea[aria-invalid="true"] { border-color: var(--failed); }
+input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--failed); }
+.editor-form { display: grid; gap: var(--space-4); }
+.editor {
+  width: 100%; min-height: 24em; padding: var(--space-3);
+  font: 400 13px/20px var(--font-mono); tab-size: 2; resize: vertical;
+}
+.field--narrow input { max-width: 360px; width: 100%; }
+.hint .icon { width: 12px; height: 12px; margin-left: 2px; }
 .hint { color: var(--ink-muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
 .field-error { color: var(--failed); font: 400 12px/18px var(--font-mono); overflow-wrap: anywhere; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }

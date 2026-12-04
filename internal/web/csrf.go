@@ -42,7 +42,7 @@ func (s *server) checkPost(next http.Handler) http.Handler {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxPayload+4096)
 		if err := r.ParseForm(); err != nil {
-			s.fail(w, r, http.StatusRequestEntityTooLarge, "Refused", "The form could not be read; a payload may be at most 1 MiB.", nil)
+			s.fail(w, r, http.StatusRequestEntityTooLarge, "Refused", "The form could not be read; a request body may be at most 1 MiB.", nil)
 			return
 		}
 		if err := s.csrf.Check(r); err != nil {

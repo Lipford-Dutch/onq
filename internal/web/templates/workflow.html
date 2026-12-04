@@ -13,6 +13,12 @@
         <span class="file-path">{{icon "file-text"}}{{.WF.Path}}</span>
       </div>
     </div>
+    {{- if .CanEdit}}
+    <div class="page-heading__actions">
+      <a class="button button--primary" href="/workflows/{{.WF.Slug}}/edit">Edit</a>
+      <a class="button button--quiet" href="/workflows/{{.WF.Slug}}/delete">Delete</a>
+    </div>
+    {{- end}}
   </div>
 </div>
 
