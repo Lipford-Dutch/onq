@@ -64,11 +64,13 @@ Then open <http://127.0.0.1:8377/>.
   a failed step is retried as the workflow says; `onq rerun` runs it again.
 - **Secrets** by name, redacted everywhere they could be printed.
 - **A web UI** for workflows (browse, create, edit, check, delete and run)
-  and runs, built in, and a CLI with `--json` for agents.
+  and runs, built in, with accounts and roles for more than one person, and
+  a CLI with `--json` for agents.
 
 ## What it is not
 
-- Not a hosted service: there are no accounts and no billing.
+- Not a hosted service: there is no sign-up and no billing. The accounts
+  for your own web UI live in a file in your data folder.
 - Not a visual editor: the files are the source of truth.
 - Not a library of connectors: you reach other services over HTTP, the
   shell or MCP servers.

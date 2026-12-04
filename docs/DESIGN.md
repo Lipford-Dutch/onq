@@ -11,7 +11,7 @@ rules.
 - **Files first.** Workflow files are the truth. The web UI shows workflows,
   runs, a run's steps and re-run, and lets a person create, edit, check and
   delete a workflow file as plain text. Nothing else holds a workflow, and
-  there is no visual editor.
+  there is no visual editor. Accounts live in `users.yaml`.
 - **One binary, no outside calls.** The stylesheet, fonts and icons are
   embedded with `embed.FS`. No CDN, no Google Fonts, no Node toolchain. Plain
   Go `html/template` and one hand-written CSS file.
@@ -107,8 +107,10 @@ The components are the maintainers' delivered set, in the middle part of
 
 - **Header (`.app-header`):** full-bleed `surface-panel` bar whose inner
   `.app-header__inner` aligns to the `1200px` page frame: mark, navigation
-  (`Workflows`, `Runs`, `Settings`, `Docs` opening in a new tab), and
-  right-aligned tools (the theme toggle form and `Log out`). Single-line on
+  (`Workflows`, `Runs`, `Settings` and `Users` for an admin only, `Docs`
+  opening in a new tab), and right-aligned tools (the theme toggle form,
+  the account's display name with the `user` icon linking to `/profile`
+  when an account is logged in, and `Log out`). Single-line on
   desktop; on narrow screens (`<= 640px`, down to `360px`) the navigation
   wraps onto a second scrollable row below the mark and tools so nothing
   overflows.
@@ -118,6 +120,21 @@ The components are the maintainers' delivered set, in the middle part of
   names (never values), using a `.panel` key-value list (`.kv`) and standard
   `.table-wrap` tables, naming the file to edit (`config.yaml` or `secrets`)
   to change each item.
+- **A control the role cannot use is not shown.** A viewer sees no Fire
+  form and no Re-run button; only an admin sees Settings and Users. The
+  server refuses the request anyway (403, the error page): the routes and
+  the least role each needs are one table, `internal/web/routes.go`.
+- **Profile page (`/profile`):** two `.panel` forms in a `.form-stack`: the
+  display name, and a new password (the current one, the new one twice).
+  A saved change shows a `.notice` (`ok-surface`, `check` icon).
+- **Users page (`/users`, admin):** the roles explained in a `.kv` panel,
+  the accounts in a `.table` with an `.inline-form` per row to change the
+  role and to set a password, a Remove link to an ask-first page, and an
+  add form in a `.form-row`. With no account yet, a `.notice` says that
+  creating the first one (always an admin) retires the shared password or
+  the open access.
+- **Who fired a run:** beside the trigger, `manual, by keith`, in the run
+  list and on the run's page.
 - **Status pill (`.status`):** sentence-case word (`Running`, `Failed`,
   `Skipped`, and `OK` uppercase), `radius-md`, soft semantic tint
   (`*-surface`), 1px semantic border (`*-border`), and text plus status icon
@@ -173,8 +190,10 @@ The components are the maintainers' delivered set, in the middle part of
   `aria-hidden`. By use: triggers `clock` (schedule), `webhook`, `refresh-cw`
   (poll), `play` (manual), `plug` (mcp); steps `globe` (http), `terminal`
   (command), `plug` (mcp), `circle-stop` (stop); theme `monitor` (system),
-  `sun` (light), `moon` (dark); navigation `external-link` (Docs). An icon
-  never carries meaning alone: a word or an `aria-label` is always beside it.
+  `sun` (light), `moon` (dark); navigation `external-link` (Docs); accounts
+  `user` (the profile link, adding an account) and `users` (the
+  first-account notice). An icon never carries meaning alone: a word or an
+  `aria-label` is always beside it.
 - **Focus:** 2px `cue-text` ring on every focusable control, never removed.
   One `:focus-visible` rule covers every element; a test fails if the
   stylesheet removes or recolors an outline.
