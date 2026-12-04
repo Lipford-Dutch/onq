@@ -185,17 +185,29 @@ Test with `{"item": {"name": "v1.2.3", "html_url": "https://github.com/cli/cli/r
 ## Habits that save a round
 
 - Read the error, not the whole file again: it names the field.
-- `trigger` and an `http` body are not checked until a run; test with a payload shaped like the real one.
+- `trigger` and an `http` body are not checked until a run; test with a
+  payload shaped like the real one.
 - A shell variable is `$VAR` or `$${VAR}`; a bare `${...}` is an OnQ expression.
-- `${trigger...}`, a step's output or a secret inside a `shell` line does not validate: use `argv`, or pass it in `env` and read `"$NAME"`.
-- A skipped step has no output; do not read it later without the same `if`.
-- `onq mcp list <server>` shows a tool's arguments; `onq validate --online` checks them.
+- `${trigger...}`, a step's output or a secret inside a `shell` line does not
+  validate: the shell would run it as code. Use `argv`, or put the value in
+  `env` and read `"$NAME"` in the line.
+- A step that was skipped has no output; do not read it later without the
+  same `if`.
+- `onq mcp list <server>` shows a tool's arguments; `onq validate --online`
+  checks them.
 
 ## Connect over MCP
 
-An MCP client (Claude Code, Codex, or any client supporting stdio or streamable HTTP) can drive OnQ directly without shelling out:
+```text
+claude mcp add onq -- onq --data ~/onq-data mcp serve
+claude mcp add --transport http onq http://127.0.0.1:8377/mcp --header "Authorization: Bearer $ONQ_MCP_TOKEN"
+```
 
-- **Stdio (same machine):** run `onq --data <dir> mcp serve`. Stdout carries only protocol frames; runs work beside a live `onq serve` on the same data folder.
-- **HTTP (on `onq serve`):** set the secret `mcp_token` before starting `serve`, then point the client at `http://127.0.0.1:8377/mcp` (or your HTTPS proxy) with `Authorization: Bearer <token>`.
-- **Tools:** `list_workflows`, `read_workflow`, `validate_workflow`, `write_workflow`, `delete_workflow`, `run_workflow`, `list_runs`, `read_run`, `rerun`. All results are JSON and redacted; fixable mistakes return tool errors.
-- **Writes and runs:** `write_workflow` validates before atomically replacing `<slug>.yaml` (optional `expected_hash` from `read_workflow` prevents clobbering concurrent edits), and `delete_workflow` removes the file while keeping run history. On `serve`, both reload before returning, and runs are recorded with trigger `mcp`.
+```toml
+# ~/.codex/config.toml (HTTP: url = "http://127.0.0.1:8377/mcp", bearer_token_env_var = "ONQ_MCP_TOKEN")
+[mcp_servers.onq]
+command = "onq"
+args = ["--data", "/path/to/onq-data", "mcp", "serve"]
+```
+
+Tools: `list_workflows`, `read_workflow`, `validate_workflow`, `write_workflow`, `delete_workflow`, `run_workflow`, `list_runs`, `read_run`, `rerun` (redacted JSON; fixable mistakes return tool errors). `write_workflow` validates before atomically replacing `<slug>.yaml` (optional `expected_hash` prevents clobbering); `delete_workflow` keeps history. On `serve`, both reload before returning, runs record trigger `mcp`, and `/mcp` behind a proxy or tunnel needs `trust_proxy: true` (else 403 invalid Host).

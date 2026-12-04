@@ -235,7 +235,31 @@ changing it). Without `mcp_token`, `/mcp` returns `404` and the log says
 `mcp=off`. Like `/hooks/`, `/mcp` is outside the web UI login and form
 checks; wrong tokens are slowed by client address with the same policy as
 `web_password` (honoring `trust_proxy`), and runs it starts are recorded with
-the trigger `mcp`. See [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the tool list.
+the trigger `mcp`. If you expose `/mcp` behind a reverse proxy or tunnel, set
+`trust_proxy: true` in `config.yaml`: without it, requests arriving on
+`127.0.0.1` with a non-localhost `Host` header are refused with `403` (invalid
+Host).
+
+Connect Claude Code (stdio or HTTP):
+
+```text
+claude mcp add onq -- onq --data ~/onq-data mcp serve
+claude mcp add --transport http onq http://127.0.0.1:8377/mcp --header "Authorization: Bearer $ONQ_MCP_TOKEN"
+```
+
+Or Codex in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.onq]
+command = "onq"
+args = ["--data", "/path/to/onq-data", "mcp", "serve"]
+
+[mcp_servers.onq-http]
+url = "http://127.0.0.1:8377/mcp"
+bearer_token_env_var = "ONQ_MCP_TOKEN"
+```
+
+See [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the tool list.
 
 ## Connect an agent
 
