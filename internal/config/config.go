@@ -21,6 +21,7 @@ const FileName = "config.yaml"
 // Config is config.yaml. Later milestones add sections.
 type Config struct {
 	MCPServers map[string]MCPServer `yaml:"mcp_servers"` // M4: the MCP servers steps may call
+	Agents     map[string]Agent     `yaml:"agents"`      // the agents agent steps may ask
 
 	// M3: serve. Zero values mean the defaults below.
 	Listen        string `yaml:"listen"`         // the address serve listens on
@@ -50,6 +51,9 @@ func Load(dir string) (Config, error) {
 		return c, fmt.Errorf("%s: %v", FileName, err)
 	}
 	if err := checkMCPServers(c.MCPServers); err != nil {
+		return c, fmt.Errorf("%s: %v", FileName, err)
+	}
+	if err := checkAgents(c.Agents); err != nil {
 		return c, fmt.Errorf("%s: %v", FileName, err)
 	}
 	if err := c.checkServe(); err != nil {
