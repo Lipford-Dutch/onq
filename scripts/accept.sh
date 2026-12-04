@@ -600,6 +600,14 @@ id="$(tr -d '\r' <"$scratch/fire.head" | sed -n 's/^[Ll]ocation: \/runs\/\([0-9]
 test -n "$id"
 "$bin" --data "$acc" show "$id" --json | grep -qF '"fired_by":"eddie"'
 curl -fsS -b "$scratch/eddie.jar" "$base/runs/$id" | grep -q 'manual, by eddie'
+# A viewer is refused the editor; an editor creates a workflow with its form.
+test "$(curl -sS -b "$scratch/vic.jar" -o /dev/null -w '%{http_code}' "$base/new")" = 403
+tok="$(form_token "$scratch/eddie.jar" /new)"
+test "$(curl -sS -b "$scratch/eddie.jar" -o /dev/null -w '%{http_code}' -X POST "$base/workflows" -H "Origin: $base" \
+  --data-urlencode "csrf=$tok" --data-urlencode "slug=made-in-browser" --data-urlencode "action=save" \
+  --data-urlencode "text=$(printf 'name: Made in the browser\non:\n  webhook:\n    path: /hooks/made\nsteps:\n  - name: say\n    command:\n      argv: [echo, made]\n')")" = 303
+test -f "$acc/workflows/made-in-browser.yaml"
+"$bin" --data "$acc" validate made-in-browser >/dev/null
 if grep -q 'accept-\|pbkdf2' "$scratch/serve4.log"; then echo "a password or hash is in the serve log"; exit 1; fi
 kill -TERM "$serve_pid"
 wait "$serve_pid" || true

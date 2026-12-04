@@ -121,7 +121,8 @@ The components are the maintainers' delivered set, in the middle part of
   `.table-wrap` tables, naming the file to edit (`config.yaml` or `secrets`)
   to change each item.
 - **A control the role cannot use is not shown.** A viewer sees no Fire
-  form and no Re-run button; only an admin sees Settings and Users. The
+  form, no Re-run button, and no New workflow, Edit or Delete; only an
+  admin sees Settings and Users. The
   server refuses the request anyway (403, the error page): the routes and
   the least role each needs are one table, `internal/web/routes.go`.
 - **Profile page (`/profile`):** two `.panel` forms in a `.form-stack`: the

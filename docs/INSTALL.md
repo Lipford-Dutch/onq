@@ -354,8 +354,11 @@ defined secret names (never values). A workflow's page has a button
 to fire it by hand, and a run's page has Re-run. The header also includes a
 theme toggle (system, light, or dark) and a `Docs` link, which opens
 `https://onq.kodade.com/docs/` by default; set `docs_url` in `config.yaml`
-to point it at another `http` or `https` address. It does not edit anything:
-where another tool would show an edit button, it shows the file's path.
+to point it at another `http` or `https` address. New workflow, Edit and
+Delete change the workflow files themselves, as plain text, after
+checking them as `onq validate` does. What each person may do follows their
+role (see [Accounts](#accounts)): only an editor or admin fires, re-runs or
+changes a workflow, and only an admin opens Settings.
 
 ![The run page](screenshots/run-light.png#only-light)
 ![The run page](screenshots/run-dark.png#only-dark)
@@ -665,7 +668,7 @@ as the user OnQ runs as. So anyone who can write a file in the `workflows`
 folder — or anyone holding `mcp_token` — can run commands on that machine:
 guard the data folder, `mcp_token` and whatever reaches OnQ's port as you
 would a shell. An account with the `editor` or `admin` role, and the shared
-`web_password` while there is no account, may fire and re-run the workflows
-that exist (and so run their commands): give those only to people you would
+`web_password` while there is no account, may fire and re-run workflows and
+create, edit and delete them in the browser (and so run any command): give those only to people you would
 give a shell, and keep passwords long and private. A `viewer` reads and runs
 nothing.

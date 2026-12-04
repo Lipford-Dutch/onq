@@ -86,3 +86,10 @@ func (s *server) register(mux *http.ServeMux, routes []route) {
 		mux.Handle(rt.pattern, s.allow(rt.least, rt.handle))
 	}
 }
+
+// mayEdit reports whether the page may offer to create, edit and delete
+// workflows: the server can, and the request's role may (the table says
+// the same for the routes themselves).
+func (s *server) mayEdit(r *http.Request) bool {
+	return s.editor() != nil && s.who(r).level() >= editor
+}

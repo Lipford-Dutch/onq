@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/users"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
@@ -174,6 +175,8 @@ func TestRouteTable(t *testing.T) {
 		"GET /{$}": viewer, "GET /workflows/{slug}": viewer, "GET /runs": viewer, "GET /runs/{id}": viewer,
 		"POST /theme": viewer, "GET /profile": viewer, "POST /profile": viewer, "POST /profile/password": viewer, "/": viewer,
 		"POST /workflows/{slug}/run": editor, "POST /runs/{id}/rerun": editor,
+		"GET /new": editor, "POST /workflows": editor, "GET /workflows/{slug}/edit": editor,
+		"POST /workflows/{slug}/edit": editor, "GET /workflows/{slug}/delete": editor, "POST /workflows/{slug}/delete": editor,
 		"GET /settings": admin, "GET /users": admin, "POST /users": admin, "POST /users/{name}/role": admin,
 		"POST /users/{name}/password": admin, "GET /users/{name}/remove": admin, "POST /users/{name}/remove": admin,
 	}
@@ -726,5 +729,113 @@ func TestSettingsSaysRetiredOnlyWithAPassword(t *testing.T) {
 		if !strings.Contains(page, "accounts (users.yaml)") {
 			t.Errorf("password %q: the page does not say accounts", pw)
 		}
+	}
+}
+
+// editorSite serves a real data folder that can be edited in the browser,
+// with the accounts of newAccountSite. Its one workflow, w, holds the
+// value of the secret planted as text, which the editor shows as written.
+func editorSite(t *testing.T) (*httptest.Server, *Folder, *users.Live) {
+	t.Helper()
+	const planted = "planted-secret-in-a-file-77"
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "workflows"), 0o755)
+	src := "name: W\non:\n  webhook:\n    path: /hooks/w\nsteps:\n  - name: say\n    command:\n      argv: [echo, " + planted + "]\n"
+	os.WriteFile(filepath.Join(dir, "workflows", "w.yaml"), []byte(src), 0o644)
+	path := filepath.Join(dir, users.FileName)
+	_, err := users.Update(path, func(s *users.Set) error {
+		if err := s.Add("ad", "", users.Admin, pwAdmin); err != nil {
+			return err
+		}
+		if err := s.Add("ed", "", users.Editor, pwEditor); err != nil {
+			return err
+		}
+		return s.Add("vi", "", users.Viewer, pwViewer)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := users.OpenLive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec := secrets.Map{"planted": planted}
+	folder := &Folder{DB: db, Data: dir, Secrets: sec}
+	srv := httptest.NewServer(New(Options{
+		History: folder, Workflows: folder, Editor: folder, Runner: folder,
+		Redactor: secrets.NewRedactor(sec), Users: live,
+	}))
+	t.Cleanup(func() {
+		srv.Close()
+		folder.Wait()
+		db.Close()
+	})
+	return srv, folder, live
+}
+
+// TestEditorRoutesFollowTheRole: a viewer is shown no New, Edit or Delete
+// and is refused them (403 on GET and POST, nothing written), and cannot
+// reach the unredacted text of the editor or the settings; an editor can.
+func TestEditorRoutesFollowTheRole(t *testing.T) {
+	srv, folder, _ := editorSite(t)
+	a := &accountSite{Server: srv}
+	vi, _, _ := a.logInAs(t, "vi", pwViewer)
+	ed, _, _ := a.logInAs(t, "ed", pwEditor)
+	const planted = "planted-secret-in-a-file-77"
+	file := filepath.Join(folder.Dir(), "w.yaml")
+	before, _ := os.ReadFile(file)
+
+	_, home := vi.do(t, "GET", "/", nil, nil)
+	_, wf := vi.do(t, "GET", "/workflows/w", nil, nil)
+	if strings.Contains(home, `href="/new"`) || strings.Contains(wf, `/workflows/w/edit"`) || strings.Contains(wf, `/workflows/w/delete"`) {
+		t.Error("a viewer is shown New, Edit or Delete")
+	}
+	if strings.Contains(wf, planted) {
+		t.Error("the workflow's read page shows the secret's value")
+	}
+	for _, p := range []string{"/new", "/workflows/w/edit", "/workflows/w/delete", "/settings"} {
+		resp, page := vi.do(t, "GET", p, nil, nil)
+		if resp.StatusCode != http.StatusForbidden || strings.Contains(page, planted) {
+			t.Errorf("viewer GET %s: %d", p, resp.StatusCode)
+		}
+	}
+	for p, form := range map[string]url.Values{
+		"/workflows":          {"slug": {"made-by-viewer"}, "text": {validYAML}, "action": {"save"}},
+		"/workflows/w/edit":   {"text": {validYAML}, "action": {"save"}},
+		"/workflows/w/delete": {},
+	} {
+		if resp, _ := vi.post(t, p, form); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("viewer POST %s: %d", p, resp.StatusCode)
+		}
+	}
+	after, err := os.ReadFile(file)
+	if err != nil || string(after) != string(before) {
+		t.Error("a viewer's request changed or removed w.yaml")
+	}
+	if _, err := os.Stat(filepath.Join(folder.Dir(), "made-by-viewer.yaml")); !os.IsNotExist(err) {
+		t.Error("a viewer created a workflow")
+	}
+
+	// An editor sees and uses them; the editor shows the file as written.
+	_, home = ed.do(t, "GET", "/", nil, nil)
+	_, wf = ed.do(t, "GET", "/workflows/w", nil, nil)
+	if !strings.Contains(home, `href="/new"`) || !strings.Contains(wf, `/workflows/w/edit"`) || !strings.Contains(wf, `/workflows/w/delete"`) {
+		t.Error("an editor is not shown New, Edit and Delete")
+	}
+	if resp, page := ed.do(t, "GET", "/workflows/w/edit", nil, nil); resp.StatusCode != 200 || !strings.Contains(page, planted) {
+		t.Errorf("editor GET edit: %d", resp.StatusCode)
+	}
+	if resp, _ := ed.do(t, "GET", "/settings", nil, nil); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("editor GET /settings: %d", resp.StatusCode)
+	}
+	if resp, _ := ed.post(t, "/workflows", url.Values{"slug": {"made-by-editor"}, "text": {validYAML}, "action": {"save"}}); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("editor create: %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(folder.Dir(), "made-by-editor.yaml")); err != nil {
+		t.Error("the editor's workflow was not written")
 	}
 }

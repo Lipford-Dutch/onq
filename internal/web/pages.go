@@ -289,7 +289,7 @@ func (s *server) workflows(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	p := workflowsPage{base: s.base(w, r, "workflows"), Dir: s.clean(s.Workflows.Dir()), CanEdit: s.editor() != nil}
+	p := workflowsPage{base: s.base(w, r, "workflows"), Dir: s.clean(s.Workflows.Dir()), CanEdit: s.mayEdit(r)}
 	failing, invalid := 0, 0
 	for _, f := range files {
 		row := s.wfRow(f)
@@ -466,7 +466,7 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 		return
 	}
 	p := workflowPage{
-		base: s.base(w, r, "workflows"), WF: s.wfRow(f), CanEdit: s.editor() != nil, Source: segments(s.clean(string(f.Source))),
+		base: s.base(w, r, "workflows"), WF: s.wfRow(f), CanEdit: s.mayEdit(r), Source: segments(s.clean(string(f.Source))),
 		Payload: s.clean(payload), PayloadError: s.clean(payloadErr),
 	}
 	for _, st := range f.Workflow.Steps {
