@@ -3,6 +3,16 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
+## 0.2.0 (unreleased)
+
+- Choose light, dark or the system's theme from the header of the web UI.
+  The choice is remembered, and it holds on the login page too.
+- `Docs` in the web UI's navigation opens the documentation; `docs_url` in
+  `config.yaml` sets where.
+- A settings page in the web UI shows how this OnQ is set up: the version,
+  the data folder, the limits, the MCP servers and the names of the secrets,
+  never a value.
+
 ## 0.1.0 (2026-12-03)
 
 The first version.

@@ -35,6 +35,9 @@ with `checksums.txt`. Date the version's entry in `CHANGELOG.md` first.
 **v0.2 is being built:** M7 to M11 in `docs/PLAN.md` §11 (the web UI shell,
 workflows edited in the browser, OnQ as an MCP server, the agent step, accounts
 and roles). Issues #23 to #27 are M7 to M11.
+M7 built: the theme choice (`POST /theme`, the `onq_theme` cookie,
+`data-theme`), `docs_url` and the `Docs` link, and the read-only
+`GET /settings` page fed by `web.Settings`.
 Last touched 2026-12-03.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.

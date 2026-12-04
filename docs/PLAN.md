@@ -68,7 +68,7 @@ Rules this gives the format (M1):
 | 20 | Hand-built integration per service | Drop | | MCP servers and HTTP cover it |
 | 21 | OAuth broker for third-party services | Drop | | Needs registered apps per service |
 | 22 | Hosted service, billing, marketplace | Later | | Not part of the first version |
-| 23 | Web UI shell: choose light or dark, a link to the docs, a settings page | v0.2 | M7 | §11.2 |
+| 23 | Web UI shell: choose light or dark, a link to the docs, a settings page | v0.2, done | M7 | §11.2 |
 | 24 | Create, edit, check and delete a workflow in the browser, as text | v0.2 | M8 | §11.3 |
 
 ## 4. Architecture
@@ -203,6 +203,8 @@ POST /workflows/<slug>/run         fire by hand with a pasted JSON payload
 GET  /runs                         runs, newest first; ?status=, ?workflow=, ?before=<id>
 GET  /runs/<id>                    one run and its steps
 POST /runs/<id>/rerun              a new run with the stored payload
+GET  /settings                      read-only: how this OnQ is set up (v0.2)
+POST /theme                        choose light, dark or system, then back to the page (v0.2)
 GET  /static/<hash>/<file>         the stylesheet, fonts and icons, cached for a year
 GET  /login, POST /login           the login form, when web_password is set
 POST /logout
