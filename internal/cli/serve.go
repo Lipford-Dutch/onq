@@ -16,6 +16,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/mcpserver"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
@@ -112,12 +113,25 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 			SecretNames:   func() []string { return svc.Secrets().Names() },
 		},
 	})
-	srv := &http.Server{Handler: newMux(svc, c.Env.Version, ui), ReadHeaderTimeout: 10 * time.Second}
+	var mcpHandler http.Handler
+	mcpMode := "off"
+	if tok, _ := sec.Get(mcpToken); tok != "" {
+		mcpMode = "on"
+		mcpHandler = mcpserver.NewHTTPHandler(
+			mcpserver.NewServedBackend(db, svc, cfg.MCPServers, func(ctx context.Context, _ secrets.Store) (context.Context, error) {
+				return steps.WithAgents(ctx, cfg.Agents), nil
+			}),
+			mcpserver.HTTPOptions{
+				Token: tok, TrustProxy: cfg.TrustProxy, Version: c.Env.Version,
+			},
+		)
+	}
+	srv := &http.Server{Handler: newMux(svc, c.Env.Version, ui, mcpHandler), ReadHeaderTimeout: 10 * time.Second}
 	svc.Start()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	h := svc.Health()
-	log.Log("listening", "addr", ln.Addr(), "version", c.Env.Version, "workflows", h.Workflows, "invalid", h.Invalid, "web", mode)
+	log.Log("listening", "addr", ln.Addr(), "version", c.Env.Version, "workflows", h.Workflows, "invalid", h.Invalid, "web", mode, "mcp", mcpMode)
 
 	code = exit.OK
 	select {
@@ -172,6 +186,9 @@ func (c *Context) loadSecrets() (secrets.Store, error) {
 // webPassword is the secret that holds the web UI's password.
 const webPassword = "web_password"
 
+// mcpToken is the secret that enables POST /mcp with Bearer auth.
+const mcpToken = "mcp_token"
+
 // Web access modes, as the listening log line names them.
 const (
 	webPassworded = "password"      // every page asks for the password
@@ -211,14 +228,19 @@ func isLoopback(a net.Addr) bool {
 	return ok && t.IP.IsLoopback()
 }
 
-// newMux is serve's one router: the webhooks and /healthz, outside the
+// newMux is serve's one router: the webhooks, /mcp and /healthz, outside the
 // login and the form checks, and the web UI at / for everything else.
-func newMux(svc *triggers.Service, version string, ui http.Handler) *http.ServeMux {
+func newMux(svc *triggers.Service, version string, ui, mcpHandler http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	if ui != nil {
 		mux.Handle("/", ui)
 	}
 	mux.Handle("/hooks/", svc.Hooks())
+	if mcpHandler != nil {
+		mux.Handle("/mcp", mcpHandler)
+	} else {
+		mux.HandleFunc("/mcp", http.NotFound)
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		h := svc.Health()
 		w.Header().Set("Content-Type", "application/json")

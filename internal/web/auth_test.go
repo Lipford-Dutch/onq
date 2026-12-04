@@ -291,20 +291,6 @@ func TestLockoutCountsTheProxysAddress(t *testing.T) {
 	}
 }
 
-// TestLockoutForgets checks the lockout holds a bounded number of addresses.
-func TestLockoutForgets(t *testing.T) {
-	l := &lockout{byIP: map[string]*tries{}}
-	for i := 0; i < maxTracked+50; i++ {
-		l.fail(fmt.Sprint(i), t0.Add(time.Duration(i)*time.Millisecond))
-	}
-	if len(l.byIP) != maxTracked {
-		t.Errorf("%d addresses kept, want %d", len(l.byIP), maxTracked)
-	}
-	if l.byIP["0"] != nil || l.byIP[fmt.Sprint(maxTracked+49)] == nil {
-		t.Error("the oldest address was kept, or the newest dropped")
-	}
-}
-
 // TestRunListsReadNoRunInFull checks the tables of runs take each run's
 // steps from the light query, never a run's stored input and output.
 func TestRunListsReadNoRunInFull(t *testing.T) {

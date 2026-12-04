@@ -613,7 +613,8 @@ files stay the truth: the UI shows each file's path instead of an edit
 button, its validation errors, and, when an edit does not validate, that the
 earlier version is still the one running. Firing by hand and re-running go
 through `serve` like any trigger, so `max_runs` and the workflow's `overlap`
-rule apply; they are stored with the trigger kind `manual`.
+rule apply; they are stored with the trigger kind `manual` (runs started via
+OnQ's MCP server are stored with the trigger kind `mcp`).
 
 Who may open it follows one rule:
 

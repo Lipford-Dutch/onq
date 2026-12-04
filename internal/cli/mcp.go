@@ -2,16 +2,22 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
 	"text/tabwriter"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/mcpserver"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
@@ -50,11 +56,21 @@ type mcpArgument struct {
 	Description string `json:"description"`
 }
 
-// runMCP lists the configured MCP servers, or one server's tools.
+// runMCP lists the configured MCP servers, one server's tools, or runs OnQ
+// itself as an MCP server over stdio.
 func runMCP(c *Context) int {
-	const line = "mcp list [<server>] [--json]"
+	const line = "mcp list [<server>] [--json] | mcp serve"
 	args, err := c.Parse("mcp", nil)
-	if err != nil || len(args) < 1 || len(args) > 2 || args[0] != "list" {
+	if err != nil || len(args) < 1 {
+		return usage(c, line)
+	}
+	if args[0] == "serve" {
+		if len(args) != 1 {
+			return usage(c, "mcp serve")
+		}
+		return runMCPServe(c)
+	}
+	if len(args) > 2 || args[0] != "list" {
 		return usage(c, line)
 	}
 	sec, code := c.Secrets()
@@ -174,6 +190,54 @@ func arguments(schema map[string]any) []mcpArgument {
 	sort.Slice(args, func(i, j int) bool { return args[i].Name < args[j].Name })
 	return args
 }
+
+// runMCPServe serves OnQ's workflows and run history as an MCP server over
+// stdio (stdin/stdout). Nothing except protocol frames is written to stdout;
+// errors go to stderr. Runs behave like `onq run` and `onq rerun` and may run
+// beside a live `onq serve` on the same data folder.
+func runMCPServe(c *Context) int {
+	if _, code := c.workflowFiles(); code != exit.OK {
+		return code
+	}
+	if _, err := config.Load(c.DataDir()); err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Invalid
+	}
+	if _, code := c.Secrets(); code != exit.OK {
+		return code
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	backend := mcpserver.NewFolderBackend(mcpserver.FolderOptions{
+		DataDir:     c.DataDir(),
+		LoadSecrets: c.loadSecrets,
+		Clock:       c.clock(),
+		RunContext:  ctx,
+		StepContext: func(sctx context.Context, sec secrets.Store) (context.Context, func(), error) {
+			outCtx, m, err := c.loadStepContext(sctx, sec)
+			if err != nil {
+				return nil, nil, err
+			}
+			return outCtx, func() { m.Close() }, nil
+		},
+	})
+	srv := mcpserver.NewServer(backend, c.Env.Version)
+	transport := &sdk.IOTransport{
+		Reader: io.NopCloser(c.Env.Stdin),
+		Writer: nopWriteCloser{c.Env.Stdout},
+	}
+	err := srv.Run(ctx, transport)
+	backend.Wait()
+	if err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintf(c.Env.Stderr, "onq: mcp serve: %v\n", err)
+		return exit.Error
+	}
+	return exit.OK
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
 
 // schemaTypeName prints a JSON Schema type: "string", "string or null", "any".
 func schemaTypeName(v any) string {

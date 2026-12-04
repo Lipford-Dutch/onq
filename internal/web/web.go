@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/lockout"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
@@ -107,7 +108,7 @@ type server struct {
 	pages    map[string]*template.Template
 	csrf     *http.CrossOriginProtection
 	sessions sessions
-	lockout  lockout
+	lockout  *lockout.Limiter
 }
 
 // New returns the web UI as one handler. It answers every path it is given;
@@ -120,7 +121,7 @@ func New(o Options) http.Handler {
 		o.Log = log.Default()
 	}
 	s := &server{Options: o, pages: parsePages(), csrf: http.NewCrossOriginProtection(),
-		sessions: sessions{expires: map[string]time.Time{}}, lockout: lockout{byIP: map[string]*tries{}}}
+		sessions: sessions{expires: map[string]time.Time{}}, lockout: lockout.New()}
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", staticHandler())
 	mux.HandleFunc("GET /{$}", s.workflows)

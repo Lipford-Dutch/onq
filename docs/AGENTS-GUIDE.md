@@ -195,3 +195,19 @@ Test with `{"item": {"name": "v1.2.3", "html_url": "https://github.com/cli/cli/r
   same `if`.
 - `onq mcp list <server>` shows a tool's arguments; `onq validate --online`
   checks them.
+
+## Connect over MCP
+
+```text
+claude mcp add onq -- onq --data ~/onq-data mcp serve
+claude mcp add --transport http onq http://127.0.0.1:8377/mcp --header "Authorization: Bearer $ONQ_MCP_TOKEN"
+```
+
+```toml
+# ~/.codex/config.toml (HTTP: url = "http://127.0.0.1:8377/mcp", bearer_token_env_var = "ONQ_MCP_TOKEN")
+[mcp_servers.onq]
+command = "onq"
+args = ["--data", "/path/to/onq-data", "mcp", "serve"]
+```
+
+Tools: `list_workflows`, `read_workflow`, `validate_workflow`, `write_workflow`, `delete_workflow`, `run_workflow`, `list_runs`, `read_run`, `rerun` (redacted JSON; fixable mistakes return tool errors). `write_workflow` validates before atomically replacing `<slug>.yaml` (optional `expected_hash` prevents clobbering); `delete_workflow` keeps history. On `serve`, both reload before returning, runs record trigger `mcp`, and `/mcp` behind a proxy or tunnel needs `trust_proxy: true` (else 403 invalid Host).

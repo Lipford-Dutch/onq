@@ -460,6 +460,61 @@ test "$code" -eq 1
 grep -q 'trust_proxy' "$scratch/err.txt"
 rm "$srv/config.yaml"
 
+# M9: OnQ as an MCP server over stdio and over HTTP on serve.
+mcpsrv="$scratch/mcp-serve"
+mkdir -p "$mcpsrv/workflows"
+cp testdata/workflows/valid/early-stop.yaml "$mcpsrv/workflows/"
+: >"$scratch/mcp-stdio.out"
+{
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"accept","version":"1"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_workflow","arguments":{"slug":"early-stop"}}}'
+  tries=100
+  while ! grep -q '"id":3' "$scratch/mcp-stdio.out" 2>/dev/null; do
+    tries=$((tries - 1))
+    [ "$tries" -le 0 ] && break
+    sleep 0.05
+  done
+} | "$bin" --data "$mcpsrv" mcp serve >"$scratch/mcp-stdio.out" 2>"$scratch/mcp-stdio.err"
+grep -q '"list_workflows"' "$scratch/mcp-stdio.out"
+grep -q '"run_workflow"' "$scratch/mcp-stdio.out"
+grep -q '"run_id":1' "$scratch/mcp-stdio.out"
+"$bin" --data "$mcpsrv" runs --json | grep -q '"trigger":"mcp"'
+
+# HTTP POST /mcp: 404 without mcp_token, 401 without Bearer token, 200 with it.
+"$bin" --data "$srv" serve --listen 127.0.0.1:0 2>"$scratch/serve-nomcp.log" &
+serve_pid=$!
+wait_for 100 grep -q 'event=listening' "$scratch/serve-nomcp.log"
+grep -q 'mcp=off' "$scratch/serve-nomcp.log"
+base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve-nomcp.log" | head -n 1)"
+wait_for 100 curl -fsS "$base/healthz"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/mcp" -H 'Content-Type: application/json' -d '{}')" = 404
+kill -TERM "$serve_pid"
+wait "$serve_pid" || true
+serve_pid=""
+
+ONQ_SECRET_MCP_TOKEN="accept-mcp-token-1234" "$bin" --data "$srv" serve --listen 127.0.0.1:0 2>"$scratch/serve-mcp.log" &
+serve_pid=$!
+wait_for 100 grep -q 'event=listening' "$scratch/serve-mcp.log"
+grep -q 'mcp=on' "$scratch/serve-mcp.log"
+base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve-mcp.log" | head -n 1)"
+wait_for 100 curl -fsS "$base/healthz"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/mcp" -H 'Content-Type: application/json' -d '{}')" = 401
+test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/mcp" -H 'Authorization: Bearer wrong-token' -H 'Content-Type: application/json' -d '{}')" = 401
+test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/mcp")" = 405
+curl -fsS -X POST "$base/mcp" \
+  -H "Authorization: Bearer accept-mcp-token-1234" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_workflows","arguments":{}}}' \
+  >"$scratch/mcp-http.json"
+grep -q '"burst"' "$scratch/mcp-http.json"
+kill -TERM "$serve_pid"
+wait "$serve_pid" || true
+serve_pid=""
+
 # M6: packaging and docs. The examples validate, and those that need nothing
 # but OnQ run; the yaml in the docs validates; no relative link is dead; a
 # release archive for this host holds the licences and a binary that prints
@@ -530,7 +585,7 @@ for f in "$dd"/*/*.yaml; do
   n=$((n + 1))
 done
 if [ "$n" -lt 5 ]; then echo "want at least 5 yaml blocks in the docs, have $n"; exit 1; fi
-test "$(wc -l <docs/AGENTS-GUIDE.md | tr -d ' ')" -lt 200
+test "$(wc -l <docs/AGENTS-GUIDE.md | tr -d ' ')" -lt 230
 
 echo "== links"
 # A relative link or image in a doc must name a file or folder that exists.

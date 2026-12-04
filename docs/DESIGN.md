@@ -157,10 +157,10 @@ The components are the maintainers' delivered set, in the middle part of
   style). Firing a workflow by hand is an ordinary `.button`.
 - **Icons:** inline SVG from `internal/web/static/icons/`, `currentColor`,
   `aria-hidden`. By use: triggers `clock` (schedule), `webhook`, `refresh-cw`
-  (poll), `play` (manual); steps `globe` (http), `terminal` (command), `plug`
-  (mcp), `circle-stop` (stop); theme `monitor` (system), `sun` (light),
-  `moon` (dark); navigation `external-link` (Docs). An icon never carries
-  meaning alone: a word or an `aria-label` is always beside it.
+  (poll), `play` (manual), `plug` (mcp); steps `globe` (http), `terminal`
+  (command), `plug` (mcp), `circle-stop` (stop); theme `monitor` (system),
+  `sun` (light), `moon` (dark); navigation `external-link` (Docs). An icon
+  never carries meaning alone: a word or an `aria-label` is always beside it.
 - **Focus:** 2px `cue-text` ring on every focusable control, never removed.
   One `:focus-visible` rule covers every element; a test fails if the
   stylesheet removes or recolors an outline.

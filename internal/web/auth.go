@@ -6,21 +6,21 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/lockout"
 )
 
 // Login settings.
 const (
 	sessionCookie = "onq_session"
 	sessionLife   = 30 * 24 * time.Hour
-	freeTries     = 5               // wrong passwords from one address before any wait
-	firstWait     = time.Second     // the wait after the sixth wrong password; it doubles
-	longestWait   = 5 * time.Minute // the cap, so the right password always gets in again
+	freeTries     = lockout.FreeTries
+	longestWait   = lockout.LongestWait
 )
 
 // sessions are the logged-in browsers, in memory: a restart logs everyone out.
@@ -57,103 +57,15 @@ func (s *sessions) end(token string) {
 	delete(s.expires, token)
 }
 
-// lockout counts wrong passwords by address. After freeTries, each try
-// must wait firstWait, doubling per wrong password, at most longestWait.
-type lockout struct {
-	mu   sync.Mutex
-	byIP map[string]*tries
-}
-
-type tries struct {
-	wrong int
-	last  time.Time // the last wrong password
-	until time.Time // no try before this
-}
-
-// wait is how long addr must still wait before trying again.
-func (l *lockout) wait(addr string, now time.Time) time.Duration {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if t := l.byIP[addr]; t != nil && now.Before(t.until) {
-		return t.until.Sub(now)
-	}
-	return 0
-}
-
-func (l *lockout) fail(addr string, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for k, t := range l.byIP {
-		if now.Sub(t.last) > time.Hour && !now.Before(t.until) {
-			delete(l.byIP, k)
-		}
-	}
-	t := l.byIP[addr]
-	if t == nil {
-		if len(l.byIP) >= maxTracked {
-			l.forgetOldest()
-		}
-		t = &tries{}
-		l.byIP[addr] = t
-	}
-	t.wrong++
-	t.last = now
-	if t.wrong > freeTries {
-		d := firstWait
-		for i := freeTries + 1; i < t.wrong && d < longestWait; i++ {
-			d *= 2
-		}
-		t.until = now.Add(min(d, longestWait))
-	}
-}
-
-// maxTracked caps how many addresses the lockout remembers, so a flood of
-// wrong passwords from made-up addresses cannot grow it without end.
-const maxTracked = 10000
-
-// forgetOldest drops the address whose last wrong password is oldest.
-// Callers hold l.mu.
-func (l *lockout) forgetOldest() {
-	var oldest string
-	var at time.Time
-	for k, t := range l.byIP {
-		if oldest == "" || t.last.Before(at) {
-			oldest, at = k, t.last
-		}
-	}
-	delete(l.byIP, oldest)
-}
-
-func (l *lockout) reset(addr string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.byIP, addr)
-}
-
 // secure reports whether the browser reached OnQ over TLS: directly, or
 // through a proxy that says so when trust_proxy is set.
 func (s *server) secure(r *http.Request) bool {
 	return r.TLS != nil || (s.TrustProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
 }
 
-// clientAddr is the address wrong passwords are counted by. Behind a
-// trusted proxy it is the last X-Forwarded-For entry, the one the proxy
-// wrote: everything before it came from the client and can be made up.
+// clientAddr is the address wrong passwords are counted by.
 func (s *server) clientAddr(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	if s.TrustProxy {
-		vals := r.Header.Values("X-Forwarded-For")
-		if len(vals) > 0 {
-			list := strings.Split(vals[len(vals)-1], ",")
-			if ip := net.ParseIP(strings.TrimSpace(list[len(list)-1])); ip != nil {
-				return ip.String()
-			}
-		}
-	}
-	return host
+	return lockout.ClientAddr(r, s.TrustProxy)
 }
 
 // loggedIn reports whether the request carries a live session.
@@ -207,7 +119,7 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr, now := s.clientAddr(r), s.Now()
-	if wait := s.lockout.wait(addr, now); wait > 0 {
+	if wait := s.lockout.Wait(addr, now); wait > 0 {
 		secs := int(wait.Round(time.Second) / time.Second)
 		w.Header().Set("Retry-After", fmt.Sprint(max(secs, 1)))
 		s.login(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords from this address. Try again in %ds.", max(secs, 1)))
@@ -216,11 +128,11 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 	got := sha256.Sum256([]byte(r.PostFormValue("password")))
 	want := sha256.Sum256([]byte(s.Password))
 	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-		s.lockout.fail(addr, now)
+		s.lockout.Fail(addr, now)
 		s.login(w, r, http.StatusUnauthorized, "That is not the password. It is the secret web_password.")
 		return
 	}
-	s.lockout.reset(addr)
+	s.lockout.Reset(addr)
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: s.sessions.create(now), Path: "/", MaxAge: int(sessionLife / time.Second),
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.secure(r),

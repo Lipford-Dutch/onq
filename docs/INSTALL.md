@@ -212,6 +212,55 @@ run mcp-echo: ok in 3.05s (onq show 4)
 instead of a `command`, with `headers` that may hold `${secrets.<name>}`;
 FORMAT.md has the whole table. Config changes need a restart of `onq serve`.
 
+### Expose OnQ as an MCP server
+
+OnQ can also act as an MCP server so a coding agent can list, read, validate,
+write, delete and run workflows and inspect runs:
+
+- **Over stdio:** run `onq --data <dir> mcp serve`. It writes only MCP frames
+  to standard output and can run beside a live `onq serve` on the same data
+  folder.
+- **Over HTTP on `onq serve` (`POST /mcp`):** set the secret `mcp_token` (at
+  least 8 characters) before starting `serve`, then send
+  `Authorization: Bearer <token>` on requests to `/mcp`:
+
+```text
+$ printf '%s' 'choose-a-long-mcp-token' | onq secrets set mcp_token
+$ onq serve
+time=... event=listening addr=127.0.0.1:8377 version=0.1.0 workflows=2 invalid=0 web=open-loopback mcp=on
+```
+
+`mcp_token` is read at start, like `web_password` (restart `onq serve` after
+changing it). Without `mcp_token`, `/mcp` returns `404` and the log says
+`mcp=off`. Like `/hooks/`, `/mcp` is outside the web UI login and form
+checks; wrong tokens are slowed by client address with the same policy as
+`web_password` (honoring `trust_proxy`), and runs it starts are recorded with
+the trigger `mcp`. If you expose `/mcp` behind a reverse proxy or tunnel, set
+`trust_proxy: true` in `config.yaml`: without it, requests arriving on
+`127.0.0.1` with a non-localhost `Host` header are refused with `403` (invalid
+Host).
+
+Connect Claude Code (stdio or HTTP):
+
+```text
+claude mcp add onq -- onq --data ~/onq-data mcp serve
+claude mcp add --transport http onq http://127.0.0.1:8377/mcp --header "Authorization: Bearer $ONQ_MCP_TOKEN"
+```
+
+Or Codex in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.onq]
+command = "onq"
+args = ["--data", "/path/to/onq-data", "mcp", "serve"]
+
+[mcp_servers.onq-http]
+url = "http://127.0.0.1:8377/mcp"
+bearer_token_env_var = "ONQ_MCP_TOKEN"
+```
+
+See [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the tool list.
+
 ## Connect an agent
 
 OnQ needs no agent and ships none: nothing in it calls a model unless a
@@ -303,9 +352,10 @@ Who can open it follows one rule:
 - **No password and any other address, or `trust_proxy: true`** (below):
   `onq serve` refuses to start.
 
-`/hooks/` and `/healthz` stay open in every mode; a webhook has its own
-secret. The `listening` log line says which mode is in force:
-`web=open-loopback` or `web=password`.
+`/hooks/`, `/healthz` and (when `mcp_token` is set) `/mcp` stay open to the
+web login in every mode; webhooks and `/mcp` have their own secrets. The
+`listening` log line says which modes are in force: `web=open-loopback` or
+`web=password`, and `mcp=on` or `mcp=off`.
 
 ```text
 $ onq serve --listen 0.0.0.0:8377
@@ -529,6 +579,7 @@ To restore, put the files back in an empty data folder, name the copy
 
 One trusted owner writes every workflow, and a `command` step runs anything,
 as the user OnQ runs as. So anyone who can write a file in the `workflows`
-folder can run commands on that machine: guard the data folder and whatever
-reaches OnQ's port as you would a shell. The web UI's password lets whoever holds it fire and
+folder — or anyone holding `mcp_token` — can run commands on that machine:
+guard the data folder, `mcp_token` and whatever reaches OnQ's port as you
+would a shell. The web UI's password lets whoever holds it fire and
 re-run the workflows that exist, so keep it long and private.
