@@ -32,6 +32,9 @@ checks the examples, the yaml and links in the docs and a host release build.
 maintainers from a clean `main` whose CI is green: the release workflow runs
 `accept.sh` on Linux and macOS, builds the four archives, and publishes them
 with `checksums.txt`. Date the version's entry in `CHANGELOG.md` first.
+**v0.2 is being built:** M7 to M11 in `docs/PLAN.md` §11 (the web UI shell,
+workflows edited in the browser, OnQ as an MCP server, the agent step, accounts
+and roles). Issues #23 to #27 are M7 to M11.
 Last touched 2026-12-03.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
@@ -79,7 +82,7 @@ go test ./internal/cli -update            # rewrite testdata/golden/ after a del
 - Commits: `<type>: <description>`. The author is the person who ran the
   session; no tool credits and no co-author trailers.
 
-## Not in v1
-None of these is ruled out for good; each is simply not part of the first version.
-- A hosted service, accounts or billing.
+## Not yet
+None of these is ruled out for good.
+- A hosted service or billing.
 - A connector marketplace or an OAuth broker for third-party services.

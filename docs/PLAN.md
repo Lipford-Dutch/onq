@@ -42,7 +42,7 @@ Rules this gives the format (M1):
 
 ## 3. Feature matrix
 
-**v1** = in scope now; **v1, done** = built and passing `scripts/accept.sh` (all of them, as of M6). **Later** = after v1. **Drop** = deliberately never.
+**v1** = in scope now; **v1, done** = built and passing `scripts/accept.sh` (all of them, as of M6). **v0.2** = in scope for the second version (§11). **Later** = after that. **Drop** = deliberately never.
 
 | # | Feature | Decision | Milestone | Notes |
 |---|---|---|---|---|
@@ -59,15 +59,17 @@ Rules this gives the format (M1):
 | 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1, done | M4 | The connector story. Servers in `config.yaml`; `onq mcp list` |
 | 12 | Web UI: workflows, runs, a run's steps, re-run | v1, done | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests. Differs from the draft: a workflow can also be fired by hand from its page, and beyond loopback a login is required (§9.10) |
 | 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1, done | M6 | Built (2026-11-30). Differs from the draft: archives are `.tar.gz` for Linux and macOS only, built by `scripts/build-release.sh`; the Docker image has no shell, so `command` steps need `--build-arg RUNTIME=alpine:3.22`; the systemd unit leaves out `ProtectSystem=strict` and `MemoryDenyWriteExecute`, which break command steps |
-| 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | Later | | Optional, never required; see §9 |
-| 15 | Own MCP server so an agent can list, validate, run and read runs | Later | | Agents can already write files and call the CLI |
+| 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | v0.2 | M10 | Optional, never required; see §9 and §11.5 |
+| 15 | Own MCP server so an agent can list, validate, write, run and read runs | v0.2 | M9 | Over stdio and on `serve`; §11.4 |
 | 16 | Loops over a list, parallel branches | Later | | |
 | 17 | Triggers: new mail (IMAP), file change, RSS | Later | | Poll covers RSS crudely in v1 |
-| 18 | Visual editor | Later | | The thing that made n8n hard; files first |
-| 19 | Several users and permissions | Later | | |
+| 18 | Visual editor | Later | | The thing that made n8n hard; files first. v0.2 edits the file's text (row 24) |
+| 19 | Several users and permissions | v0.2 | M11 | Accounts in `users.yaml`, three roles; §11.6 |
 | 20 | Hand-built integration per service | Drop | | MCP servers and HTTP cover it |
 | 21 | OAuth broker for third-party services | Drop | | Needs registered apps per service |
 | 22 | Hosted service, billing, marketplace | Later | | Not part of the first version |
+| 23 | Web UI shell: choose light or dark, a link to the docs, a settings page | v0.2 | M7 | §11.2 |
+| 24 | Create, edit, check and delete a workflow in the browser, as text | v0.2 | M8 | §11.3 |
 
 ## 4. Architecture
 
@@ -457,3 +459,147 @@ The maintainers' decisions. None is open.
 - Before the tag: a review of main from a fresh session on each platform that
   tries to break it; one labelled issue per confirmed bug.
 - Tracking: GitHub issues are the truth.
+
+## 11. v0.2
+
+Asked for by Keith on 2026-12-03 after trying v0.1.0: the web UI should be
+somewhere a person can work, an agent should be able to take part, and more
+than one person should be able to log in. Five milestones, M7 to M11. The
+rules of §4 still hold except where this section says otherwise.
+
+### 11.1 What v0.2 changes in the rules
+
+- The web UI is no longer read-mostly: a workflow can be created, edited and
+  deleted in the browser. The file is still the truth; the browser edits the
+  file's text and nothing else holds a workflow.
+- Light and dark can be chosen, not only followed from the system.
+- The page still runs no script. The Content-Security-Policy of v0.1 stays
+  exactly as it is; every new control is a link or a form.
+- §9.3 becomes: everyone with the editor or admin role is trusted with the
+  machine, because a command step runs anything.
+- The database still holds history and cursors only. Accounts live in a
+  file, `users.yaml`, beside `secrets.yaml`.
+
+### 11.2 M7: the shell of the web UI
+
+- **Theme.** Three choices: system, light, dark. The choice is a cookie,
+  `onq_theme` (`light` or `dark`; no cookie means system), set by
+  `POST /theme` and read by the server, which writes `data-theme` on
+  `<html>`. The stylesheet's dark values apply under
+  `:root[data-theme="dark"]`, and under the `prefers-color-scheme: dark`
+  media query only when `data-theme` is absent. The control is one small
+  form in the header and it returns to the page it was on (a same-origin
+  path only). The login page honors the cookie.
+- **Docs link.** `Docs` in the main navigation opens the documentation in a
+  new tab. The address is `docs_url` in `config.yaml`; unset, it is
+  `https://onq.kodade.com/docs/`.
+- **Settings page.** `GET /settings`, read-only: the version, the data
+  folder, the address serve listens on, `max_runs`, `max_queue`,
+  `shutdown_grace`, `trust_proxy`, how the UI is protected, the docs
+  address, each MCP server (name, transport, and its command or address with
+  every secret shown as its name), and the names of the secrets (never a
+  value). It says which file to edit to change each thing.
+- The header becomes: mark, Workflows, Runs, Settings, Docs, then the theme
+  control and Log out. The data folder moves to the settings page.
+
+### 11.3 M8: workflows in the browser
+
+- A plain `<textarea>` over the file's text. No visual editor (row 18).
+- `GET /workflows/new` and `POST /workflows`: a name (which becomes the
+  file name, `<slug>.yaml`, by the slug rules the format already has) and
+  the text, starting from the sample `onq init` writes.
+- `GET /workflows/<slug>/edit` and `POST /workflows/<slug>/edit`. Two
+  buttons: **Check** validates and shows the errors `onq validate` would
+  print, with their lines, and keeps the text; **Save** does the same and
+  writes the file only when it is valid. A file that is already invalid on
+  disk opens for editing like any other.
+- A save carries the hash of the text the form was opened with. If the file
+  on disk has changed since, nothing is written and the page says so and
+  shows the text on disk.
+- `GET /workflows/<slug>/delete` asks; `POST /workflows/<slug>/delete`
+  removes the file. Its runs stay in the history.
+- Files are written through `internal/wfiles` (built in M9): validate,
+  write to a temporary file in the same folder, rename. After a save or a
+  delete serve loads the change before the next page is shown.
+- The settings page gains the agents of M10.
+
+### 11.4 M9: OnQ as an MCP server
+
+- New package `internal/wfiles`: read, create, save and delete workflow
+  files by slug, with validation and an atomic write, and a hash of the text
+  for the changed-since check. M8 and the MCP server both use it.
+- Tools: `list_workflows`, `read_workflow`, `validate_workflow` (text in,
+  errors out; nothing written), `write_workflow` (create or replace; refused
+  when invalid), `delete_workflow`, `run_workflow` (payload optional;
+  returns the run id), `list_runs`, `read_run`, `rerun`. Every result is
+  redacted as the CLI's is.
+- `onq mcp serve`: the server over stdio against the data folder, for an
+  agent on the same machine. It follows the rules `onq run` follows when
+  `serve` is also running.
+- `POST /mcp` on `serve`: the same tools over streamable HTTP, when the
+  secret `mcp_token` is set; without it the path is not found. The request
+  carries `Authorization: Bearer <token>`, compared in constant time; wrong
+  tokens are slowed by address as wrong passwords are. Like `/hooks/` it is
+  outside the login and the form checks. Runs it starts go through serve's
+  runner and are stored with the trigger `mcp`.
+- Built on `github.com/modelcontextprotocol/go-sdk`, already a dependency
+  for the client.
+
+### 11.5 M10: the agent step
+
+- A step kind `agent`, registered like any other. `agents` in `config.yaml`
+  names what the user already has; each is one of:
+  - `command`: a list, the program and its arguments. The prompt goes to its
+    standard input and its standard output is the answer.
+  - `url`, `model` and optional `api_key` (a secret by name): an
+    OpenAI-compatible chat completions endpoint.
+- The step: `agent: {use: <name>, prompt: <text>, input: <any value>,
+  json: <bool>}`. `input`, when given, is appended to the prompt as JSON.
+  Outputs: `text`, and `json` when `json: true` (the answer must then parse
+  as JSON or the step fails).
+- `validate` refuses a step whose agent is not in `config.yaml`, naming the
+  ones that are. No agent is configured by default and nothing else in OnQ
+  needs one.
+- `onq agents list [--json]`.
+- The step's default timeout is five minutes. Prompts, answers and errors
+  pass through redaction like any step's input and output.
+
+### 11.6 M11: accounts and roles
+
+- `users.yaml` in the data folder, refused when other users can read it,
+  written atomically, loaded again when it changes. Each account: `name`
+  (what is typed at login; lower case letters, digits, `-`, `_`), `display`,
+  `role`, `password` (a PBKDF2-HMAC-SHA256 hash from the standard library
+  with its own salt and iteration count in the string; no new dependency).
+- Roles: **viewer** reads workflows and runs. **editor** also fires and
+  re-runs, and creates, edits and deletes workflows. **admin** also sees the
+  settings page and manages accounts.
+- With no account, v0.1 behavior is unchanged: `web_password` is one shared
+  login with the admin role, and an open loopback UI has the admin role.
+  Once one account exists, `web_password` no longer logs anyone in, every
+  address needs a login, and `serve` starts beyond loopback with either.
+- CLI: `onq users add <name> [--role r] [--display d]`, `list [--json]`,
+  `rm <name>`, `passwd <name>`, `role <name> <role>`. A password is read
+  from the terminal without echo, or from standard input when it is not one.
+- Web: the login form asks for a name when accounts exist. `/profile`: the
+  display name, and a new password (the current one is asked for).
+  `/users` (admin): list, add, change a role, set a new password, remove.
+  The last admin can be neither removed nor given a lesser role.
+- A session belongs to an account; changing its role or password, or
+  removing it, ends its sessions. Sessions stay in memory.
+- A run fired by hand records who fired it (`fired_by` on the run, a new
+  migration), shown beside the trigger: `manual, by keith`.
+- The header shows the account's display name, linking to the profile.
+
+### 11.7 Order
+
+| M | Deliverable | Depends on | Done when |
+|---|---|---|---|
+| M7 | Theme choice, docs link, settings page | – | §3 row 23 |
+| M8 | Create, edit, check and delete workflows in the browser | M7, M9 | §3 row 24 |
+| M9 | `internal/wfiles`, `onq mcp serve`, `POST /mcp` | – | §3 row 15 |
+| M10 | The `agent` step and `agents` in `config.yaml` | – | §3 row 14 |
+| M11 | Accounts, roles, profile, admin | M7; covers M8's routes after M8 merges | §3 row 19 |
+
+M7, M9 and M10 run side by side. Then M8 and M11 side by side; M8 merges
+first and M11 puts its permission checks on M8's routes before it merges.
