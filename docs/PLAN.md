@@ -60,7 +60,7 @@ Rules this gives the format (M1):
 | 12 | Web UI: workflows, runs, a run's steps, re-run | v1, done | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests. Differs from the draft: a workflow can also be fired by hand from its page, and beyond loopback a login is required (§9.10) |
 | 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1, done | M6 | Built (2026-11-30). Differs from the draft: archives are `.tar.gz` for Linux and macOS only, built by `scripts/build-release.sh`; the Docker image has no shell, so `command` steps need `--build-arg RUNTIME=alpine:3.22`; the systemd unit leaves out `ProtectSystem=strict` and `MemoryDenyWriteExecute`, which break command steps |
 | 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | v0.2, done | M10 | Optional, never required; see §9 and §11.5 |
-| 15 | Own MCP server so an agent can list, validate, write, run and read runs | v0.2 | M9 | Over stdio and on `serve`; §11.4 |
+| 15 | Own MCP server so an agent can list, validate, write, run and read runs | v0.2, done | M9 | Over stdio and on `serve`; §11.4 |
 | 16 | Loops over a list, parallel branches | Later | | |
 | 17 | Triggers: new mail (IMAP), file change, RSS | Later | | Poll covers RSS crudely in v1 |
 | 18 | Visual editor | Later | | The thing that made n8n hard; files first. v0.2 edits the file's text (row 24) |
@@ -88,6 +88,9 @@ internal/triggers/    schedule, webhook, poll, overlap and reload: what `serve` 
 internal/store/       SQLite: runs, step results, poll cursors
 internal/secrets/     named secrets (a Store interface) and redaction
 internal/web/         HTTP handlers and templates
+internal/wfiles/      reads and writes workflow files: validated, atomic (v0.2)
+internal/mcpserver/   OnQ's own MCP server: the tools, stdio and HTTP (v0.2)
+internal/lockout/     the wrong-password policy, shared by the login and /mcp (v0.2)
 internal/web/static/  onq.css and fonts, embedded with embed.FS
 testdata/             fixture workflows and goldens
 examples/             example workflows, each checked by scripts/accept.sh
@@ -194,10 +197,12 @@ onq rerun <run-id>
 onq secrets set|list|rm <name>
 onq mcp list [<server>] [--json]   MCP servers in config.yaml, or one server's tools
 onq agents list [--json]        the agents in config.yaml (v0.2)
+onq mcp serve                   OnQ as an MCP server over stdio (v0.2)
 onq version
 
 POST /hooks/<path>                 webhook trigger (outside the login and the form checks)
 GET  /healthz                      (outside the login)
+POST /mcp                          OnQ as an MCP server; bearer mcp_token, outside the login (v0.2)
 GET  /                             workflows, their triggers and last runs
 GET  /workflows/<slug>             one workflow, its recent runs, the form to fire it
 POST /workflows/<slug>/run         fire by hand with a pasted JSON payload

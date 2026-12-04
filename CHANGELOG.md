@@ -24,6 +24,13 @@ a person running OnQ can now do.
 - An agent step times out after five minutes unless it sets its own
   `timeout`.
 - A redirect from https to http no longer carries an `http` step's headers.
+- OnQ is an MCP server, so an agent can list, read, check, write, delete
+  and run workflows and read runs. `onq mcp serve` speaks it over standard
+  input and output for an agent on the same machine; `POST /mcp` on
+  `onq serve` speaks it over HTTP once the secret `mcp_token` is set, with
+  that token as the bearer. Behind a proxy or a tunnel it needs
+  `trust_proxy`.
+- A run started through MCP is recorded with the trigger `mcp`.
 
 ## 0.1.0 (2026-12-03)
 

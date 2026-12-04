@@ -43,6 +43,10 @@ M10 built: the `agent` step (`internal/steps/agent.go`) and `agents` in
 (`steps.WithAgents`) like the MCP manager. The engine puts the run's secrets
 in the context (`secrets.WithStore`), and a kind may set its own default
 timeout (`steps.DefaultTimeouter`). `onq agents list`.
+M9 built: `internal/wfiles` (the one place that writes workflow files:
+validated, atomic), `internal/lockout` (the wrong-password policy, shared),
+and `internal/mcpserver`: OnQ's own MCP server over stdio (`onq mcp serve`)
+and on serve (`POST /mcp`, bearer `mcp_token`, outside the login).
 Last touched 2026-12-03.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
