@@ -178,3 +178,38 @@ func TestHTTPRedirectKeepsHeadersOnTheSameHostOnly(t *testing.T) {
 		t.Errorf("the same host lost the header: %q", seen["same"])
 	}
 }
+
+// downgrade is a transport with no network: https://api.test/start answers
+// 307 to http://api.test/end on the same host, and every request is kept.
+type downgrade struct{ got []*http.Request }
+
+func (d *downgrade) RoundTrip(r *http.Request) (*http.Response, error) {
+	d.got = append(d.got, r)
+	resp := &http.Response{Request: r, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"ok"}}]}`))}
+	resp.Header.Set("Content-Type", "application/json")
+	resp.StatusCode = 200
+	if r.URL.Scheme == "https" {
+		resp.StatusCode = http.StatusTemporaryRedirect
+		resp.Header.Set("Location", "http://api.test/end")
+	}
+	return resp, nil
+}
+
+// A redirect from https to http on the same host would send the headers in
+// clear text: they are dropped, as for another host.
+func TestHTTPRedirectToHTTPDropsHeaders(t *testing.T) {
+	d := &downgrade{}
+	h := &HTTP{Client: &http.Client{Transport: d}, MaxBody: 1024}
+	_, err := h.Run(context.Background(), map[string]any{
+		"url": "https://api.test/start", "headers": map[string]any{"Authorization": "Bearer k", "X-Api-Key": "k"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.got) != 2 || d.got[1].URL.Scheme != "http" {
+		t.Fatalf("%d requests", len(d.got))
+	}
+	if h := d.got[1].Header; h.Get("Authorization") != "" || h.Get("X-Api-Key") != "" {
+		t.Errorf("the http request got %v", h)
+	}
+}

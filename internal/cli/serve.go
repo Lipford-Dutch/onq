@@ -17,6 +17,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
 	"github.com/Lipford-Dutch/onq/internal/web"
 )
@@ -77,6 +78,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	log := triggers.NewLogger(c.Env.Stderr, secrets.NewRedactor(sec))
 	svc := triggers.New(triggers.Options{
 		Dir: filepath.Join(dir, workflowsDir), DB: db, MCP: m, Log: log,
+		Base:    steps.WithAgents(context.Background(), cfg.Agents),
 		Secrets: sec, SecretsFile: c.secretsPath(), LoadSecrets: c.loadSecrets,
 		EngineClock: c.clock(), MaxRuns: cfg.Runs(), MaxQueue: cfg.Queue(),
 	})

@@ -50,8 +50,8 @@ export ONQ_SECRET_API_TOKEN="token-for-tests-7f3a"
 export ONQ_SECRET_HOOK_TOKEN="hook-token-for-tests"
 mkdir -p "$ONQ_DATA/workflows"
 cp testdata/workflows/valid/*.yaml "$ONQ_DATA/workflows/"
-# M4: the MCP servers the valid fixtures name.
-cp testdata/config/mcp-servers.yaml "$ONQ_DATA/config.yaml"
+# The MCP servers (M4) and the agents the valid fixtures name.
+cat testdata/config/mcp-servers.yaml testdata/config/agents.yaml >"$ONQ_DATA/config.yaml"
 
 echo "== goldens"
 # validate --json for every invalid fixture, list --json for the valid set.
@@ -233,6 +233,76 @@ for pid in $(awk '$1 == "start" {print $2}' "$scratch/fakemcp.log"); do
     sleep 0.1
   done
 done
+# The agent step, with no model: the agents list matches a golden; a shell
+# script stands in for an agent, gets the prompt and the input on standard
+# input, answers in fenced JSON that the next step reads; a secret it is
+# given and echoes back is absent from run and show output and from the
+# database; a timeout kills the agent and what it started.
+mkdir -p "$scratch/agents-list"
+cp testdata/config/agents.yaml "$scratch/agents-list/config.yaml"
+"$bin" --data "$scratch/agents-list" agents list --json >"$scratch/got.json"
+diff -u testdata/golden/agents-list.json "$scratch/got.json"
+ag="$scratch/agent"
+mkdir -p "$ag/workflows"
+cat >"$scratch/fake-agent.sh" <<'SH'
+cat >"$AGENT_STDIN"
+printf '```json\n{"urgent": true, "summary": "said %s"}\n```\n' "$AGENT_TOKEN"
+SH
+{
+  printf 'agents:\n  fake:\n    command: [sh, "%s"]\n' "$scratch/fake-agent.sh"
+  printf '    env: {AGENT_STDIN: "%s", AGENT_TOKEN: "${secrets.agent_token}"}\n' "$scratch/agent-stdin.txt"
+  printf '  slow:\n    command: [sh, -c, '"'"'sleep 37 & echo $! >"$PID_FILE"; wait'"'"']\n'
+  printf '    env: {PID_FILE: "%s"}\n' "$scratch/agent.pid"
+} >"$ag/config.yaml"
+cat >"$ag/workflows/triage.yaml" <<'YAML'
+name: Agent triage
+on:
+  webhook:
+    path: /hooks/triage
+steps:
+  - name: triage
+    agent:
+      use: fake
+      prompt: Is this urgent?
+      input: ${trigger.body}
+      json: true
+  - name: alert
+    if: ${steps.triage.json.urgent == true}
+    command:
+      argv: [echo, "alert: ${steps.triage.json.summary}"]
+YAML
+printf 'name: Slow agent\non:\n  webhook:\n    path: /hooks/slow\nsteps:\n  - name: think\n    timeout: 1s\n    agent:\n      use: slow\n      prompt: take your time\n' >"$ag/workflows/slow.yaml"
+agent_secret="accept-agent-secret-5d8e"
+printf '%s\n' "$agent_secret" | "$bin" --data "$ag" secrets set agent_token >/dev/null
+"$bin" --data "$ag" agents list | grep -q '^fake  *command  *sh '
+"$bin" --data "$ag" validate >/dev/null
+printf '{"body": {"text": "checkout is down"}}' >"$scratch/payload.json"
+"$bin" --data "$ag" run triage --payload "$scratch/payload.json" >"$scratch/out.txt"
+"$bin" --data "$ag" --json run triage --payload "$scratch/payload.json" >>"$scratch/out.txt"
+"$bin" --data "$ag" show 1 >>"$scratch/out.txt"
+"$bin" --data "$ag" show 1 --json >>"$scratch/out.txt"
+printf 'Is this urgent?\n\n{\n  "text": "checkout is down"\n}' | cmp - "$scratch/agent-stdin.txt"
+grep -q 'run triage: ok in ' "$scratch/out.txt"
+grep -qF 'alert: said •••• ${secrets.agent_token}' "$scratch/out.txt"
+if grep -qF "$agent_secret" "$scratch/out.txt"; then echo "a secret appears in agent run or show output"; exit 1; fi
+if grep -aqF "$agent_secret" "$ag"/onq.db*; then echo "a secret is in the database"; exit 1; fi
+# An agent named in a step that is not in config.yaml fails validate, which names the ones that are.
+printf 'name: Unknown agent\non:\n  webhook:\n    path: /hooks/x\nsteps:\n  - name: ask\n    agent:\n      use: nobody\n      prompt: hi\n' >"$scratch/unknown-agent.yaml"
+code=0
+"$bin" --data "$ag" validate "$scratch/unknown-agent.yaml" >"$scratch/out.txt" || code=$?
+test "$code" -eq 4
+grep -qF 'agent "nobody" is not in config.yaml; the agents are fake and slow' "$scratch/out.txt"
+code=0
+"$bin" --data "$ag" run slow >"$scratch/out.txt" || code=$?
+test "$code" -eq 5
+grep -q 'timed out after 1s' "$scratch/out.txt"
+pid="$(cat "$scratch/agent.pid")"
+tries=0
+while kill -0 "$pid" 2>/dev/null; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 30 ]; then echo "the agent's child $pid outlived the timeout"; kill "$pid"; exit 1; fi
+  sleep 0.1
+done
 # M3: serve. It starts on a free port; the address comes from its log and
 # readiness from /healthz, never from sleeping a fixed time.
 srv="$scratch/serve"
@@ -397,7 +467,7 @@ rm "$srv/config.yaml"
 echo "== examples"
 ex="$scratch/examples"
 mkdir -p "$ex/workflows"
-cp examples/config/config.yaml "$ex/config.yaml"
+cat examples/config/config.yaml examples/config/agents.yaml >"$ex/config.yaml"
 # Every secret the examples and the docs name gets a dummy value.
 for name in $(grep -oh 'secrets\.[a-z_0-9]*' examples/*.yaml docs/INSTALL.md docs/AGENTS-GUIDE.md README.md | sed 's/^secrets\.//' | sort -u); do
   upper="$(printf '%s' "$name" | tr 'a-z' 'A-Z')"
@@ -412,7 +482,7 @@ for f in examples/*.yaml; do
 done
 if [ "$n" -lt 6 ]; then echo "want at least 6 examples, have $n"; exit 1; fi
 # Between them the examples use every trigger and every step kind.
-for key in 'schedule:' 'webhook:' 'poll:' 'http:' 'command:' 'mcp:' 'stop:'; do
+for key in 'schedule:' 'webhook:' 'poll:' 'http:' 'command:' 'mcp:' 'agent:' 'stop:'; do
   grep -q "^ *$key" examples/*.yaml || { echo "no example uses $key"; exit 1; }
 done
 # The examples that need nothing run, with the command their header gives.

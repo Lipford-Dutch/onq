@@ -55,9 +55,10 @@ lists the runs. `onq show <run-id>` prints what each step got and gave.
 
 - **Triggers:** a cron schedule, a webhook (with an optional secret) and an
   HTTP poll that fires once for each new item.
-- **Steps:** HTTP requests, shell commands and tool calls to any MCP server
-  you already have, with values passed between them and `if` and `stop` to
-  skip a step or end the run.
+- **Steps:** HTTP requests, shell commands, tool calls to any MCP server
+  you already have and, if you want, a question to an agent or a model you
+  already have, with values passed between them and `if` and `stop` to skip
+  a step or end the run.
 - **Runs:** every run is kept with each step's input, output and duration;
   a failed step is retried as the workflow says; `onq rerun` runs it again.
 - **Secrets** by name, redacted everywhere they could be printed.
@@ -72,14 +73,14 @@ lists the runs. `onq show <run-id>` prints what each step got and gave.
   shell or MCP servers; there is no OAuth broker for third-party services.
 - Not a sandbox: a `command` step runs anything, as the user OnQ runs as,
   and the owner who writes the workflows is trusted.
-- Not yet an agent runner: v1 calls no model, and a later agent step will be
-  optional.
+- Not an agent runner: OnQ needs no model and ships none. An `agent` step
+  asks one you already have, and only a workflow with such a step calls it.
 - No Windows build.
 
 ## Read on
 
 - [docs/INSTALL.md](docs/INSTALL.md): install, first run, secrets, MCP
-  servers, systemd, Docker, a reverse proxy, backups, upgrades.
+  servers, agents, systemd, Docker, a reverse proxy, backups, upgrades.
 - [docs/FORMAT.md](docs/FORMAT.md): everything a workflow file can say.
 - [docs/AGENTS-GUIDE.md](docs/AGENTS-GUIDE.md): how an agent goes from a
   sentence to a tested workflow.

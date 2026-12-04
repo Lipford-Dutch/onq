@@ -1,0 +1,1 @@
+{"ok":false,"workflows":["agent-unknown.yaml"],"errors":[{"file":"agent-unknown.yaml","step":"triage","field":"agent.use","line":8,"message":"agent \"lokal\" is not in config.yaml (did you mean \"local\"?); the agents are claude, hosted and local"}]}

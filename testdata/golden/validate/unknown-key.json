@@ -1,1 +1,1 @@
-{"ok":false,"workflows":["unknown-key.yaml"],"errors":[{"file":"unknown-key.yaml","step":"post","field":"retries","line":10,"message":"unknown key \"retries\" (did you mean \"retry\"?); a step has name, if, retry, timeout and one of command, http, mcp or stop"}]}
+{"ok":false,"workflows":["unknown-key.yaml"],"errors":[{"file":"unknown-key.yaml","step":"post","field":"retries","line":10,"message":"unknown key \"retries\" (did you mean \"retry\"?); a step has name, if, retry, timeout and one of agent, command, http, mcp or stop"}]}

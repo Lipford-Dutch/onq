@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -197,5 +198,43 @@ func TestServeNeedsWorkflowsFolder(t *testing.T) {
 	c := &Context{Args: []string{"--listen", "127.0.0.1:0"}, DataFlag: t.TempDir(), Env: testEnv(nil, logs)}
 	if code := c.serve(make(chan os.Signal)); code != exit.NotFound {
 		t.Errorf("exit %d: %s", code, logs)
+	}
+}
+
+// serve gives runs the agents in config.yaml, and validates agent steps
+// against them: a webhook run asks the agent, and a workflow naming an
+// agent that is not configured is invalid.
+func TestServeAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	data := t.TempDir()
+	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
+	os.WriteFile(filepath.Join(data, "config.yaml"), []byte("agents:\n  upper:\n    command: [tr, a-z, A-Z]\n"), 0o644)
+	ask := "name: Ask\non:\n  webhook:\n    path: /hooks/ask\nsteps:\n  - name: ask\n    agent:\n      use: upper\n      prompt: ${trigger.body.word}\n"
+	os.WriteFile(filepath.Join(data, "workflows", "ask.yaml"), []byte(ask), 0o644)
+	os.WriteFile(filepath.Join(data, "workflows", "other.yaml"), []byte(strings.Replace(ask, "use: upper", "use: lower", 1)), 0o644)
+	base, logs, _ := startServe(t, data, nil)
+	resp, err := http.Post(base+"/hooks/ask", "application/json", strings.NewReader(`{"word":"quiet words"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 202 {
+		t.Fatalf("status %d: %s", resp.StatusCode, logs)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, stdout, _ := runEnv(t, nil, "--data", data, "show", "1", "--json")
+		if strings.Contains(stdout, `"text":"QUIET WORDS"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent step did not answer: %s\n%s", stdout, logs)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), "event=invalid workflow=other") {
+		t.Errorf("the workflow naming an unknown agent was not refused: %s", logs)
 	}
 }

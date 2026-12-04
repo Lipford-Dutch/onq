@@ -16,6 +16,7 @@ var specs = []spec{
 	{"rerun", "rerun <run-id>", "run a run again with its stored payload"},
 	{"secrets", "secrets set|list|rm <name>", "manage named secrets"},
 	{"mcp", "mcp list [<server>] [--json]", "list MCP servers, or one server's tools"},
+	{"agents", "agents list [--json]", "list the agents agent steps may ask"},
 	{"version", "version", "print the version"},
 	{"help", "help", "print this text"},
 }

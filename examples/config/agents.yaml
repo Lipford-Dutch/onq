@@ -1,0 +1,19 @@
+# The agents block that examples/support-triage.yaml needs, with one agent
+# of each kind OnQ can ask. Copy it into the config.yaml in your data
+# folder and keep the ones you have; the example uses local.
+agents:
+  # Claude Code: with -p it reads the prompt on standard input and prints the answer.
+  claude:
+    command: [claude, -p]
+  # Codex: exec reads the prompt on standard input when it is given "-".
+  codex:
+    command: [codex, exec, --skip-git-repo-check, "-"]
+  # An OpenAI-compatible server on this machine, such as Ollama.
+  local:
+    url: http://127.0.0.1:11434/v1
+    model: llama3.2
+  # A hosted API. The key is a secret: onq secrets set openai_key
+  hosted:
+    url: https://api.openai.com/v1
+    model: gpt-4o-mini
+    api_key: openai_key

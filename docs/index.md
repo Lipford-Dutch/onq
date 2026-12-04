@@ -56,9 +56,10 @@ Then open <http://127.0.0.1:8377/>.
 
 - **Triggers:** a cron schedule, a webhook (with an optional secret) and an
   HTTP poll that fires once for each new item.
-- **Steps:** HTTP requests, shell commands and tool calls to any MCP server
-  you already have, with values passed between them and `if` and `stop` to
-  skip a step or end the run.
+- **Steps:** HTTP requests, shell commands, tool calls to any MCP server
+  you already have and, if you want, a question to an agent or a model you
+  already have, with values passed between them and `if` and `stop` to skip
+  a step or end the run.
 - **Runs:** every run is kept with each step's input, output and duration;
   a failed step is retried as the workflow says; `onq rerun` runs it again.
 - **Secrets** by name, redacted everywhere they could be printed.
@@ -73,5 +74,6 @@ Then open <http://127.0.0.1:8377/>.
   shell or MCP servers.
 - Not a sandbox: a `command` step runs anything, as the user OnQ runs as,
   and the owner who writes the workflows is trusted.
-- Not yet an agent runner: v1 calls no model.
+- Not an agent runner: OnQ needs no model and ships none. An `agent` step
+  asks one you already have, and only a workflow with such a step calls it.
 - No Windows build.

@@ -1,0 +1,10 @@
+name: Agent step written wrong
+on:
+  webhook:
+    path: /hooks/support
+steps:
+  - name: triage
+    agent:
+      use: ${trigger.body.agent}
+      json: "yes"
+      input: ${trigger.body}

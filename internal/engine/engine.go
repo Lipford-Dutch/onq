@@ -100,6 +100,8 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	if payload == nil {
 		payload = map[string]any{}
 	}
+	// A kind that reads secrets from config.yaml finds them in the context.
+	ctx = secrets.WithStore(ctx, store)
 	res := &Result{Workflow: wf.Slug, Status: out.Running, Payload: payload, Started: clock.Now()}
 	rec.RunStarted(res)
 
@@ -185,6 +187,9 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 		return finish(out.Failed, err)
 	}
 	timeout := st.Timeout
+	if d, ok := kind.(steps.DefaultTimeouter); ok && timeout <= 0 {
+		timeout = d.DefaultTimeout()
+	}
 	if timeout <= 0 {
 		timeout = workflow.DefaultTimeout
 	}
