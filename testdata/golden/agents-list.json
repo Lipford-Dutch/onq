@@ -1,0 +1,1 @@
+{"agents":[{"name":"claude","kind":"command","command":["claude","-p"],"url":"","model":""},{"name":"hosted","kind":"url","command":[],"url":"https://api.openai.com/v1","model":"gpt-4o-mini"},{"name":"local","kind":"url","command":[],"url":"http://127.0.0.1:11434/v1","model":"llama3.2"}]}

@@ -50,8 +50,8 @@ export ONQ_SECRET_API_TOKEN="token-for-tests-7f3a"
 export ONQ_SECRET_HOOK_TOKEN="hook-token-for-tests"
 mkdir -p "$ONQ_DATA/workflows"
 cp testdata/workflows/valid/*.yaml "$ONQ_DATA/workflows/"
-# M4: the MCP servers the valid fixtures name.
-cp testdata/config/mcp-servers.yaml "$ONQ_DATA/config.yaml"
+# The MCP servers (M4) and the agents the valid fixtures name.
+cat testdata/config/mcp-servers.yaml testdata/config/agents.yaml >"$ONQ_DATA/config.yaml"
 
 echo "== goldens"
 # validate --json for every invalid fixture, list --json for the valid set.

@@ -79,14 +79,18 @@ type Fired struct {
 }
 
 // NewRunner returns a Runner; maxRuns or maxQueue below 1 means the default.
-func NewRunner(db *store.DB, m *mcp.Manager, sec secrets.Store, log *Logger, clock engine.Clock, maxRuns, maxQueue int) *Runner {
+// Runs start from base, with m added; nil base is context.Background().
+func NewRunner(base context.Context, db *store.DB, m *mcp.Manager, sec secrets.Store, log *Logger, clock engine.Clock, maxRuns, maxQueue int) *Runner {
 	if maxRuns < 1 {
 		maxRuns = DefaultMaxRuns
 	}
 	if maxQueue < 1 {
 		maxQueue = DefaultMaxQueue
 	}
-	ctx, cancel := context.WithCancel(mcp.WithManager(context.Background(), m))
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(mcp.WithManager(base, m))
 	return &Runner{db: db, mcp: m, log: log, clock: clock, slots: make(chan struct{}, maxRuns), queue: maxQueue,
 		ctx: ctx, cancel: cancel, sec: sec, busy: map[string]*busy{}}
 }

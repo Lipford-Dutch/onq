@@ -1,0 +1,10 @@
+name: Agent not in config
+on:
+  webhook:
+    path: /hooks/support
+steps:
+  - name: triage
+    agent:
+      use: lokal
+      prompt: Sort this email.
+      input: ${trigger.body}

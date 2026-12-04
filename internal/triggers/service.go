@@ -27,6 +27,7 @@ type Options struct {
 	Dir         string // the workflows folder
 	DB          *store.DB
 	MCP         *mcp.Manager
+	Base        context.Context // what steps need besides the MCP manager, such as the agents; nil: context.Background()
 	Log         *Logger
 	Secrets     secrets.Store
 	SecretsFile string                        // watched: when it changes, LoadSecrets is called; "" to not watch
@@ -87,10 +88,14 @@ func New(opts Options) *Service {
 	if opts.Log == nil {
 		opts.Log = NewLogger(nopWriter{}, nil)
 	}
-	ctx, cancel := context.WithCancel(mcp.WithManager(context.Background(), opts.MCP))
+	base := opts.Base
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(mcp.WithManager(base, opts.MCP))
 	return &Service{
 		opts: opts, clock: opts.Clock, log: opts.Log, ctx: ctx, cancel: cancel,
-		runner:  NewRunner(opts.DB, opts.MCP, opts.Secrets, opts.Log, opts.EngineClock, opts.MaxRuns, opts.MaxQueue),
+		runner:  NewRunner(base, opts.DB, opts.MCP, opts.Secrets, opts.Log, opts.EngineClock, opts.MaxRuns, opts.MaxQueue),
 		sec:     opts.Secrets,
 		secStat: statOf(opts.SecretsFile),
 		entries: map[string]*entry{}, hooks: map[string]*workflow.Workflow{},

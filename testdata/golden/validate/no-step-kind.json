@@ -1,1 +1,1 @@
-{"ok":false,"workflows":["no-step-kind.yaml"],"errors":[{"file":"no-step-kind.yaml","step":"post","field":"","line":6,"message":"has no kind; add one of command, http, mcp or stop"}]}
+{"ok":false,"workflows":["no-step-kind.yaml"],"errors":[{"file":"no-step-kind.yaml","step":"post","field":"","line":6,"message":"has no kind; add one of agent, command, http, mcp or stop"}]}

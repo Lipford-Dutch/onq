@@ -11,7 +11,6 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/exit"
-	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -64,14 +63,15 @@ func runRun(c *Context) int {
 }
 
 // fire runs wf, stores the run in the history, prints it and returns the
-// exit code: 4 when an mcp step's server is not usable, 5 when the run failed.
+// exit code: 4 when an mcp step's server or an agent step's agent is not
+// usable, 5 when the run failed.
 func (c *Context) fire(wf *workflow.Workflow, payload any, sec secrets.Store, meta store.Meta) int {
-	m, code := c.mcpManager(sec)
+	base, m, code := c.stepContext(context.Background(), sec)
 	if code != exit.OK {
 		return code
 	}
 	defer m.Close()
-	ctx, stop := signal.NotifyContext(mcp.WithManager(context.Background(), m), os.Interrupt)
+	ctx, stop := signal.NotifyContext(base, os.Interrupt)
 	defer stop()
 	if errs := workflow.Link(ctx, wf, false); len(errs) > 0 {
 		for _, e := range errs {

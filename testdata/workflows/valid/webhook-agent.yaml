@@ -1,0 +1,22 @@
+name: Triage support email
+on:
+  webhook:
+    path: /hooks/support
+steps:
+  - name: triage
+    agent:
+      use: local
+      system: You sort support email for a small team.
+      prompt: >-
+        Read this email and answer with JSON only:
+        {"urgent": true or false, "summary": "one sentence"}.
+      input: ${trigger.body}
+      json: true
+    timeout: 2m
+  - name: alert
+    if: ${steps.triage.json.urgent == true}
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "Urgent: ${steps.triage.json.summary}"

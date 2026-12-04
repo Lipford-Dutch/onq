@@ -8,7 +8,6 @@ import (
 	"os/signal"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
-	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -48,12 +47,12 @@ func runValidate(c *Context) int {
 	if code != exit.OK {
 		return code
 	}
-	m, code := c.mcpManager(store)
+	base, m, code := c.stepContext(context.Background(), store)
 	if code != exit.OK {
 		return code
 	}
 	defer m.Close()
-	ctx, stop := signal.NotifyContext(mcp.WithManager(context.Background(), m), os.Interrupt)
+	ctx, stop := signal.NotifyContext(base, os.Interrupt)
 	defer stop()
 	if len(args) == 0 {
 		if files, code = c.workflowFiles(); code != exit.OK {

@@ -68,12 +68,17 @@ func TestInvalidFixtures(t *testing.T) {
 	}
 }
 
-// fixtureMCP returns a context with the MCP servers the fixtures name.
+// fixtureMCP returns a context with the MCP servers and the agents the
+// fixtures name.
 func fixtureMCP(t *testing.T) context.Context {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "config", "mcp-servers.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	var b []byte
+	for _, name := range []string{"mcp-servers.yaml", "agents.yaml"} {
+		part, err := os.ReadFile(filepath.Join("..", "..", "testdata", "config", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b = append(b, part...)
 	}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, config.FileName), b, 0o644); err != nil {
@@ -85,7 +90,7 @@ func fixtureMCP(t *testing.T) context.Context {
 	}
 	m := mcp.NewManager(cfg.MCPServers, testSecrets)
 	t.Cleanup(func() { m.Close() })
-	return mcp.WithManager(context.Background(), m)
+	return steps.WithAgents(mcp.WithManager(context.Background(), m), cfg.Agents)
 }
 
 func TestLinkNamesTheStep(t *testing.T) {

@@ -97,7 +97,7 @@ func withData(env map[string]string, dir string) map[string]string {
 }
 
 // dataDir makes a data folder holding the valid fixtures and the config
-// that names the MCP servers they use.
+// that names the MCP servers and agents they use.
 func dataDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -105,9 +105,13 @@ func dataDir(t *testing.T) string {
 	if err := os.MkdirAll(wfDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := os.ReadFile(repo("testdata", "config", "mcp-servers.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	var cfg []byte
+	for _, name := range []string{"mcp-servers.yaml", "agents.yaml"} {
+		b, err := os.ReadFile(repo("testdata", "config", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg = append(cfg, b...)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), cfg, 0o644); err != nil {
 		t.Fatal(err)
