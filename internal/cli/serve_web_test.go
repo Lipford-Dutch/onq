@@ -169,7 +169,7 @@ func TestServeBeyondLoopback(t *testing.T) {
 	}
 	base, _, _ := startServeOn(t, data, env, "0.0.0.0:0")
 	b := browser()
-	for _, p := range []string{"/", "/runs", "/runs/1", "/workflows/hi"} {
+	for _, p := range []string{"/", "/runs", "/runs/1", "/workflows/hi", "/settings"} {
 		resp, _ := get(t, b, base+p)
 		if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/login") {
 			t.Errorf("%s: %d %s, want a redirect to the login", p, resp.StatusCode, resp.Header.Get("Location"))
@@ -282,7 +282,7 @@ func TestServeLoopbackModes(t *testing.T) {
 
 	// A password on loopback: every page wants the login.
 	base, logs, stop = startServe(t, data, env("ONQ_SECRET_WEB_PASSWORD", "correct-horse-battery"))
-	for _, p := range []string{"/", "/runs", "/runs/1", "/workflows/hi"} {
+	for _, p := range []string{"/", "/runs", "/runs/1", "/workflows/hi", "/settings"} {
 		resp, _ := get(t, browser(), base+p)
 		if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/login") {
 			t.Errorf("%s on loopback with a password: %d %s, want a redirect to the login", p, resp.StatusCode, resp.Header.Get("Location"))

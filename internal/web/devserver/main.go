@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/web"
@@ -39,8 +40,10 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
-	folder := &web.Folder{DB: db, Data: *data, Secrets: sec}
-	h := web.New(web.Options{History: folder, Workflows: folder, Runner: folder, Redactor: secrets.NewRedactor(sec)})
+	cfg, err := config.Load(*data)
+	if err != nil {
+		log.Fatal(err)
+	}
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatal(err)
@@ -48,6 +51,23 @@ func main() {
 	if ip := ln.Addr().(*net.TCPAddr).IP; !ip.IsLoopback() {
 		log.Fatalf("devserver listens on loopback only, not %s", ip)
 	}
+	folder := &web.Folder{DB: db, Data: *data, Secrets: sec}
+	h := web.New(web.Options{
+		History: folder, Workflows: folder, Runner: folder, Redactor: secrets.NewRedactor(sec),
+		Settings: web.Settings{
+			Version:       "dev",
+			DataDir:       *data,
+			Listen:        ln.Addr().String(),
+			MaxRuns:       cfg.Runs(),
+			MaxQueue:      cfg.Queue(),
+			ShutdownGrace: cfg.Grace(),
+			TrustProxy:    cfg.TrustProxy,
+			Access:        "open on loopback only",
+			DocsURL:       cfg.Docs(),
+			MCPServers:    cfg.MCPServers,
+			SecretNames:   sec.Names,
+		},
+	})
 	fmt.Printf("http://%s/\n", ln.Addr())
 	log.Fatal(http.Serve(ln, h))
 }

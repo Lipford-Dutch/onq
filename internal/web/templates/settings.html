@@ -1,0 +1,83 @@
+{{define "title"}}Settings{{end}}
+{{define "main"}}
+<div class="page-heading">
+  <div>
+    <div class="page-heading__title"><h1>Settings</h1></div>
+    <div class="page-heading__facts">
+      <span class="page-heading__note">Read-only. Edit <code>{{.ConfigFile}}</code> and restart <code>onq serve</code> to change server settings; manage secrets in <code>{{.SecretsFile}}</code> with <code>onq secrets</code>.</span>
+    </div>
+  </div>
+</div>
+
+<section class="section">
+  <h2>Server</h2>
+  <div class="panel">
+    <dl class="kv">
+      <div class="kv__row"><dt>Version</dt><dd class="data">{{.Version}}</dd></div>
+      <div class="kv__row"><dt>Data folder</dt><dd class="data">{{.DataDir}}</dd></div>
+      <div class="kv__row"><dt>Listen</dt><dd class="data">{{.Listen}}</dd></div>
+      <div class="kv__row"><dt>max_runs</dt><dd class="data">{{.MaxRuns}}</dd></div>
+      <div class="kv__row"><dt>max_queue</dt><dd class="data">{{.MaxQueue}}</dd></div>
+      <div class="kv__row"><dt>shutdown_grace</dt><dd class="data">{{.ShutdownGrace}}</dd></div>
+      <div class="kv__row"><dt>trust_proxy</dt><dd class="data">{{.TrustProxy}}</dd></div>
+      <div class="kv__row"><dt>Web UI access</dt><dd>{{.Access}}</dd></div>
+      <div class="kv__row"><dt>Docs</dt><dd class="data"><a href="{{.DocsURL}}" target="_blank" rel="noopener noreferrer">{{.DocsURL}}</a></dd></div>
+    </dl>
+    <p class="settings-file"><span class="file-path">{{icon "file-text"}}{{.ConfigFile}}</span></p>
+  </div>
+</section>
+
+<section class="section">
+  <h2>MCP servers</h2>
+  <p class="hint">Configured under <code>mcp_servers</code> in <code>{{.ConfigFile}}</code>. Secrets are shown by name only.</p>
+  {{- if .MCPServers}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Server</th>
+          <th scope="col">Transport</th>
+          <th scope="col">Command or URL</th>
+        </tr>
+      </thead>
+      <tbody>
+      {{- range .MCPServers}}
+        <tr>
+          <td class="data">{{.Name}}</td>
+          <td class="muted">{{.Transport}}</td>
+          <td class="data table__wrap">{{.Target}}</td>
+        </tr>
+      {{- end}}
+      </tbody>
+    </table>
+  </div>
+  {{- else}}
+  <div class="table-wrap"><p class="empty">No MCP servers configured. Add <code>mcp_servers</code> to <code>{{.ConfigFile}}</code>.</p></div>
+  {{- end}}
+</section>
+
+<section class="section">
+  <h2>Secrets</h2>
+  <p class="hint">Names only; values are never shown. Set or remove secrets in <code>{{.SecretsFile}}</code> with <code>onq secrets set</code> / <code>onq secrets rm</code>, or via <code>ONQ_SECRET_*</code> environment variables.</p>
+  {{- if .SecretNames}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+        </tr>
+      </thead>
+      <tbody>
+      {{- range .SecretNames}}
+        <tr>
+          <td class="data">{{icon "key"}}{{.}}</td>
+        </tr>
+      {{- end}}
+      </tbody>
+    </table>
+  </div>
+  {{- else}}
+  <div class="table-wrap"><p class="empty">No secrets defined. Set one with <code>onq secrets set &lt;name&gt;</code>.</p></div>
+  {{- end}}
+</section>
+{{end}}

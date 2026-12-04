@@ -1,7 +1,8 @@
 /* OnQ web UI. The source of truth for every value; docs/DESIGN.md keeps the
-   rules. Hand-written, no build step. Light and dark follow the system.
-   Three parts: the tokens and fonts, the components as the maintainers
-   delivered them, and the rules for what the components do not cover. */
+   rules. Hand-written, no build step. Light and dark follow the system or
+   an explicit data-theme choice. Three parts: the tokens and fonts, the
+   components as the maintainers delivered them, and the rules for what the
+   components do not cover. */
 
 /* Tokens: color (light) */
 :root {
@@ -47,9 +48,40 @@
   color-scheme: light dark;
 }
 
-/* Tokens: color (dark) */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* Tokens: color (dark). Plain CSS cannot share a block between an attribute
+   selector and a media query; keep both copies identical (checked by test). */
+:root[data-theme="dark"] {
+  --surface-100: #0f1113;
+  --surface-panel: #16181b;
+  --surface-200: #1b1e22;
+  --surface-300: #23272d;
+  --line: #272b30;
+  --line-strong: #6b7280;
+  --ink: #eceef0;
+  --ink-muted: #9da3ae;
+  --cue: #f5c518;
+  --on-cue: #18191a;
+  --cue-text: #f5c518;
+  --running: #7aa7ef;
+  --ok: #6ccf84;
+  --failed: #f97066;
+  --running-surface: #152236;
+  --ok-surface: #14261b;
+  --failed-surface: #2d1616;
+  --skipped-surface: #1d2025;
+  --running-border: #253b5c;
+  --ok-border: #1e422b;
+  --failed-border: #592522;
+  --skipped-border: var(--line);
+  color-scheme: dark;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) {
     --surface-100: #0f1113;
     --surface-panel: #16181b;
     --surface-200: #1b1e22;
@@ -72,6 +104,7 @@
     --ok-border: #1e422b;
     --failed-border: #592522;
     --skipped-border: var(--line);
+    color-scheme: dark;
   }
 }
 
@@ -127,16 +160,16 @@ code { font-size: 12px; line-height: 16px; }
 
 .icon { width: 16px; height: 16px; flex: none; vertical-align: -2px; }
 
-/* Header: mark, wordmark, two links. */
+/* Header: mark, wordmark, navigation, and right-side tools. */
 .app-header {
-  height: 48px;
+  min-height: 48px;
   background: var(--surface-panel);
   border-bottom: 1px solid var(--line);
 }
 .app-header__inner {
   max-width: 1200px;
   width: 100%;
-  height: 100%;
+  min-height: 48px;
   margin: 0 auto;
   padding: 0 var(--space-6);
   display: flex;
@@ -146,19 +179,27 @@ code { font-size: 12px; line-height: 16px; }
 .app-header__brand {
   display: inline-flex; align-items: center; gap: var(--space-2);
   color: var(--ink); font: 600 17px/1 var(--font-sans); letter-spacing: -0.02em;
-  text-decoration: none;
+  text-decoration: none; flex: none;
 }
 .app-header__brand svg { width: 22px; height: 22px; }
-.app-nav { display: flex; gap: var(--space-4); align-self: stretch; }
+.app-nav { display: flex; gap: var(--space-4); align-self: stretch; min-width: 0; }
 .app-nav a {
-  display: inline-flex; align-items: center;
-  color: var(--ink-muted); font-weight: 500; text-decoration: none;
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  color: var(--ink-muted); font-weight: 500; text-decoration: none; white-space: nowrap;
   border-bottom: 3px solid transparent; border-top: 3px solid transparent;
   transition: color var(--motion), border-color var(--motion);
 }
+.app-nav a .icon { width: 14px; height: 14px; }
 .app-nav a:hover { color: var(--ink); }
 .app-nav a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--cue); }
-.app-header__data { margin-left: auto; color: var(--ink-muted); }
+.app-header__tools {
+  margin-left: auto;
+  display: flex; align-items: center; gap: var(--space-2);
+  flex: none;
+}
+.app-header__theme, .app-header__logout { margin: 0; }
+.theme-toggle { color: var(--ink-muted); padding: 0 var(--space-2); }
+.theme-toggle:hover { color: var(--ink); }
 
 /* Page heading: title, facts, the page's one action. */
 .page-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
@@ -410,7 +451,7 @@ textarea[aria-invalid="true"] { border-color: var(--failed); }
 /* Paging through runs. */
 .pager { display: flex; justify-content: space-between; gap: var(--space-4); }
 
-/* The login form, and the log out button in the header. */
+/* The login form. */
 .login {
   max-width: 360px; margin: var(--space-6) auto 0;
   padding: var(--space-6);
@@ -420,8 +461,19 @@ textarea[aria-invalid="true"] { border-color: var(--failed); }
 .login > * + * { margin-top: var(--space-4); }
 .login input { width: 100%; }
 .login__submit { width: 100%; }
-.app-header__logout { margin: 0; }
-.app-header__data + .app-header__logout { margin-left: var(--space-2); }
+
+/* Settings key-value rows inside a panel. */
+.kv { margin: 0; display: grid; }
+.kv__row {
+  display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: var(--space-3);
+  padding: var(--space-2) 0; border-bottom: 1px solid var(--line);
+  align-items: baseline;
+}
+.kv__row:first-child { padding-top: 0; }
+.kv__row:last-child { padding-bottom: 0; border-bottom: 0; }
+.kv dt { color: var(--ink-muted); font: 600 12px/16px var(--font-sans); }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.settings-file { margin-top: var(--space-3); }
 
 @media (max-width: 900px) {
   .workflow-grid { grid-template-columns: 1fr; }
@@ -429,10 +481,23 @@ textarea[aria-invalid="true"] { border-color: var(--failed); }
 
 /* Narrow screens: a phone at 360px. */
 @media (max-width: 640px) {
-  .app-header__inner { gap: var(--space-4); padding: 0 var(--space-4); }
-  .app-header__data { display: none; }
-  .app-header__logout,
-  .app-header__data + .app-header__logout { margin-left: auto; }
+  .app-header__inner {
+    flex-wrap: wrap;
+    row-gap: 0;
+    column-gap: var(--space-3);
+    padding: 0 var(--space-4);
+  }
+  .app-header__brand { height: 48px; }
+  .app-header__tools { height: 48px; gap: var(--space-1); }
+  .theme-toggle__label { display: none; }
+  .app-nav {
+    order: 3;
+    flex-basis: 100%;
+    height: 40px;
+    border-top: 1px solid var(--line);
+    overflow-x: auto;
+    gap: var(--space-4);
+  }
   .page { padding: var(--space-4); }
   .page-heading { flex-direction: column; }
   .page-heading__action { align-items: flex-start; }
@@ -440,4 +505,5 @@ textarea[aria-invalid="true"] { border-color: var(--failed); }
   h1 { font-size: 22px; line-height: 28px; }
   .step__facts { margin-left: 0; }
   .payload pre { max-height: 20em; }
+  .kv__row { grid-template-columns: 1fr; gap: var(--space-1); }
 }
