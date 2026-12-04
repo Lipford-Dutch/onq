@@ -353,7 +353,7 @@ and proxy settings, configured MCP servers (with secrets by name only) and
 defined secret names (never values). A workflow's page has a button
 to fire it by hand, and a run's page has Re-run. The header also includes a
 theme toggle (system, light, or dark) and a `Docs` link, which opens
-`https://onq.kodade.com/docs/` by default; set `docs_url` in `config.yaml`
+`https://lipfordutch.com/onq/docs/` by default; set `docs_url` in `config.yaml`
 to point it at another `http` or `https` address. New workflow, Edit and
 Delete change the workflow files themselves, as plain text, after
 checking them as `onq validate` does. What each person may do follows their

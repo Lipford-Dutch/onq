@@ -507,7 +507,7 @@ rules of §4 still hold except where this section says otherwise.
   path only). The login page honors the cookie.
 - **Docs link.** `Docs` in the main navigation opens the documentation in a
   new tab. The address is `docs_url` in `config.yaml`; unset, it is
-  `https://onq.kodade.com/docs/`.
+  `https://lipfordutch.com/onq/docs/`.
 - **Settings page.** `GET /settings`, read-only: the version, the data
   folder, the address serve listens on, `max_runs`, `max_queue`,
   `shutdown_grace`, `trust_proxy`, how the UI is protected, the docs

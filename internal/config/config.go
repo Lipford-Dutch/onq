@@ -68,7 +68,7 @@ const (
 	DefaultMaxRuns       = 8
 	DefaultMaxQueue      = 100
 	DefaultShutdownGrace = 30 * time.Second
-	DefaultDocsURL       = "https://onq.kodade.com/docs/"
+	DefaultDocsURL       = "https://lipfordutch.com/onq/docs/"
 )
 
 func (c *Config) checkServe() error {
