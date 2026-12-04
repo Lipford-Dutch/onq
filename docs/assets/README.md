@@ -25,7 +25,7 @@ maintainers on 2026-11-30 for M5.
 
 ## Icon names by use
 
-- Triggers: `clock` (schedule), `webhook`, `refresh-cw` (poll), `play` (manual).
+- Triggers: `clock` (schedule), `webhook`, `refresh-cw` (poll), `play` (manual), `plug` (mcp).
 - Steps: `globe` (http), `terminal` (command), `plug` (mcp), `circle-stop` (stop), `list` (any other kind).
 - Statuses: `loader` (running), `circle-check` (ok), `circle-x` (failed), `circle-slash` (skipped).
 - Elsewhere: `rotate-cw` (Re-run), `arrow-left` (breadcrumbs), `chevron-right`
