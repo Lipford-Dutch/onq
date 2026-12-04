@@ -360,3 +360,42 @@ func TestLiteralShellBraces(t *testing.T) {
 		t.Errorf("stdout %q (error %q)", got, res.Error)
 	}
 }
+
+// patient waits until its context ends and reports the secret it finds
+// there; its steps get their own default timeout.
+type patient struct{}
+
+func (patient) Check(cfg *steps.Node) []steps.FieldError { return nil }
+
+func (patient) Outputs() map[string]steps.Type { return nil }
+
+func (patient) DefaultTimeout() time.Duration { return 50 * time.Millisecond }
+
+func (patient) Run(ctx context.Context, raw any) (any, error) {
+	if s := secrets.FromContext(ctx); s != nil {
+		if v, ok := s.Get("token"); ok && raw == "peek" {
+			return v, nil
+		}
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func init() { steps.Register("patient", patient{}) }
+
+// A kind's own default timeout applies when the step sets none, the
+// step's timeout wins over it, and the run's secrets are in the context.
+func TestKindDefaultTimeoutAndSecrets(t *testing.T) {
+	res := Run(context.Background(), load(t, head+"  - name: a\n    patient: wait\n"), nil, Options{Clock: &tickClock{}})
+	if res.Status != out.Failed || !strings.Contains(res.Steps[0].Error, "timed out after 50ms") {
+		t.Errorf("status %s, error %q", res.Status, res.Error)
+	}
+	res = Run(context.Background(), load(t, head+"  - name: a\n    timeout: 120ms\n    patient: wait\n"), nil, Options{Clock: &tickClock{}})
+	if !strings.Contains(res.Steps[0].Error, "timed out after 120ms") {
+		t.Errorf("error %q", res.Error)
+	}
+	res = Run(context.Background(), load(t, head+"  - name: a\n    patient: peek\n"), nil, Options{Clock: &tickClock{}, Secrets: secrets.Map{"token": "engine-secret-1"}})
+	if res.Status != out.OK || res.Steps[0].Output != "engine-secret-1" {
+		t.Errorf("status %s, output %v", res.Status, res.Steps[0].Output)
+	}
+}
