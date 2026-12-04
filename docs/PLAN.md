@@ -513,9 +513,10 @@ rules of §4 still hold except where this section says otherwise.
 ### 11.3 M8: workflows in the browser
 
 - A plain `<textarea>` over the file's text. No visual editor (row 18).
-- `GET /workflows/new` and `POST /workflows`: a name (which becomes the
+- `GET /new` and `POST /workflows`: a name (which becomes the
   file name, `<slug>.yaml`, by the slug rules the format already has) and
-  the text, starting from the sample `onq init` writes.
+  the text, starting from the sample `onq init` writes. The form is not at
+  `/workflows/new`, so no workflow name is reserved.
 - `GET /workflows/<slug>/edit` and `POST /workflows/<slug>/edit`. Two
   buttons: **Check** validates and shows the errors `onq validate` would
   print, with their lines, and keeps the text; **Save** does the same and
