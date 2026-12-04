@@ -1,19 +1,11 @@
 name: CI
 
+# Docs changes run this too: scripts/accept.sh checks the examples and links in
+# README.md and docs/, so they are not skipped.
 on:
   pull_request:
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - '.gitignore'
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - '.gitignore'
 
 # A newer push to the same branch cancels the run still going for the old one.
 concurrency:
