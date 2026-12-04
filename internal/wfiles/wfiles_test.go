@@ -40,26 +40,26 @@ steps: []
 func TestSlugValidation(t *testing.T) {
 	dir := t.TempDir()
 	st := New(Options{Dir: dir})
-	bad := []string{
+	// Path-escape and unsafe names are rejected everywhere (new and existing).
+	unsafe := []string{
 		"",
 		".",
 		"..",
 		"../x",
 		"a/b",
 		`a\b`,
+		"a\x00b",
 		"/etc/passwd",
 		"/abs/path",
 		".hidden",
-		"-leading-dash",
-		"_leading_under",
-		"Upper",
-		"foo.yaml",
-		"has space",
 		strings.Repeat("a", maxSlugLen+1),
 	}
-	for _, slug := range bad {
+	for _, slug := range unsafe {
 		if err := ValidSlug(slug); !errors.Is(err, ErrInvalidSlug) {
 			t.Errorf("ValidSlug(%q) = %v, want ErrInvalidSlug", slug, err)
+		}
+		if err := SafeSlug(slug); !errors.Is(err, ErrInvalidSlug) {
+			t.Errorf("SafeSlug(%q) = %v, want ErrInvalidSlug", slug, err)
 		}
 		if _, err := st.Read(slug); !errors.Is(err, ErrInvalidSlug) {
 			t.Errorf("Read(%q) = %v, want ErrInvalidSlug", slug, err)
@@ -74,10 +74,82 @@ func TestSlugValidation(t *testing.T) {
 			t.Errorf("Delete(%q) = %v, want ErrInvalidSlug", slug, err)
 		}
 	}
+	// Non-strict but safe names are rejected for NEW files (Create, Save when absent).
+	newOnlyBad := []string{"-leading-dash", "_leading_under", "Upper", "foo.yaml", "My Flow", "v1.2"}
+	for _, slug := range newOnlyBad {
+		if err := ValidSlug(slug); !errors.Is(err, ErrInvalidSlug) {
+			t.Errorf("ValidSlug(%q) = %v, want ErrInvalidSlug", slug, err)
+		}
+		if err := SafeSlug(slug); err != nil {
+			t.Errorf("SafeSlug(%q) = %v, want nil", slug, err)
+		}
+		if _, err := st.Create(context.Background(), slug, validYAML); !errors.Is(err, ErrInvalidSlug) {
+			t.Errorf("Create(%q) = %v, want ErrInvalidSlug", slug, err)
+		}
+		if _, err := st.Save(context.Background(), slug, validYAML, ""); !errors.Is(err, ErrInvalidSlug) {
+			t.Errorf("Save new(%q) = %v, want ErrInvalidSlug", slug, err)
+		}
+	}
 	for _, slug := range []string{"a", "hello-world", "new_lead_2", "0-test"} {
 		if err := ValidSlug(slug); err != nil {
 			t.Errorf("ValidSlug(%q) = %v, want nil", slug, err)
 		}
+	}
+}
+
+func TestExistingLegacySlugNames(t *testing.T) {
+	dir := t.TempDir()
+	st := New(Options{Dir: dir})
+	ctx := context.Background()
+
+	for _, slug := range []string{"My Flow", "v1.2"} {
+		path := filepath.Join(dir, slug+".yaml")
+		if err := os.WriteFile(path, []byte(validYAML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f, err := st.Read(slug)
+		if err != nil {
+			t.Fatalf("Read(%q): %v", slug, err)
+		}
+		if f.Text != validYAML {
+			t.Fatalf("Read(%q) text = %q", slug, f.Text)
+		}
+		// Save over an existing legacy-named file succeeds.
+		f2, err := st.Save(ctx, slug, validYAML2, f.Hash)
+		if err != nil {
+			t.Fatalf("Save(%q): %v", slug, err)
+		}
+		if f2.Text != validYAML2 {
+			t.Fatalf("Save(%q) text = %q", slug, f2.Text)
+		}
+		// Delete works on an existing legacy-named file.
+		if err := st.Delete(slug); err != nil {
+			t.Fatalf("Delete(%q): %v", slug, err)
+		}
+	}
+}
+
+func TestRedactionMarkRefused(t *testing.T) {
+	dir := t.TempDir()
+	st := New(Options{
+		Dir: dir,
+		Secrets: func() (secrets.Store, error) {
+			return secrets.Map{"tok": "secret-value-1234"}, nil
+		},
+	})
+	ctx := context.Background()
+	withMask := strings.Replace(validYAML, "argv: [echo, hi]", `argv: [echo, "•••• ${secrets.tok}"]`, 1)
+
+	v, err := st.Validate(ctx, "masked", withMask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.OK || len(v.Errors) != 1 || !strings.Contains(v.Messages[0], "${secrets.<name>}") {
+		t.Fatalf("Validate with redaction mark: %+v", v)
+	}
+	var inv *InvalidError
+	if _, err := st.Save(ctx, "masked", withMask, ""); !errors.As(err, &inv) {
+		t.Fatalf("Save with redaction mark = %v, want *InvalidError", err)
 	}
 }
 

@@ -1,9 +1,11 @@
 // Package wfiles is the one place that reads, validates, creates, saves and
 // deletes workflow files in a workflows folder.
 //
-// Workflows are addressed by slug (the file name without .yaml). A slug must
-// use lowercase letters, digits, hyphens and underscores, starting with a
-// letter or digit, so it can never leave the workflows folder.
+// Workflows are addressed by slug (the file name without .yaml). New files
+// must use lowercase letters, digits, hyphens and underscores, starting with a
+// letter or digit (ValidSlug). Existing files may be addressed by any safe
+// single path element (SafeSlug), matching every .yaml file the loader loads
+// while preventing path traversal.
 //
 // Create and Save validate the text with the same parse and offline link path
 // as `onq validate` before writing, and write atomically (temporary file in
@@ -120,7 +122,7 @@ func New(opts Options) *Store {
 // Dir is the workflows folder.
 func (s *Store) Dir() string { return s.dir }
 
-// ValidSlug checks that slug is a safe, valid workflow slug.
+// ValidSlug checks that slug is a valid name for a new workflow file.
 func ValidSlug(slug string) error {
 	if slug == "" {
 		return fmt.Errorf("%w: slug is required", ErrInvalidSlug)
@@ -134,17 +136,49 @@ func ValidSlug(slug string) error {
 	return nil
 }
 
+// SafeSlug checks that slug is one safe path element for an existing workflow
+// file: non-empty, at most 128 bytes, no path separators or NUL, not starting
+// with '.', and filepath.Base(slug+".yaml") == slug+".yaml".
+func SafeSlug(slug string) error {
+	if slug == "" {
+		return fmt.Errorf("%w: slug is required", ErrInvalidSlug)
+	}
+	if len(slug) > maxSlugLen {
+		return fmt.Errorf("%w: %q is longer than %d characters", ErrInvalidSlug, slug, maxSlugLen)
+	}
+	if strings.ContainsAny(slug, "/\\\x00") || strings.HasPrefix(slug, ".") {
+		return fmt.Errorf("%w: %q is not a safe workflow slug", ErrInvalidSlug, slug)
+	}
+	file := slug + ".yaml"
+	if filepath.Base(file) != file {
+		return fmt.Errorf("%w: %q is not a safe workflow slug", ErrInvalidSlug, slug)
+	}
+	return nil
+}
+
 // Hash returns the SHA-256 hex digest of b.
 func Hash(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
-// pathFor validates slug and returns its file path inside s.dir.
-func (s *Store) pathFor(slug string) (string, error) {
+// newPathFor enforces the strict ValidSlug rule for creating a new file.
+func (s *Store) newPathFor(slug string) (string, error) {
 	if err := ValidSlug(slug); err != nil {
 		return "", err
 	}
+	return s.joinSafe(slug)
+}
+
+// existingPathFor enforces the SafeSlug rule for addressing an existing file.
+func (s *Store) existingPathFor(slug string) (string, error) {
+	if err := SafeSlug(slug); err != nil {
+		return "", err
+	}
+	return s.joinSafe(slug)
+}
+
+func (s *Store) joinSafe(slug string) (string, error) {
 	file := slug + ".yaml"
 	p := filepath.Join(s.dir, file)
 	if filepath.Dir(p) != s.dir || filepath.Base(p) != file {
@@ -171,7 +205,7 @@ func (s *Store) List() ([]string, error) {
 
 // Read reads one workflow file by slug and returns its text and SHA-256 hash.
 func (s *Store) Read(slug string) (File, error) {
-	path, err := s.pathFor(slug)
+	path, err := s.existingPathFor(slug)
 	if err != nil {
 		return File{}, err
 	}
@@ -234,6 +268,13 @@ func (s *Store) Validate(ctx context.Context, name, text string) (Validation, er
 	}
 	wf, errs := workflow.Parse(fileName, []byte(text), sec)
 	errs = workflow.Merge(errs, workflow.Link(lctx, wf, false))
+	if line := redactionMarkLine(text); line > 0 {
+		errs = workflow.Merge(errs, []workflow.Error{{
+			File:    fileName,
+			Line:    line,
+			Message: "contains a hidden secret value (" + secrets.Mask + "); a hidden secret cannot be written back, use ${secrets.<name>} instead",
+		}})
+	}
 	if errs == nil {
 		errs = []workflow.Error{}
 	}
@@ -254,7 +295,7 @@ func (s *Store) Validate(ctx context.Context, name, text string) (Validation, er
 // with ErrExists if the slug already exists on disk, or *InvalidError if text
 // does not validate.
 func (s *Store) Create(ctx context.Context, slug, text string) (File, error) {
-	path, err := s.pathFor(slug)
+	path, err := s.newPathFor(slug)
 	if err != nil {
 		return File{}, err
 	}
@@ -285,27 +326,29 @@ func (s *Store) Create(ctx context.Context, slug, text string) (File, error) {
 }
 
 // Save validates text and creates or replaces the workflow file for slug.
+// Existing files may use any SafeSlug; creating a new file requires ValidSlug.
 // When expectedHash is non-empty, Save refuses with ErrConflict if the file
 // on disk does not exist or has a different SHA-256 hash. An invalid text is
 // never written.
 func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File, error) {
-	path, err := s.pathFor(slug)
+	path, err := s.existingPathFor(slug)
 	if err != nil {
 		return File{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if expectedHash != "" {
-		cur, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) {
+	cur, readErr := os.ReadFile(path)
+	if errors.Is(readErr, os.ErrNotExist) {
+		if expectedHash != "" {
 			return File{}, fmt.Errorf("workflow %q was removed on disk: %w", slug, ErrConflict)
 		}
-		if err != nil {
+		if err := ValidSlug(slug); err != nil {
 			return File{}, err
 		}
-		if Hash(cur) != expectedHash {
-			return File{}, fmt.Errorf("workflow %q changed on disk since it was read: %w", slug, ErrConflict)
-		}
+	} else if readErr != nil {
+		return File{}, readErr
+	} else if expectedHash != "" && Hash(cur) != expectedHash {
+		return File{}, fmt.Errorf("workflow %q changed on disk since it was read: %w", slug, ErrConflict)
 	}
 	v, err := s.Validate(ctx, slug, text)
 	if err != nil {
@@ -329,7 +372,7 @@ func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File
 // Delete removes the workflow file for slug. It returns ErrNotFound if no
 // such file exists.
 func (s *Store) Delete(slug string) error {
-	path, err := s.pathFor(slug)
+	path, err := s.existingPathFor(slug)
 	if err != nil {
 		return err
 	}
@@ -340,6 +383,17 @@ func (s *Store) Delete(slug string) error {
 		return fmt.Errorf("no workflow %q: %w", slug, ErrNotFound)
 	}
 	return err
+}
+
+// redactionMarkLine returns the 1-based line number of the first occurrence
+// of secrets.Mask in text, or 0 if absent.
+func redactionMarkLine(text string) int {
+	for i, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, secrets.Mask) {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // writeAtomic writes data to a temporary file in dir, fsyncs it, sets mode
