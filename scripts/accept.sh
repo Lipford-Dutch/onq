@@ -409,6 +409,40 @@ test "$(curl -sS -b "$scratch/cookies.txt" -c "$scratch/cookies.txt" -o /dev/nul
   -X POST "$base/theme" -H "Origin: $base" -d "csrf=$csrf&theme=dark&return=/settings")" = 303
 grep -q 'onq_theme[[:space:]]dark' "$scratch/cookies.txt"
 curl -fsS -b "$scratch/cookies.txt" "$base/settings" | grep -q 'data-theme="dark"'
+# M8: create a workflow through the browser form, fire it, refuse an invalid
+# edit without touching disk, and delete it (runs stay in history).
+curl -sS -b "$scratch/cookies.txt" -c "$scratch/cookies.txt" -o "$scratch/new-wf.html" "$base/workflows/new"
+grep -q 'New workflow' "$scratch/new-wf.html"
+csrf="$(sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' "$scratch/new-wf.html" | head -n 1)"
+test -n "$csrf"
+browser_yaml="$(printf 'name: Browser flow\non:\n  webhook:\n    path: /hooks/browser\nsteps:\n  - name: say\n    command:\n      argv: [echo, from-browser]\n')"
+test "$(curl -sS -b "$scratch/cookies.txt" -o /dev/null -w '%{http_code}' \
+  -X POST "$base/workflows" -H "Origin: $base" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "slug=browser-flow" \
+  --data-urlencode "text=$browser_yaml" --data-urlencode "action=save")" = 303
+test -f "$srv/workflows/browser-flow.yaml"
+curl -fsS -b "$scratch/cookies.txt" "$base/workflows/browser-flow" | grep -q 'Browser flow'
+fire_loc="$(curl -sS -b "$scratch/cookies.txt" -D "$scratch/fire.head" -o /dev/null -w '%{http_code}' \
+  -X POST "$base/workflows/browser-flow/run" -H "Origin: $base" \
+  --data-urlencode "csrf=$csrf" --data-urlencode 'payload={}')"
+test "$fire_loc" = 303
+browser_run_id="$(sed -n 's/^[Ll]ocation: \/runs\/\([0-9]*\).*/\1/p' "$scratch/fire.head" | tr -d '\r')"
+test -n "$browser_run_id"
+wait_for 100 run_ok "$browser_run_id"
+curl -sS -b "$scratch/cookies.txt" -o "$scratch/edit-wf.html" "$base/workflows/browser-flow/edit"
+wf_hash="$(sed -n 's/.*name="hash" value="\([^"]*\)".*/\1/p' "$scratch/edit-wf.html" | head -n 1)"
+test -n "$wf_hash"
+cp "$srv/workflows/browser-flow.yaml" "$scratch/browser-flow.before.yaml"
+test "$(curl -sS -b "$scratch/cookies.txt" -o "$scratch/edit-bad.html" -w '%{http_code}' \
+  -X POST "$base/workflows/browser-flow/edit" -H "Origin: $base" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "hash=$wf_hash" \
+  --data-urlencode "$(printf 'text=name: Bad\non: {}\nsteps: []\n')" --data-urlencode "action=save")" = 422
+cmp "$scratch/browser-flow.before.yaml" "$srv/workflows/browser-flow.yaml"
+test "$(curl -sS -b "$scratch/cookies.txt" -o /dev/null -w '%{http_code}' \
+  -X POST "$base/workflows/browser-flow/delete" -H "Origin: $base" \
+  --data-urlencode "csrf=$csrf")" = 303
+test ! -e "$srv/workflows/browser-flow.yaml"
+"$bin" --data "$srv" runs browser-flow --json | grep -q "\"id\":$browser_run_id"
 # SIGTERM stops it cleanly: exit 0.
 kill -TERM "$serve_pid"
 code=0
