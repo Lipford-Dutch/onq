@@ -147,6 +147,23 @@ see Secrets below and `examples/forward-webhook.yaml`.
 Agents can follow the same loop; [AGENTS-GUIDE.md](AGENTS-GUIDE.md) writes it
 out.
 
+### Edit in the browser
+
+While `onq serve` runs, you can also create, edit, check and delete workflows
+as YAML text in the web UI at <http://127.0.0.1:8377/>:
+
+- Click **New workflow** on the workflows page to start from the sample
+  workflow; the name becomes `<name>.yaml` in the `workflows` folder.
+- Open any workflow and click **Edit** (even if the file on disk currently has
+  errors). **Check** validates the text with the same rules as `onq validate`
+  without writing; **Save** validates and writes the file atomically, then
+  reloads `onq serve` immediately.
+- If the file on disk changed while the editor was open, Save writes nothing,
+  shows the current file on disk below, and lets you compare before saving
+  again.
+- Click **Delete** on a workflow's page to confirm removing its `.yaml` file;
+  past runs stay in the run history.
+
 ## Secrets
 
 A workflow names a secret and never holds its value:

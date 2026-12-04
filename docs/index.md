@@ -10,7 +10,7 @@ retries and secrets, and it needs no account, no database server and no model.
 ![The run page in OnQ's web UI: a failed run of a workflow, with its trigger, each step's status and attempts, and a Re-run button](screenshots/run-dark.png#only-dark)
 
 The run page: what started the run, each step with its status and attempts,
-and Re-run. Workflows themselves stay files.
+and Re-run. Workflows are plain YAML files, editable on disk or in the browser.
 
 ## Where to start
 
@@ -63,8 +63,8 @@ Then open <http://127.0.0.1:8377/>.
 - **Runs:** every run is kept with each step's input, output and duration;
   a failed step is retried as the workflow says; `onq rerun` runs it again.
 - **Secrets** by name, redacted everywhere they could be printed.
-- **A web UI** for workflows and runs, built in, and a CLI with `--json`
-  for agents.
+- **A web UI** for workflows (browse, create, edit, check, delete and run)
+  and runs, built in, and a CLI with `--json` for agents.
 
 ## What it is not
 
