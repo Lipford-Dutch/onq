@@ -310,3 +310,147 @@ func TestServeHTTPMCP(t *testing.T) {
 		t.Fatalf("delete_workflow: err=%v res=%+v", err, res)
 	}
 }
+
+// TestMCPAgentStepStdioAndHTTP checks that workflows with `agent` steps
+// validate against config.yaml's agents over both stdio and POST /mcp, and
+// run over stdio through the same stepContext as `onq run`.
+func TestMCPAgentStepStdioAndHTTP(t *testing.T) {
+	skipWithoutShell(t)
+	data := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(data, "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "agents:\n  fake:\n    command: [sh, -c, 'cat >/dev/null; printf \"{\\\"urgent\\\":true,\\\"summary\\\":\\\"from-fake-agent\\\"}\\n\"']\n"
+	if err := os.WriteFile(filepath.Join(data, "config.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	goodAgentWF := `name: Agent triage
+on:
+  webhook:
+    path: /hooks/triage
+steps:
+  - name: triage
+    agent:
+      use: fake
+      prompt: Is this urgent?
+      input: ${trigger.body}
+      json: true
+`
+	badAgentWF := `name: Bad agent
+on:
+  webhook:
+    path: /hooks/bad-agent
+steps:
+  - name: triage
+    agent:
+      use: nope
+      prompt: hi
+`
+	checkValidate := func(t *testing.T, cs *sdk.ClientSession) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res, err := cs.CallTool(ctx, &sdk.CallToolParams{
+			Name:      "validate_workflow",
+			Arguments: map[string]any{"slug": "triage", "text": goodAgentWF},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("validate good agent: err=%v res=%+v", err, res)
+		}
+		raw, _ := json.Marshal(res.StructuredContent)
+		if !strings.Contains(string(raw), `"ok":true`) {
+			t.Fatalf("expected ok:true for configured agent, got %s", raw)
+		}
+
+		res, err = cs.CallTool(ctx, &sdk.CallToolParams{
+			Name:      "validate_workflow",
+			Arguments: map[string]any{"slug": "bad-agent", "text": badAgentWF},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("validate bad agent: err=%v res=%+v", err, res)
+		}
+		raw, _ = json.Marshal(res.StructuredContent)
+		if !strings.Contains(string(raw), `"ok":false`) ||
+			!strings.Contains(string(raw), `agent \"nope\" is not in config.yaml; the agents are fake`) {
+			t.Fatalf("unexpected bad-agent validation output: %s", raw)
+		}
+	}
+
+	// 1. Over stdio (`onq mcp serve`): validate good/bad agent, write and run.
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	var stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() {
+		env := testEnv(nil, &stderr)
+		env.Stdin = inR
+		env.Stdout = outW
+		done <- Run([]string{"--data", data, "mcp", "serve"}, env)
+		outW.Close()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	client := sdk.NewClient(&sdk.Implementation{Name: "agent-stdio-test", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, &sdk.IOTransport{Reader: outR, Writer: inW}, nil)
+	if err != nil {
+		t.Fatalf("stdio connect: %v (stderr: %s)", err, stderr.String())
+	}
+	checkValidate(t, cs)
+
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{
+		Name:      "write_workflow",
+		Arguments: map[string]any{"slug": "triage", "text": goodAgentWF},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("write_workflow: err=%v res=%+v", err, res)
+	}
+	res, err = cs.CallTool(ctx, &sdk.CallToolParams{
+		Name:      "run_workflow",
+		Arguments: map[string]any{"slug": "triage", "payload": map[string]any{"body": map[string]any{"msg": "help"}}},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("run_workflow: err=%v res=%+v", err, res)
+	}
+	var runOut struct {
+		RunID  int64  `json:"run_id"`
+		Status string `json:"status"`
+	}
+	b, _ := json.Marshal(res.StructuredContent)
+	json.Unmarshal(b, &runOut)
+	if runOut.Status != "ok" || runOut.RunID <= 0 {
+		t.Fatalf("agent run_workflow = %s", b)
+	}
+	res, err = cs.CallTool(ctx, &sdk.CallToolParams{
+		Name:      "read_run",
+		Arguments: map[string]any{"id": runOut.RunID},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("read_run: err=%v res=%+v", err, res)
+	}
+	raw, _ := json.Marshal(res.StructuredContent)
+	if !strings.Contains(string(raw), "from-fake-agent") {
+		t.Fatalf("read_run lacks agent output: %s", raw)
+	}
+	cs.Close()
+	inW.Close()
+	if code := <-done; code != exit.OK {
+		t.Fatalf("mcp serve exited %d: %s", code, stderr.String())
+	}
+
+	// 2. Over HTTP (`POST /mcp` on `onq serve`): validate good/bad agent.
+	const tok = "agent-mcp-token-1234"
+	base, _, stop := startServe(t, data, map[string]string{"ONQ_SECRET_MCP_TOKEN": tok})
+	defer stop()
+	httpClient := sdk.NewClient(&sdk.Implementation{Name: "agent-http-test", Version: "1"}, nil)
+	hcs, err := httpClient.Connect(ctx, &sdk.StreamableClientTransport{
+		Endpoint:             base + "/mcp",
+		HTTPClient:           &http.Client{Transport: bearerRT{token: tok}},
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("HTTP connect: %v", err)
+	}
+	defer hcs.Close()
+	checkValidate(t, hcs)
+}

@@ -16,17 +16,27 @@ import (
 
 func init() { Register("agents", runAgents) }
 
+// loadStepContext loads config.yaml and returns ctx carrying what steps need
+// from it: a Manager for its MCP servers, and its agents.
+func (c *Context) loadStepContext(ctx context.Context, sec secrets.Store) (context.Context, *mcp.Manager, error) {
+	cfg, err := config.Load(c.DataDir())
+	if err != nil {
+		return nil, nil, err
+	}
+	m := mcp.NewManager(cfg.MCPServers, sec)
+	return steps.WithAgents(mcp.WithManager(ctx, m), cfg.Agents), m, nil
+}
+
 // stepContext loads config.yaml and returns ctx carrying what steps need
 // from it: a Manager for its MCP servers, and its agents. It prints why and
 // returns exit.Invalid when config.yaml is wrong.
 func (c *Context) stepContext(ctx context.Context, sec secrets.Store) (context.Context, *mcp.Manager, int) {
-	cfg, err := config.Load(c.DataDir())
+	sctx, m, err := c.loadStepContext(ctx, sec)
 	if err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
 		return nil, nil, exit.Invalid
 	}
-	m := mcp.NewManager(cfg.MCPServers, sec)
-	return steps.WithAgents(mcp.WithManager(ctx, m), cfg.Agents), m, exit.OK
+	return sctx, m, exit.OK
 }
 
 // agentJSON is one agent in `agents list --json`. Secrets show as written

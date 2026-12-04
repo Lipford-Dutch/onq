@@ -118,7 +118,9 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	if tok, _ := sec.Get(mcpToken); tok != "" {
 		mcpMode = "on"
 		mcpHandler = mcpserver.NewHTTPHandler(
-			mcpserver.NewServedBackend(db, svc, cfg.MCPServers),
+			mcpserver.NewServedBackend(db, svc, cfg.MCPServers, func(ctx context.Context, _ secrets.Store) (context.Context, error) {
+				return steps.WithAgents(ctx, cfg.Agents), nil
+			}),
 			mcpserver.HTTPOptions{
 				Token: tok, TrustProxy: cfg.TrustProxy, Version: c.Env.Version,
 			},

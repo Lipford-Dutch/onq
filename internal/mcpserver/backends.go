@@ -33,7 +33,9 @@ type ServedBackend struct {
 
 // NewServedBackend constructs a ServedBackend with its workflow file store
 // initialized upfront so concurrent tool calls share one store and mutex.
-func NewServedBackend(db *store.DB, svc *triggers.Service, mcpServers map[string]config.MCPServer) *ServedBackend {
+// linkCtx optionally enriches the validation link context (e.g. with
+// configured agents from config.yaml).
+func NewServedBackend(db *store.DB, svc *triggers.Service, mcpServers map[string]config.MCPServer, linkCtx func(context.Context, secrets.Store) (context.Context, error)) *ServedBackend {
 	return &ServedBackend{
 		db:      db,
 		service: svc,
@@ -45,6 +47,7 @@ func NewServedBackend(db *store.DB, svc *triggers.Service, mcpServers map[string
 			MCPServers: func() (map[string]config.MCPServer, error) {
 				return mcpServers, nil
 			},
+			LinkContext: linkCtx,
 		}),
 	}
 }
@@ -118,6 +121,11 @@ type FolderOptions struct {
 	LoadSecrets func() (secrets.Store, error)
 	Clock       engine.Clock    // nil: the real clock
 	RunContext  context.Context // cancelled only on process shutdown (SIGINT/SIGTERM); nil: context.Background()
+	// StepContext optionally attaches everything step linkers and runners
+	// need from config.yaml (MCP servers, agents) to ctx, returning a close
+	// function for any resources created. When nil, FolderBackend attaches
+	// MCP servers from config.yaml.
+	StepContext func(ctx context.Context, sec secrets.Store) (context.Context, func(), error)
 }
 
 // FolderBackend operates directly on a data folder, for `onq mcp serve` over
@@ -129,6 +137,7 @@ type FolderBackend struct {
 	loadSecrets func() (secrets.Store, error)
 	clock       engine.Clock
 	runCtx      context.Context
+	stepContext func(context.Context, secrets.Store) (context.Context, func(), error)
 	files       *wfiles.Store
 	wg          sync.WaitGroup
 }
@@ -145,12 +154,22 @@ func NewFolderBackend(opts FolderOptions) *FolderBackend {
 		loadSecrets: opts.LoadSecrets,
 		clock:       opts.Clock,
 		runCtx:      runCtx,
+		stepContext: opts.StepContext,
 	}
-	b.files = wfiles.New(wfiles.Options{
-		Dir:        filepath.Join(opts.DataDir, "workflows"),
-		Secrets:    b.secrets,
-		MCPServers: b.mcpServers,
-	})
+	wopts := wfiles.Options{
+		Dir:     filepath.Join(opts.DataDir, "workflows"),
+		Secrets: b.secrets,
+	}
+	if opts.StepContext != nil {
+		wopts.LinkContext = func(ctx context.Context, sec secrets.Store) (context.Context, error) {
+			// Offline link checks start no processes, so the cleanup function is a no-op.
+			sctx, _, err := opts.StepContext(ctx, sec)
+			return sctx, err
+		}
+	} else {
+		wopts.MCPServers = b.mcpServers
+	}
+	b.files = wfiles.New(wopts)
 	return b
 }
 
@@ -227,13 +246,25 @@ func (f *FolderBackend) RunWorkflow(_ context.Context, slug string, payload any,
 	if err != nil {
 		return RunResult{}, err
 	}
-	servers, err := f.mcpServers()
-	if err != nil {
-		return RunResult{}, err
+	var rctx context.Context
+	if f.stepContext != nil {
+		var closeStep func()
+		rctx, closeStep, err = f.stepContext(f.runCtx, sec)
+		if err != nil {
+			return RunResult{}, err
+		}
+		if closeStep != nil {
+			defer closeStep()
+		}
+	} else {
+		servers, err := f.mcpServers()
+		if err != nil {
+			return RunResult{}, err
+		}
+		m := mcp.NewManager(servers, sec)
+		defer m.Close()
+		rctx = mcp.WithManager(f.runCtx, m)
 	}
-	m := mcp.NewManager(servers, sec)
-	defer m.Close()
-	rctx := mcp.WithManager(f.runCtx, m)
 	wf, errs := workflow.Parse(file.File, []byte(file.Text), sec)
 	errs = workflow.Merge(errs, workflow.Link(rctx, wf, false))
 	if len(errs) > 0 {

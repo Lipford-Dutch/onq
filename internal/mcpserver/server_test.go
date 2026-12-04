@@ -367,7 +367,7 @@ func TestLegacyWorkflowSlugs(t *testing.T) {
 				svc := triggers.New(triggers.Options{Dir: wfDir, DB: db, Secrets: secrets.Map{}, ScanEvery: time.Hour})
 				svc.Start()
 				t.Cleanup(func() { svc.Stop(5 * time.Second) })
-				b = NewServedBackend(db, svc, nil)
+				b = NewServedBackend(db, svc, nil, nil)
 			}
 			cs := connectInMemory(t, b)
 
@@ -419,7 +419,7 @@ func TestConcurrentToolCallsRace(t *testing.T) {
 	defer svc.Stop(5 * time.Second)
 
 	const token = "concurrent-token-1234"
-	ts := httptest.NewServer(NewHTTPHandler(NewServedBackend(db, svc, nil), HTTPOptions{Token: token}))
+	ts := httptest.NewServer(NewHTTPHandler(NewServedBackend(db, svc, nil, nil), HTTPOptions{Token: token}))
 	defer ts.Close()
 
 	var wg sync.WaitGroup
@@ -470,7 +470,7 @@ func TestServedBackendReloadsImmediately(t *testing.T) {
 	svc.Start()
 	defer svc.Stop(5 * time.Second)
 
-	b := NewServedBackend(db, svc, nil)
+	b := NewServedBackend(db, svc, nil, nil)
 	cs := connectInMemory(t, b)
 
 	// Write v1 and run immediately.

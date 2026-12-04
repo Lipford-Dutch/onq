@@ -213,6 +213,13 @@ func runMCPServe(c *Context) int {
 		LoadSecrets: c.loadSecrets,
 		Clock:       c.clock(),
 		RunContext:  ctx,
+		StepContext: func(sctx context.Context, sec secrets.Store) (context.Context, func(), error) {
+			outCtx, m, err := c.loadStepContext(sctx, sec)
+			if err != nil {
+				return nil, nil, err
+			}
+			return outCtx, func() { m.Close() }, nil
+		},
 	})
 	srv := mcpserver.NewServer(backend, c.Env.Version)
 	transport := &sdk.IOTransport{

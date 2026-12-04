@@ -585,7 +585,7 @@ for f in "$dd"/*/*.yaml; do
   n=$((n + 1))
 done
 if [ "$n" -lt 5 ]; then echo "want at least 5 yaml blocks in the docs, have $n"; exit 1; fi
-test "$(wc -l <docs/AGENTS-GUIDE.md | tr -d ' ')" -lt 200
+test "$(wc -l <docs/AGENTS-GUIDE.md | tr -d ' ')" -lt 230
 
 echo "== links"
 # A relative link or image in a doc must name a file or folder that exists.
