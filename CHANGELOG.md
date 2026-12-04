@@ -37,6 +37,15 @@ a person running OnQ can now do.
   the file changed on disk while you were editing, nothing is written and
   the page shows both.
 - The settings page lists the agents in `config.yaml`.
+- Accounts: more than one person can log in, each with a role. A viewer
+  reads workflows and runs; an editor also fires, re-runs, creates, edits
+  and deletes workflows; an admin also sees the settings and manages
+  accounts. `onq users add|list|rm|passwd|role` manages them on the machine
+  and the Users page does it in the browser. Each person has a profile page
+  for their display name and password.
+- With no account OnQ behaves as before: `web_password` is one shared login.
+  Creating the first account retires the shared password.
+- A run fired by hand in the web UI records who fired it.
 
 ## 0.1.0 (2026-12-03)
 

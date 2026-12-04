@@ -32,7 +32,7 @@ checks the examples, the yaml and links in the docs and a host release build.
 maintainers from a clean `main` whose CI is green: the release workflow runs
 `accept.sh` on Linux and macOS, builds the four archives, and publishes them
 with `checksums.txt`. Date the version's entry in `CHANGELOG.md` first.
-**v0.2 is being built:** M7 to M11 in `docs/PLAN.md` §11 (the web UI shell,
+v0.2 is M7 to M11 in `docs/PLAN.md` §11 (the web UI shell,
 workflows edited in the browser, OnQ as an MCP server, the agent step, accounts
 and roles). Issues #23 to #27 are M7 to M11.
 M7 built: the theme choice (`POST /theme`, the `onq_theme` cookie,
@@ -50,6 +50,12 @@ and on serve (`POST /mcp`, bearer `mcp_token`, outside the login).
 M8 built: the browser editor (`internal/web/editor.go`, `GET /new`,
 `/workflows/<slug>/edit` and `/delete`) over `internal/wfiles` through
 `web.Editor`, sharing serve's one store and reloading before the redirect.
+M11 built: accounts in `users.yaml` (`internal/users`: PBKDF2 hashes, three
+roles, at least one admin), `onq users`, the login by name, `/profile` and
+`/users`, and ONE permission table (`internal/web/routes.go`) that states
+the least role for every route; a route added without one panics. A run
+fired by hand records `fired_by`.
+**v0.2 is complete on main, not yet tagged.**
 Last touched 2026-12-03.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.

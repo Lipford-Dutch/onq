@@ -64,7 +64,7 @@ Rules this gives the format (M1):
 | 16 | Loops over a list, parallel branches | Later | | |
 | 17 | Triggers: new mail (IMAP), file change, RSS | Later | | Poll covers RSS crudely in v1 |
 | 18 | Visual editor | Later | | The thing that made n8n hard; files first. v0.2 edits the file's text (row 24) |
-| 19 | Several users and permissions | v0.2 | M11 | Accounts in `users.yaml`, three roles; §11.6 |
+| 19 | Several users and permissions | v0.2, done | M11 | Accounts in `users.yaml`, three roles; §11.6 |
 | 20 | Hand-built integration per service | Drop | | MCP servers and HTTP cover it |
 | 21 | OAuth broker for third-party services | Drop | | Needs registered apps per service |
 | 22 | Hosted service, billing, marketplace | Later | | Not part of the first version |
@@ -90,6 +90,7 @@ internal/secrets/     named secrets (a Store interface) and redaction
 internal/web/         HTTP handlers and templates
 internal/wfiles/      reads and writes workflow files: validated, atomic (v0.2)
 internal/mcpserver/   OnQ's own MCP server: the tools, stdio and HTTP (v0.2)
+internal/users/        accounts in users.yaml: hashes, roles, the live reload (v0.2)
 internal/lockout/     the wrong-password policy, shared by the login and /mcp (v0.2)
 internal/web/static/  onq.css and fonts, embedded with embed.FS
 testdata/             fixture workflows and goldens
@@ -195,6 +196,7 @@ onq runs [<workflow>] [--json]  list runs
 onq show <run-id> [--json]      one run and its steps
 onq rerun <run-id>
 onq secrets set|list|rm <name>
+onq users add|list|rm|passwd|role   accounts for the web UI (v0.2)
 onq mcp list [<server>] [--json]   MCP servers in config.yaml, or one server's tools
 onq agents list [--json]        the agents in config.yaml (v0.2)
 onq mcp serve                   OnQ as an MCP server over stdio (v0.2)
@@ -217,6 +219,8 @@ POST /theme                        choose light, dark or system, then back to th
 GET  /static/<hash>/<file>         the stylesheet, fonts and icons, cached for a year
 GET  /login, POST /login           the login form, when web_password is set
 POST /logout
+GET, POST /profile; POST /profile/password   your display name and password (v0.2)
+GET, POST /users and /users/<name>/role|password|remove   accounts, admin only (v0.2)
 ```
 
 Every POST but `/hooks/` needs the form's token and a same-origin request.
