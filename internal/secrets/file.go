@@ -40,7 +40,7 @@ func OpenFile(path string) (*File, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	if err := checkAccess(path, fi); err != nil {
+	if err := CheckAccess(path, fi); err != nil {
 		return nil, err
 	}
 	b, err := io.ReadAll(fh)

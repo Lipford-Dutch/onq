@@ -8,9 +8,9 @@ import (
 	"syscall"
 )
 
-// checkAccess refuses a file that another user owns or that other users
+// CheckAccess refuses a file that another user owns or that other users
 // can read or write.
-func checkAccess(path string, fi os.FileInfo) error {
+func CheckAccess(path string, fi os.FileInfo) error {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		if uid := os.Getuid(); int(st.Uid) != uid {
 			return fmt.Errorf("%s belongs to user id %d, not to you (user id %d); fix it with: chown %d %s", path, st.Uid, uid, uid, path)
