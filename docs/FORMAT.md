@@ -199,8 +199,9 @@ Every step is a map with a `name`, exactly one kind key, and optionally
 | `headers` | map | Response headers, names in lower case: `steps.get.headers["content-type"]`. |
 | `body` | any | Parsed JSON when the response says it is JSON, else text. A response that says it is JSON and is not fails the step. |
 
-Redirects are followed, up to 10. A redirect to another host is sent
-without the step's `headers`, since they often hold a key.
+Redirects are followed, up to 10. A redirect to another host, or from
+`https` to `http`, is sent without the step's `headers`, since they often
+hold a key.
 
 A response body over 10 MiB fails the step. A request that cannot be sent
 (bad host, refused connection) always fails the step.
@@ -308,10 +309,12 @@ step kills the program and everything it started.
 
 A `url` agent is sent one `POST` to `<url>/chat/completions` with the
 `model` and the messages (the `system` prompt, when given, then the
-prompt), and the answer is `choices[0].message.content`. A status outside
-200 to 299 fails the step, with the status and the start of the response
-in the error. Redirects are followed, as an `http` step's are; a redirect
-to another host is sent without the key or the agent's `headers`.
+prompt), and the answer is `choices[0].message.content`. An answer with
+no text there (`null`, as an API gives for a refusal) fails the step, and
+so does a status outside 200 to 299, with the status and the start of the
+response in the error. Redirects are followed, as an `http` step's are; a
+redirect to another host, or from `https` to `http`, is sent without the
+key or the agent's `headers`.
 
 The step's default `timeout` is `5m`; set `timeout` on the step for an
 agent that thinks longer. `retry` works as for any step. Prompts, answers
@@ -483,7 +486,7 @@ letters, digits and `_`, starting with a letter) and is one of two kinds:
 | `env` | command | A map of variable name to text, added to its environment. Like a `command` step, it does not inherit the `ONQ_SECRET_*` variables. |
 | `url` | url | The base address of an OpenAI-compatible API, like `http://127.0.0.1:11434/v1`; the step posts to `<url>/chat/completions`. |
 | `model` | url | The model to ask. Required with `url`. |
-| `api_key` | url | The name of a secret, sent as `Authorization: Bearer <value>`. Write the secret's name (`openai_key`), never the key. |
+| `api_key` | url | The name of a secret, sent as `Authorization: Bearer <value>`. Write the secret's name (`openai_key`), never the key. With `api_key`, `headers` may not hold an `Authorization` header too. |
 | `headers` | url | A map of header name to text, sent with the request. |
 
 `command`, `env`, `url` and `headers` values may use a secret as

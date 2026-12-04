@@ -219,7 +219,7 @@ func (a *Agent) start(ctx context.Context, name string, cfg config.Agent, system
 		stdin = system + "\n\n" + prompt
 	}
 	cmd.Stdin = strings.NewReader(stdin)
-	stdout, stderr := &capped{max: a.MaxAnswer}, &capped{max: 64 << 10}
+	stdout, stderr := &capped{max: a.MaxAnswer}, &tail{max: 64 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 
 	inGroup(cmd)
@@ -231,7 +231,7 @@ func (a *Agent) start(ctx context.Context, name string, cfg config.Agent, system
 	var exitErr *exec.ExitError
 	switch {
 	case errors.As(err, &exitErr):
-		msg := clip(secrets.NewRedactor(store).String(strings.TrimSpace(stderr.buf.String())), 500, true)
+		msg := clip(secrets.NewRedactor(store).String(strings.TrimSpace(string(stderr.buf))), 500, true)
 		if msg != "" {
 			msg = ": " + msg
 		}
@@ -301,20 +301,10 @@ func (a *Agent) ask(ctx context.Context, name string, cfg config.Agent, system, 
 	if client == nil {
 		client = http.DefaultClient
 	}
-	// A redirect to another host gets none of the agent's headers, the key
-	// above all; Go drops Authorization there too, this makes it certain.
+	// A redirect to another host or scheme gets none of the agent's
+	// headers, the key above all.
 	c := *client
-	c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		if next.URL.Host != via[0].URL.Host {
-			for k := range headers {
-				next.Header.Del(k)
-			}
-		}
-		return nil
-	}
+	c.CheckRedirect = redirectPolicy(sortedText(headers))
 	resp, err := c.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -347,14 +337,15 @@ func (a *Agent) ask(ctx context.Context, name string, cfg config.Agent, system, 
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return "", fmt.Errorf("agent %q: the response is not chat completions JSON: %s", name, clip(red.String(string(data)), 200, false))
 	}
-	var content string
-	if len(parsed.Choices) == 0 || json.Unmarshal(parsed.Choices[0].Message.Content, &content) != nil {
+	// A null content (a refusal, a tool call) leaves content nil.
+	var content *string
+	if len(parsed.Choices) == 0 || json.Unmarshal(parsed.Choices[0].Message.Content, &content) != nil || content == nil {
 		return "", fmt.Errorf("agent %q: the response has no text in choices[0].message.content", name)
 	}
-	if len(content) > a.MaxAnswer {
+	if len(*content) > a.MaxAnswer {
 		return "", fmt.Errorf("agent %q: the answer is over the %s limit", name, byteSize(int64(a.MaxAnswer)))
 	}
-	return content, nil
+	return *content, nil
 }
 
 // indentJSON writes v as JSON indented by two spaces.
@@ -383,19 +374,37 @@ func parseAnswer(text string) (any, error) {
 	return v, nil
 }
 
-// unfence returns what lies inside s when s is exactly one fenced block.
+// unfence returns what lies between the first and the last line of s when
+// the first is a fence (bare or json) and the last a bare fence. Only those
+// two lines count, so backticks inside the JSON do not matter.
 func unfence(s string) (string, bool) {
-	if !strings.HasPrefix(s, "```") || !strings.HasSuffix(s, "```") || len(s) < 6 {
+	first, rest, ok := strings.Cut(s, "\n")
+	if !ok {
 		return "", false
 	}
-	first, rest, ok := strings.Cut(s[3:len(s)-3], "\n")
-	if !ok || strings.Contains(rest, "```") {
+	i := strings.LastIndexByte(rest, '\n')
+	if i < 0 || strings.TrimSpace(rest[i+1:]) != "```" {
 		return "", false
 	}
-	if lang := strings.TrimSpace(first); lang != "" && !strings.EqualFold(lang, "json") {
+	lang, ok := strings.CutPrefix(strings.TrimSpace(first), "```")
+	if !ok || (lang != "" && !strings.EqualFold(lang, "json")) {
 		return "", false
 	}
-	return rest, true
+	return rest[:i+1], true
+}
+
+// tail is a writer that keeps the last max bytes written to it.
+type tail struct {
+	buf []byte
+	max int
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		t.buf = append(t.buf[:0], t.buf[over:]...)
+	}
+	return len(p), nil
 }
 
 // clip shortens s to n characters: the first n, or the last n when tail.

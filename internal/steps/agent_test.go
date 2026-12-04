@@ -339,7 +339,10 @@ func TestUnfence(t *testing.T) {
 		{"```\n[1]\n```", true, "[1]\n"},
 		{"```JSON\n{}\n```", true, "{}\n"},
 		{"```yaml\na: 1\n```", false, ""},
-		{"```json\n{}\n```\n```json\n{}\n```", false, ""},
+		{"```json\n{}\n```\n```json\n{}\n```", true, "{}\n```\n```json\n{}\n"},
+		{"```json\n{\"code\": \"```go\\nx\\n```\"}\n```", true, "{\"code\": \"```go\\nx\\n```\"}\n"},
+		{"```json\n{}", false, ""},
+		{"```json {}```", false, ""},
 		{"{}", false, ""},
 	}
 	for _, c := range cases {
@@ -347,5 +350,47 @@ func TestUnfence(t *testing.T) {
 		if ok != c.ok || got != c.want {
 			t.Errorf("unfence(%q) = %q, %v", c.in, got, ok)
 		}
+	}
+}
+
+// A redirect from https to http on the same host carries neither the key
+// nor the agent's headers.
+func TestAgentURLRedirectToHTTPDropsKey(t *testing.T) {
+	d := &downgrade{}
+	agents := map[string]config.Agent{"hop": {URL: "https://api.test/v1", Model: "m", APIKey: "llm_key", Headers: map[string]string{"X-Api-Key": "k"}}}
+	ctx := agentCtx(agents, secrets.Map{"llm_key": "sk-test-key-123456"})
+	a := &Agent{Client: &http.Client{Transport: d}, MaxAnswer: 1024, MaxBody: 4096}
+	if _, err := a.Run(ctx, map[string]any{"use": "hop", "prompt": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.got) != 2 || d.got[0].Header.Get("Authorization") == "" {
+		t.Fatalf("%d requests", len(d.got))
+	}
+	if h := d.got[1].Header; h.Get("Authorization") != "" || h.Get("X-Api-Key") != "" {
+		t.Errorf("the http request got %v", h)
+	}
+}
+
+// A null content, as an API gives for a refusal or a tool call, is no answer.
+func TestAgentURLNullContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":null}}]}`)
+	}))
+	defer srv.Close()
+	ctx := agentCtx(map[string]config.Agent{"a": {URL: srv.URL, Model: "m"}}, nil)
+	_, err := (&Agent{MaxAnswer: 1024, MaxBody: 4096}).Run(ctx, map[string]any{"use": "a", "prompt": "x"})
+	if err == nil || !strings.Contains(err.Error(), "no text in choices[0].message.content") {
+		t.Errorf("error %v", err)
+	}
+}
+
+// The error of a command agent ends with the real end of its standard
+// error, however much it wrote before.
+func TestAgentStderrTail(t *testing.T) {
+	skipOnWindows(t)
+	agents := map[string]config.Agent{"loud": shAgent(`cat >/dev/null; head -c 100000 /dev/zero | tr '\0' a >&2; echo THE-REAL-END >&2; exit 1`, nil)}
+	_, err := (&Agent{MaxAnswer: 1024}).Run(agentCtx(agents, nil), map[string]any{"use": "loud", "prompt": "x"})
+	if err == nil || !strings.HasSuffix(err.Error(), "THE-REAL-END") {
+		t.Errorf("error ends %q", err.Error()[max(0, len(err.Error())-40):])
 	}
 }
