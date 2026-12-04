@@ -18,7 +18,8 @@ rules.
 - **One brand color.** Cue yellow marks the one thing to act on (Re-run) and
   the mark. Everything else is neutral.
 - **Dense and technical.** Tables, payloads, durations. Borders, not shadows.
-- **Light and dark** from day one, following the system setting.
+- **Light and dark** from day one, following the system setting by default
+  with a choice in the header (system, light, or dark).
 - **Secrets never show,** in the UI, the CLI, logs or history.
 
 ## 2. Words
@@ -39,8 +40,10 @@ rules.
 
 ## 3. Color
 
-The tokens are the custom properties at the top of `onq.css`, a light set and
-a dark set under `prefers-color-scheme: dark`. The rules:
+The tokens are the custom properties at the top of `onq.css`: a light set on
+`:root` (forced with `:root[data-theme="light"]`), and a dark set under
+`:root[data-theme="dark"]` and `@media (prefers-color-scheme: dark)` when no
+`data-theme` attribute is set. The rules:
 
 - Surfaces: `surface-100` is the cool neutral page ground, `surface-panel`
   elevated containers (header bar, tables, step list, panels, login card),
@@ -101,8 +104,17 @@ The components are the maintainers' delivered set, in the middle part of
 `.problem`, `.empty`, `.redacted`). The rules they follow:
 
 - **Header (`.app-header`):** full-bleed `surface-panel` bar whose inner
-  `.app-header__inner` aligns to the `1200px` page frame, staying single-line
-  on desktop and `360px` mobile.
+  `.app-header__inner` aligns to the `1200px` page frame: mark, navigation
+  (`Workflows`, `Runs`, `Settings`, `Docs` opening in a new tab), and
+  right-aligned tools (the theme toggle form and `Log out`). Single-line on
+  desktop; on narrow screens (`<= 640px`, down to `360px`) the navigation
+  wraps onto a second scrollable row below the mark and tools so nothing
+  overflows.
+- **Settings page:** read-only overview of the running server, configured MCP
+  servers (commands and URLs with secrets shown by name only), and secret
+  names (never values), using a `.panel` key-value list (`.kv`) and standard
+  `.table-wrap` tables, naming the file to edit (`config.yaml` or `secrets`)
+  to change each item.
 - **Status pill (`.status`):** sentence-case word (`Running`, `Failed`,
   `Skipped`, and `OK` uppercase), `radius-md`, soft semantic tint
   (`*-surface`), 1px semantic border (`*-border`), and text plus status icon
@@ -146,8 +158,9 @@ The components are the maintainers' delivered set, in the middle part of
 - **Icons:** inline SVG from `internal/web/static/icons/`, `currentColor`,
   `aria-hidden`. By use: triggers `clock` (schedule), `webhook`, `refresh-cw`
   (poll), `play` (manual); steps `globe` (http), `terminal` (command), `plug`
-  (mcp), `circle-stop` (stop). An icon never carries meaning alone: a word or
-  an `aria-label` is always beside it.
+  (mcp), `circle-stop` (stop); theme `monitor` (system), `sun` (light),
+  `moon` (dark); navigation `external-link` (Docs). An icon never carries
+  meaning alone: a word or an `aria-label` is always beside it.
 - **Focus:** 2px `cue-text` ring on every focusable control, never removed.
   One `:focus-visible` rule covers every element; a test fails if the
   stylesheet removes or recolors an outline.
@@ -193,7 +206,8 @@ year.
 - **Logo: chosen, 2026-11-30.** The mark (`onq-mark.svg`, a cue square with
   a Q) sits inline in the header at 22px; `icon.svg` is the favicon. All the
   logo and app icon files are in `docs/assets/`.
-- **Light and dark: follow the system only in v1, decided on 2026-11-30**
-  (M5). No manual switch; a switch needs a stored preference and a control on
-  every page, and the system setting already says what the person wants.
+- **Light and dark: system, light, or dark.** Follows the system setting by
+  default, with a header control that posts to `/theme` and stores the choice
+  in the `onq_theme` cookie (`light` or `dark`; cleared for system). No
+  JavaScript is needed.
 - Components: re-sync the design system from code after M5.
