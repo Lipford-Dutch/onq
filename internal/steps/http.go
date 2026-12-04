@@ -136,21 +136,8 @@ func (h *HTTP) Run(ctx context.Context, raw any) (any, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	// A redirect to another host does not get the step's headers: Go drops
-	// Authorization and Cookie there, and an API key in any other header is
-	// as secret.
 	c := *client
-	c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		if next.URL.Host != via[0].URL.Host {
-			for _, k := range headerKeys {
-				next.Header.Del(k)
-			}
-		}
-		return nil
-	}
+	c.CheckRedirect = redirectPolicy(headerKeys)
 	client = &c
 	resp, err := client.Do(req)
 	if err != nil {
@@ -178,6 +165,25 @@ func (h *HTTP) Run(ctx context.Context, raw any) (any, error) {
 		return out, fmt.Errorf("status %s", resp.Status)
 	}
 	return out, nil
+}
+
+// redirectPolicy follows up to 10 redirects. A redirect to another host or
+// another scheme gets none of the headers named in keys: Go drops
+// Authorization and Cookie only for another host, an API key in any other
+// header is as secret, and a move from https to http would send them in
+// clear text.
+func redirectPolicy(keys []string) func(*http.Request, []*http.Request) error {
+	return func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if first := via[0].URL; next.URL.Host != first.Host || next.URL.Scheme != first.Scheme {
+			for _, k := range keys {
+				next.Header.Del(k)
+			}
+		}
+		return nil
+	}
 }
 
 // responseHeaders lower-cases names and joins repeated values with ", ".
