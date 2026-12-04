@@ -12,6 +12,18 @@ a person running OnQ can now do.
 - A settings page in the web UI shows how this OnQ is set up: the version,
   the data folder, the limits, the MCP servers and the names of the secrets,
   never a value.
+- A workflow step can ask an agent or a model you already have:
+  `agent: {use, prompt, input, system, json}` hands it a prompt and data, and
+  later steps read its `text`, or its parsed `json` with `json: true`. OnQ
+  still needs no model and ships none.
+- `agents` in `config.yaml` names the agents a step may ask: a program that
+  reads the prompt on standard input (such as `claude -p` or `codex exec -`),
+  or an OpenAI-compatible API with `url`, `model` and an optional `api_key`
+  secret. `onq agents list` shows them, and `onq validate` refuses a step
+  whose agent is not configured.
+- An agent step times out after five minutes unless it sets its own
+  `timeout`.
+- A redirect from https to http no longer carries an `http` step's headers.
 
 ## 0.1.0 (2026-12-03)
 

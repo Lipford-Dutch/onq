@@ -59,7 +59,7 @@ Rules this gives the format (M1):
 | 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1, done | M4 | The connector story. Servers in `config.yaml`; `onq mcp list` |
 | 12 | Web UI: workflows, runs, a run's steps, re-run | v1, done | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests. Differs from the draft: a workflow can also be fired by hand from its page, and beyond loopback a login is required (§9.10) |
 | 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1, done | M6 | Built (2026-11-30). Differs from the draft: archives are `.tar.gz` for Linux and macOS only, built by `scripts/build-release.sh`; the Docker image has no shell, so `command` steps need `--build-arg RUNTIME=alpine:3.22`; the systemd unit leaves out `ProtectSystem=strict` and `MemoryDenyWriteExecute`, which break command steps |
-| 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | v0.2 | M10 | Optional, never required; see §9 and §11.5 |
+| 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | v0.2, done | M10 | Optional, never required; see §9 and §11.5 |
 | 15 | Own MCP server so an agent can list, validate, write, run and read runs | v0.2 | M9 | Over stdio and on `serve`; §11.4 |
 | 16 | Loops over a list, parallel branches | Later | | |
 | 17 | Triggers: new mail (IMAP), file change, RSS | Later | | Poll covers RSS crudely in v1 |
@@ -193,6 +193,7 @@ onq show <run-id> [--json]      one run and its steps
 onq rerun <run-id>
 onq secrets set|list|rm <name>
 onq mcp list [<server>] [--json]   MCP servers in config.yaml, or one server's tools
+onq agents list [--json]        the agents in config.yaml (v0.2)
 onq version
 
 POST /hooks/<path>                 webhook trigger (outside the login and the form checks)

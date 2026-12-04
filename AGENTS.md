@@ -38,6 +38,11 @@ and roles). Issues #23 to #27 are M7 to M11.
 M7 built: the theme choice (`POST /theme`, the `onq_theme` cookie,
 `data-theme`), `docs_url` and the `Docs` link, and the read-only
 `GET /settings` page fed by `web.Settings`.
+M10 built: the `agent` step (`internal/steps/agent.go`) and `agents` in
+`config.yaml` (`internal/config/agent.go`), found in the run's context
+(`steps.WithAgents`) like the MCP manager. The engine puts the run's secrets
+in the context (`secrets.WithStore`), and a kind may set its own default
+timeout (`steps.DefaultTimeouter`). `onq agents list`.
 Last touched 2026-12-03.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
