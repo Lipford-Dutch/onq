@@ -29,12 +29,17 @@ Each validates. `command-fails`, `retry-fails`, `secret-echo` and
   FORMAT.md example.
 - `webhook-mcp.yaml`: webhook; an `mcp` tool call, then a POST of its text.
   FORMAT.md example. Its server is in `config/mcp-servers.yaml`.
+- `webhook-agent.yaml`: webhook; an `agent` step with `system`, `input` and
+  `json`, then a POST when its answer says so. FORMAT.md example. Its agent
+  is in `config/agents.yaml`.
 
 ## config
 
-- `mcp-servers.yaml`: the `config.yaml` the valid fixtures need (the
-  servers `webhook-mcp.yaml` names). FORMAT.md example; the tests and the
-  acceptance copy it into the data folder.
+- `mcp-servers.yaml`: the MCP servers the valid fixtures need (the
+  servers `webhook-mcp.yaml` names). FORMAT.md example.
+- `agents.yaml`: the agents the valid fixtures need (`webhook-agent.yaml`
+  names one). FORMAT.md example. The tests and the acceptance join the two
+  into the data folder's `config.yaml`.
 
 ## workflows/mcp
 
@@ -57,3 +62,4 @@ prints for each; rewrite the goldens with `go test ./internal/cli -update`.
   `early-stop` in that order, under the fixed test clock the tests and the acceptance set;
   the text ones with local time in UTC.
 - `mcp-list-fake.json`: `onq mcp list fake --json` against `fakemcp`.
+- `agents-list.json`: `onq agents list --json` with `config/agents.yaml`.

@@ -1,6 +1,6 @@
 # Examples
 
-Eight workflows to copy, from the [`examples` folder](https://github.com/Lipford-Dutch/onq/tree/main/examples) of the repository. Each file's header says what it does, what it needs and how to try it in one command.
+Nine workflows to copy, from the [`examples` folder](https://github.com/Lipford-Dutch/onq/tree/main/examples) of the repository. Each file's header says what it does, what it needs and how to try it in one command.
 
 ## Backup workflows
 
@@ -58,6 +58,14 @@ Eight workflows to copy, from the [`examples` folder](https://github.com/Lipford
 --8<-- "examples/site-uptime.yaml"
 ```
 
+## Support triage
+
+`examples/support-triage.yaml`
+
+```yaml
+--8<-- "examples/support-triage.yaml"
+```
+
 ## Weather alert
 
 `examples/weather-alert.yaml`
@@ -72,4 +80,12 @@ Eight workflows to copy, from the [`examples` folder](https://github.com/Lipford
 
 ```yaml
 --8<-- "examples/config/config.yaml"
+```
+
+## The agents' config
+
+`examples/config/agents.yaml`
+
+```yaml
+--8<-- "examples/config/agents.yaml"
 ```

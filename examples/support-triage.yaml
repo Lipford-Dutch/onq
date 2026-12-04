@@ -1,0 +1,34 @@
+# Support triage: a model reads each support email posted to the webhook,
+# answers in JSON whether it is urgent and what it says, and a command
+# prints the urgent ones (swap it for an http step that posts to chat).
+# The agent is one you already have, named in config.yaml in the data folder:
+#
+#   agents:
+#     local:
+#       url: http://127.0.0.1:11434/v1
+#       model: llama3.2
+#
+# examples/config/agents.yaml holds that snippet and others (claude -p,
+# codex exec, a hosted API). `onq agents list` shows the ones you have.
+# Triggers: webhook. Steps: agent, command.
+#
+# Needs: an agent in config.yaml, here a local OpenAI-compatible server such as Ollama with llama3.2
+# Try it: onq run examples/support-triage.yaml --payload examples/payloads/support-triage.json
+name: Support triage
+on:
+  webhook:
+    path: /hooks/support
+steps:
+  - name: triage
+    agent:
+      use: local
+      system: You sort support email for a small team. You answer with JSON only.
+      prompt: >-
+        Is this email urgent? Answer {"urgent": true or false,
+        "summary": "one sentence"}.
+      input: ${trigger.body}
+      json: true
+  - name: alert
+    if: ${steps.triage.json.urgent == true}
+    command:
+      argv: [echo, "urgent: ${steps.triage.json.summary}"]

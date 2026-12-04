@@ -212,6 +212,70 @@ run mcp-echo: ok in 3.05s (onq show 4)
 instead of a `command`, with `headers` that may hold `${secrets.<name>}`;
 FORMAT.md has the whole table. Config changes need a restart of `onq serve`.
 
+## Connect an agent
+
+OnQ needs no agent and ships none: nothing in it calls a model unless a
+workflow has an `agent` step. When you want one, an `agent` step hands a
+prompt, and data, to an agent or a model you already have, and later steps
+use its answer. Name what you have under `agents` in `config.yaml` in the
+data folder. An agent is one of two kinds:
+
+- a `command`: a program that reads the prompt on standard input and prints
+  the answer, such as `claude -p` (Claude Code) or `codex exec -` (Codex);
+- a `url`: an OpenAI-compatible API, with its `model`, such as a local
+  Ollama or llama.cpp server or a hosted service. Its key, if it needs one,
+  is a secret: `onq secrets set openai_key`, then `api_key: openai_key`.
+
+<!-- config: examples/config/agents.yaml -->
+```yaml
+# The agents block that examples/support-triage.yaml needs, with one agent
+# of each kind OnQ can ask. Copy it into the config.yaml in your data
+# folder and keep the ones you have; the example uses local.
+agents:
+  # Claude Code: with -p it reads the prompt on standard input and prints the answer.
+  claude:
+    command: [claude, -p]
+  # Codex: exec reads the prompt on standard input when it is given "-".
+  codex:
+    command: [codex, exec, --skip-git-repo-check, "-"]
+  # An OpenAI-compatible server on this machine, such as Ollama.
+  local:
+    url: http://127.0.0.1:11434/v1
+    model: llama3.2
+  # A hosted API. The key is a secret: onq secrets set openai_key
+  hosted:
+    url: https://api.openai.com/v1
+    model: gpt-4o-mini
+    api_key: openai_key
+```
+
+Then copy `examples/support-triage.yaml` into the `workflows` folder and
+try it with whichever agent you have, by changing its `use`:
+
+```text
+$ onq agents list
+AGENT   KIND     RUNS                                MODEL
+claude  command  claude -p                           -
+codex   command  codex exec --skip-git-repo-check -  -
+hosted  url      https://api.openai.com/v1           gpt-4o-mini
+local   url      http://127.0.0.1:11434/v1           llama3.2
+$ onq validate support-triage      # checks that the agent is named; asks nothing
+support-triage.yaml: ok
+$ onq run support-triage --payload examples/payloads/support-triage.json
+ok       triage  2.41s
+ok       alert   0.00s
+run support-triage: ok in 2.41s (onq show 1)
+```
+
+A `command` agent runs as the user OnQ runs as, with that user's login to
+the tool, and an agent such as Claude Code or Codex can act on the machine
+as far as its own settings allow. Give it the permissions you would give a
+`command` step. An agent step's answers are kept in the run history like
+any step's output. Config changes need a restart of `onq serve`.
+
+[AGENTS-GUIDE.md](AGENTS-GUIDE.md) says when a workflow is better off with
+an agent step and when a plain step does the job.
+
 ## The web UI
 
 `onq serve` also serves a web UI on the same address, at

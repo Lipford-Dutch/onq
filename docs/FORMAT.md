@@ -178,8 +178,8 @@ Every step is a map with a `name`, exactly one kind key, and optionally
 | `name` | yes | Lowercase letters, digits and `_`, starting with a letter: `post_message`. Unique in the file. Later steps read this step's output as `steps.<name>`. |
 | `if` | no | One expression that gives true or false, like `${steps.check.exit_code != 0}`. When it is false the step is skipped. `true` and `false` are allowed too. |
 | `retry` | no | `{attempts: 3, delay: 10s}`: try up to `attempts` times in all. See Retries and timeouts. Default: one attempt. |
-| `timeout` | no | A duration one attempt may take; past it the attempt is stopped and fails. Default `10m`. |
-| `http`, `command`, `mcp` or `stop` | one of them | The kind of step and its settings, below. |
+| `timeout` | no | A duration one attempt may take; past it the attempt is stopped and fails. Default `10m`, and `5m` for an `agent` step. |
+| `http`, `command`, `mcp`, `agent` or `stop` | one of them | The kind of step and its settings, below. |
 
 ### `http`: send one request
 
@@ -273,6 +273,51 @@ call. A failed attempt is tried again as the step's `retry` says. When an
 attempt is stopped (its `timeout`, or the run being stopped), a server it was
 waiting on over stdio is stopped too, and the next attempt starts a fresh one.
 
+### `agent`: ask an agent or a model
+
+Hands a prompt, and data if you give it, to an agent or a model you already
+have, named in `config.yaml` (see Agents below), and gives its answer to the
+steps after it. OnQ needs no agent and ships none; a workflow without an
+`agent` step never calls one.
+
+| Input | Required | What it is |
+|---|---|---|
+| `use` | yes | The agent's name under `agents` in `config.yaml`. Written out, not an expression. |
+| `prompt` | yes | What to ask, as text. Expressions are allowed. |
+| `input` | no | Any value, appended to the prompt as JSON: the prompt, a blank line, then the value indented by two spaces. |
+| `system` | no | A system prompt, as text. A `command` agent gets it before the prompt, with a blank line between. |
+| `json` | no | `true` asks for an answer in JSON and parses it into the `json` output. Written out, not an expression. |
+
+| Output | Type | What it is |
+|---|---|---|
+| `text` | text | The answer, with whitespace at its end trimmed. |
+| `json` | any | With `json: true`, the answer parsed: `steps.triage.json.urgent`. Otherwise null. |
+
+With `json: true` an answer that is not JSON fails the step, and the error
+quotes its first 200 characters. An answer wrapped in one fenced block
+(` ```json ` on the first line, ` ``` ` on the last) is read from inside
+the fence. A `url` agent is also asked for a JSON object
+(`response_format: {"type": "json_object"}`).
+
+A `command` agent runs the way a `command` step's `argv` does: no shell,
+the arguments exactly as written. The prompt goes to its standard input,
+and what it prints on standard output is the answer. An exit code other
+than 0 fails the step, with the end of what it printed on standard error
+in the error; an answer over 1 MiB fails it too. A cancelled or timed-out
+step kills the program and everything it started.
+
+A `url` agent is sent one `POST` to `<url>/chat/completions` with the
+`model` and the messages (the `system` prompt, when given, then the
+prompt), and the answer is `choices[0].message.content`. A status outside
+200 to 299 fails the step, with the status and the start of the response
+in the error. Redirects are followed, as an `http` step's are; a redirect
+to another host is sent without the key or the agent's `headers`.
+
+The step's default `timeout` is `5m`; set `timeout` on the step for an
+agent that thinks longer. `retry` works as for any step. Prompts, answers
+and errors are stored in the run history and pass through redaction like
+any step's input and output, so a secret an agent echoes back is hidden.
+
 ### `stop`: end the run early, as a success
 
 `stop` takes the reason as text and gives the output `reason`. Put an `if`
@@ -296,7 +341,8 @@ waits 2s, 4s, 8s between the four tries
   a `command` exit code other than 0 (unless `allow_failure`), an error, or
   the `timeout`.
 - `timeout` applies to each try. When it passes, the step is stopped (a
-  `command` and every process it started are killed) and the try counts as
+  `command` or a `command` agent and every process it started are killed)
+  and the try counts as
   failed with `timed out after 30s`.
 - An `if` that cannot be worked out, or an expression in the step's
   settings that fails, is not retried: it would fail the same way again.
@@ -335,8 +381,8 @@ Names, the same in every field of every step:
 that a step it reads exists and comes earlier, that the output it reads
 exists, that a secret is defined, and types it can know (an `http` step's
 `status` is a number; `stdout` is text). What it cannot know: fields inside
-`trigger`, and fields under an `http` step's `body`, because they depend on
-what arrives. A mistake there fails the step when the run gets to it, with
+`trigger`, and fields under an `http` step's `body` or an `agent` step's
+`json`, because they depend on what arrives. A mistake there fails the step when the run gets to it, with
 the expression in the message.
 
 A step that was skipped has no output. A later step that reads it fails;
@@ -424,6 +470,45 @@ that the secrets it uses are defined. `onq validate --online` also connects
 to each server and checks that the tool exists and that the arguments match
 its input schema: every required argument is there, none is unknown when the
 schema allows no others, and the types it can know before a run agree.
+
+## Agents
+
+`config.yaml` in the data folder names the agents `agent` steps may ask,
+under `agents`. None is configured by default. Each has a name (lowercase
+letters, digits and `_`, starting with a letter) and is one of two kinds:
+
+| Key | For | What it is |
+|---|---|---|
+| `command` | command | A list: a program that reads the prompt on standard input and prints the answer, then its arguments, like `[claude, -p]`. |
+| `env` | command | A map of variable name to text, added to its environment. Like a `command` step, it does not inherit the `ONQ_SECRET_*` variables. |
+| `url` | url | The base address of an OpenAI-compatible API, like `http://127.0.0.1:11434/v1`; the step posts to `<url>/chat/completions`. |
+| `model` | url | The model to ask. Required with `url`. |
+| `api_key` | url | The name of a secret, sent as `Authorization: Bearer <value>`. Write the secret's name (`openai_key`), never the key. |
+| `headers` | url | A map of header name to text, sent with the request. |
+
+`command`, `env`, `url` and `headers` values may use a secret as
+`${secrets.<name>}`, and nothing else in `${...}`.
+
+<!-- config: testdata/config/agents.yaml -->
+```yaml
+agents:
+  claude:
+    command: [claude, -p]
+  local:
+    url: http://127.0.0.1:11434/v1
+    model: llama3.2
+  hosted:
+    url: https://api.openai.com/v1
+    model: gpt-4o-mini
+    api_key: openai_key
+```
+
+`onq agents list` lists the agents with their kind and the program, or the
+address and model; with `--json` too. It never shows a secret's value.
+
+`onq validate` checks that each `agent` step's `use` names an agent in
+`config.yaml`, and lists the ones that are. Only the name is checked;
+nothing is started or contacted.
 
 ## Runs
 
@@ -682,6 +767,38 @@ steps:
       url: ${secrets.chat_webhook}
       json:
         text: "Filed: ${steps.file_issue.text}"
+```
+
+### A webhook that asks an agent
+
+A support email arrives at `/hooks/support`; the `local` agent from the
+config above reads it and answers in JSON, and chat hears about the urgent
+ones.
+
+<!-- fixture: testdata/workflows/valid/webhook-agent.yaml -->
+```yaml
+name: Triage support email
+on:
+  webhook:
+    path: /hooks/support
+steps:
+  - name: triage
+    agent:
+      use: local
+      system: You sort support email for a small team.
+      prompt: >-
+        Read this email and answer with JSON only:
+        {"urgent": true or false, "summary": "one sentence"}.
+      input: ${trigger.body}
+      json: true
+    timeout: 2m
+  - name: alert
+    if: ${steps.triage.json.urgent == true}
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "Urgent: ${steps.triage.json.summary}"
 ```
 
 More in `testdata/workflows/valid/`: a form body with `retry` and `timeout`

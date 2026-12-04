@@ -12,7 +12,7 @@ a data folder (`onq init <dir>`, then `export ONQ_DATA=<dir>`). Add
 ## The loop
 
 1. **Read FORMAT.md.** One trigger under `on` (`schedule`, `webhook` or
-   `poll`), then `steps` of kind `http`, `command`, `mcp` or `stop`. Values
+   `poll`), then `steps` of kind `http`, `command`, `mcp`, `agent` or `stop`. Values
    pass between steps by name: `${steps.lookup.body.name}`. Copy the nearest
    file in [`examples/`](https://github.com/Lipford-Dutch/onq/tree/main/examples) rather than starting from nothing.
 2. **Write the file** to `$ONQ_DATA/workflows/<slug>.yaml`. The slug is the
@@ -80,7 +80,21 @@ newest first, and `onq list --json` lists
 
 Outputs you can use in later steps: `http` gives `status`, `ok`, `headers`
 and `body`; `command` gives `exit_code`, `stdout` and `stderr`; `mcp` gives
-`text`, `content`, `structured` and `is_error`.
+`text`, `content`, `structured` and `is_error`; `agent` gives `text`, and
+`json` with `json: true`.
+
+## An agent step or a plain step
+
+An `agent` step asks a model or an agent the person already has (named
+under `agents` in `config.yaml`; `onq agents list` shows them) and costs
+time, and often money, on every run. Use it only for what needs judgment
+on words: sorting or summing up free text, pulling fields out of an email,
+drafting a reply. Use `json: true` and an `if` on `steps.<name>.json` when
+a later step acts on the answer. Anything a rule can decide (a status code,
+a number over a limit, a field that is set, a date) is an `if` with an
+expression, and a call to a known API is an `http` or `mcp` step: they are
+fast, free and give the same answer every time. Never add an agent the
+person has not configured; if `onq validate` says none is, tell them.
 
 ## Three requests
 
