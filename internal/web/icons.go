@@ -47,7 +47,7 @@ var markSVG = func() template.HTML {
 
 // Icons by use: trigger kinds, step kinds and run statuses.
 var (
-	triggerIcons = map[string]string{"schedule": "clock", "webhook": "webhook", "poll": "refresh-cw", "manual": "play"}
+	triggerIcons = map[string]string{"schedule": "clock", "webhook": "webhook", "poll": "refresh-cw", "manual": "play", "mcp": "plug"}
 	kindIcons    = map[string]string{"http": "globe", "command": "terminal", "mcp": "plug", "stop": "circle-stop"}
 	statusIcons  = map[string]string{"running": "loader", "ok": "circle-check", "failed": "circle-x", "skipped": "circle-slash"}
 )
