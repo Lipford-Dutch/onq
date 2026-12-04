@@ -47,6 +47,8 @@ func TestAgentErrors(t *testing.T) {
 		{"agents:\n  a:\n    url: http://x\n    model: m\n    api_key: \"${secrets.k}\"\n", "agents.a.api_key: names a secret; write k, not ${secrets.k}"},
 		{"agents:\n  a:\n    url: http://x\n    model: m\n    api_key: sk-abc123\n", "agents.a.api_key: must be the name of a secret"},
 		{"agents:\n  a:\n    url: http://x\n    model: m\n    timeout: 3s\n", "timeout"},
+		{"agents:\n  a:\n    url: http://x\n    model: m\n    api_key: k\n    headers: {authorization: \"Bearer x\"}\n", "agents.a.headers.authorization: api_key sends the Authorization header; use api_key or the header, not both"},
+		{"agents:\n  a:\n    url: http://x\n    model: m\n    api_key: k\n    headers: {AUTHORIZATION: x}\n", "agents.a.headers.AUTHORIZATION: api_key sends"},
 		{"agents:\n  a: [x]\n", "line 2"},
 	}
 	for _, c := range cases {

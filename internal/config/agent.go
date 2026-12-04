@@ -28,20 +28,6 @@ func (a Agent) Kind() string {
 	return "command"
 }
 
-// Values returns every setting that may hold ${secrets.<name>}.
-func (a Agent) Values() []string {
-	var v []string
-	v = append(v, a.Command...)
-	for _, k := range sortedKeys(a.Env) {
-		v = append(v, a.Env[k])
-	}
-	v = append(v, a.URL)
-	for _, k := range sortedKeys(a.Headers) {
-		v = append(v, a.Headers[k])
-	}
-	return v
-}
-
 // checkAgents returns the first problem in the agents section.
 func checkAgents(agents map[string]Agent) error {
 	names := make([]string, 0, len(agents))
@@ -90,6 +76,9 @@ func checkAgent(name string, a Agent) error {
 	}
 	add(at+".url", a.URL)
 	for _, k := range sortedKeys(a.Headers) {
+		if a.APIKey != "" && strings.EqualFold(k, "Authorization") {
+			return fmt.Errorf("%s.headers.%s: api_key sends the Authorization header; use api_key or the header, not both", at, k)
+		}
 		add(at+".headers."+k, a.Headers[k])
 	}
 	for i, v := range values {
