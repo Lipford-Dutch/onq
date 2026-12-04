@@ -117,11 +117,12 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	mcpMode := "off"
 	if tok, _ := sec.Get(mcpToken); tok != "" {
 		mcpMode = "on"
-		mcpHandler = mcpserver.NewHTTPHandler(&mcpserver.ServedBackend{
-			DB: db, Service: svc, MCPServers: cfg.MCPServers,
-		}, mcpserver.HTTPOptions{
-			Token: tok, TrustProxy: cfg.TrustProxy, Version: c.Env.Version,
-		})
+		mcpHandler = mcpserver.NewHTTPHandler(
+			mcpserver.NewServedBackend(db, svc, cfg.MCPServers),
+			mcpserver.HTTPOptions{
+				Token: tok, TrustProxy: cfg.TrustProxy, Version: c.Env.Version,
+			},
+		)
 	}
 	srv := &http.Server{Handler: newMux(svc, c.Env.Version, ui, mcpHandler), ReadHeaderTimeout: 10 * time.Second}
 	svc.Start()

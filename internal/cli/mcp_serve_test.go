@@ -99,6 +99,62 @@ steps:
 	}
 }
 
+// TestMCPServeStdioWaitsForInFlightRun checks that closing stdin mid-run
+// does not cancel the running workflow: `onq mcp serve` waits for it to
+// finish and the run ends `ok` in history.
+func TestMCPServeStdioWaitsForInFlightRun(t *testing.T) {
+	skipWithoutShell(t)
+	data := t.TempDir()
+	wfDir := filepath.Join(data, "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "started")
+	slow := "name: Slow\non:\n  webhook:\n    path: /hooks/slow\nsteps:\n  - name: wait\n    command:\n      shell: touch " + marker + " && sleep 0.3 && echo done\n"
+	if err := os.WriteFile(filepath.Join(wfDir, "slow.yaml"), []byte(slow), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	var stdout, stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() {
+		env := testEnv(nil, &stderr)
+		env.Stdin = inR
+		env.Stdout = &stdout
+		done <- Run([]string{"--data", data, "mcp", "serve"}, env)
+	}()
+
+	// Initialize and fire run_workflow, then close stdin as soon as the step starts.
+	frames := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_workflow","arguments":{"slug":"slow"}}}`,
+	}
+	for _, f := range frames {
+		if _, err := io.WriteString(inW, f+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "slow step to start", func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	})
+	// Close stdin while the step is mid-sleep.
+	inW.Close()
+
+	if code := <-done; code != exit.OK {
+		t.Fatalf("mcp serve exited %d: %s", code, stderr.String())
+	}
+	code, out, errOut := runEnv(t, nil, "--data", data, "runs", "--json")
+	if code != exit.OK {
+		t.Fatalf("runs exited %d: %s", code, errOut)
+	}
+	if !strings.Contains(out, `"workflow":"slow"`) || !strings.Contains(out, `"status":"ok"`) || !strings.Contains(out, `"trigger":"mcp"`) {
+		t.Fatalf("expected slow run to finish ok in history, got: %s", out)
+	}
+}
+
 type bearerRT struct{ token string }
 
 func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {

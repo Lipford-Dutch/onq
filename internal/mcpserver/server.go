@@ -196,7 +196,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "read_workflow",
-		Description: "Read a workflow file's YAML text and its SHA-256 hash by slug.",
+		Description: "Read a workflow file's YAML text and its SHA-256 hash by slug. Any literal secret values in the file are hidden in the returned text.",
 	}, func(_ context.Context, _ *sdk.CallToolRequest, in readWorkflowInput) (*sdk.CallToolResult, readWorkflowOutput, error) {
 		f, err := b.Files().Read(in.Slug)
 		if err != nil {
@@ -413,6 +413,9 @@ func friendlyFileError(slug string, err error) error {
 	var inv *wfiles.InvalidError
 	if errors.As(err, &inv) {
 		return errors.New(inv.Error())
+	}
+	if errors.Is(err, wfiles.ErrConflict) {
+		return fmt.Errorf("workflow %q changed on disk since it was read; read it again with read_workflow before writing", slug)
 	}
 	if errors.Is(err, wfiles.ErrNotFound) {
 		return fmt.Errorf("no workflow %q; list_workflows lists the workflows there are", slug)

@@ -206,19 +206,22 @@ func runMCPServe(c *Context) int {
 	if _, code := c.Secrets(); code != exit.OK {
 		return code
 	}
-	backend := &mcpserver.FolderBackend{
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	backend := mcpserver.NewFolderBackend(mcpserver.FolderOptions{
 		DataDir:     c.DataDir(),
 		LoadSecrets: c.loadSecrets,
 		Clock:       c.clock(),
-	}
+		RunContext:  ctx,
+	})
 	srv := mcpserver.NewServer(backend, c.Env.Version)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	transport := &sdk.IOTransport{
 		Reader: io.NopCloser(c.Env.Stdin),
 		Writer: nopWriteCloser{c.Env.Stdout},
 	}
-	if err := srv.Run(ctx, transport); err != nil && !errors.Is(err, context.Canceled) {
+	err := srv.Run(ctx, transport)
+	backend.Wait()
+	if err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(c.Env.Stderr, "onq: mcp serve: %v\n", err)
 		return exit.Error
 	}

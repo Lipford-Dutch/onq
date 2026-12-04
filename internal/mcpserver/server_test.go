@@ -105,12 +105,12 @@ func TestAllToolsInProcess(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(data, "workflows"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	b := &FolderBackend{
+	b := NewFolderBackend(FolderOptions{
 		DataDir: data,
 		LoadSecrets: func() (secrets.Store, error) {
 			return secrets.Map{}, nil
 		},
-	}
+	})
 	cs := connectInMemory(t, b)
 
 	// Verify all 9 expected tools are advertised.
@@ -163,9 +163,14 @@ func TestAllToolsInProcess(t *testing.T) {
 	if written.Slug != "greet" || written.Hash == "" {
 		t.Fatalf("write_workflow = %+v", written)
 	}
-	// Stale expected_hash refused as tool error.
+	// Stale expected_hash refused as a single non-repeating tool error hinting read_workflow.
 	if res := callTool(t, cs, "write_workflow", map[string]any{"slug": "greet", "text": greetYAMLv2, "expected_hash": "deadbeef"}); !res.IsError {
 		t.Errorf("write_workflow stale hash should return tool error")
+	} else {
+		msg := toolText(res)
+		if strings.Count(msg, "changed on disk") != 1 || !strings.Contains(msg, "read_workflow") {
+			t.Errorf("stale hash error = %q", msg)
+		}
 	}
 
 	// 4. read_workflow: happy and unknown slug error.
@@ -243,29 +248,43 @@ func TestReadRunRedactsSecret(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(data, "workflows"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	const secretVal = "super-secret-value-9942"
-	wf := `name: Leak
+	const secretVal = "late-secret-value-9942"
+	wf := `name: Plaintext then secret
 on:
   webhook:
     path: /hooks/leak
 steps:
   - name: leak
     command:
-      shell: echo "leaked $V"
-      env:
-        V: ${secrets.planted}
+      argv: [echo, "value ` + secretVal + `"]
 `
-	b := &FolderBackend{
+	var secMu sync.RWMutex
+	curSecrets := secrets.Map{}
+	b := NewFolderBackend(FolderOptions{
 		DataDir: data,
 		LoadSecrets: func() (secrets.Store, error) {
-			return secrets.Map{"planted": secretVal}, nil
+			secMu.RLock()
+			defer secMu.RUnlock()
+			cp := secrets.Map{}
+			for k, v := range curSecrets {
+				cp[k] = v
+			}
+			return cp, nil
 		},
-	}
+	})
 	cs := connectInMemory(t, b)
 	var written writeWorkflowOutput
 	decodeResult(t, callTool(t, cs, "write_workflow", map[string]any{"slug": "leak", "text": wf}), &written)
+
+	// Run while the value is NOT yet a secret, so SQLite history stores it verbatim.
 	var runRes RunResult
 	decodeResult(t, callTool(t, cs, "run_workflow", map[string]any{"slug": "leak"}), &runRes)
+
+	// Now register the value as a secret; read_run must re-redact it.
+	secMu.Lock()
+	curSecrets["planted"] = secretVal
+	secMu.Unlock()
+
 	res := callTool(t, cs, "read_run", map[string]any{"id": runRes.RunID})
 	raw := toolText(res)
 	if strings.Contains(raw, secretVal) {
@@ -273,6 +292,161 @@ steps:
 	}
 	if !strings.Contains(raw, "•••• ${secrets.planted}") {
 		t.Errorf("redacted placeholder missing in read_run: %s", raw)
+	}
+}
+
+func TestWriteAndValidateRefuseRedactionMark(t *testing.T) {
+	data := t.TempDir()
+	wfDir := filepath.Join(data, "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const litSecret = "literal-token-776655"
+	orig := "name: Literal\non:\n  webhook:\n    path: /hooks/lit\nsteps:\n  - name: say\n    command:\n      argv: [echo, \"" + litSecret + "\"]\n"
+	path := filepath.Join(wfDir, "lit.yaml")
+	if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := NewFolderBackend(FolderOptions{
+		DataDir: data,
+		LoadSecrets: func() (secrets.Store, error) {
+			return secrets.Map{"tok": litSecret}, nil
+		},
+	})
+	cs := connectInMemory(t, b)
+
+	// read_workflow hides the literal secret.
+	var read readWorkflowOutput
+	decodeResult(t, callTool(t, cs, "read_workflow", map[string]any{"slug": "lit"}), &read)
+	if strings.Contains(read.Text, litSecret) || !strings.Contains(read.Text, "•••• ${secrets.tok}") {
+		t.Fatalf("read_workflow text = %q", read.Text)
+	}
+
+	// validate_workflow refuses the redacted text.
+	var val validateWorkflowOutput
+	decodeResult(t, callTool(t, cs, "validate_workflow", map[string]any{"slug": "lit", "text": read.Text}), &val)
+	if val.OK || len(val.Messages) == 0 || !strings.Contains(val.Messages[0], "${secrets.<name>}") {
+		t.Fatalf("validate_workflow redacted = %+v", val)
+	}
+
+	// write_workflow with the redacted text and matching hash refuses and leaves disk untouched.
+	errRes := callTool(t, cs, "write_workflow", map[string]any{
+		"slug":          "lit",
+		"text":          read.Text,
+		"expected_hash": read.Hash,
+	})
+	if !errRes.IsError || !strings.Contains(toolText(errRes), "${secrets.<name>}") {
+		t.Fatalf("write_workflow redacted: isError=%v text=%q", errRes.IsError, toolText(errRes))
+	}
+	disk, _ := os.ReadFile(path)
+	if string(disk) != orig {
+		t.Fatalf("disk file was modified:\ngot:  %q\nwant: %q", disk, orig)
+	}
+}
+
+func TestLegacyWorkflowSlugs(t *testing.T) {
+	for _, mode := range []string{"folder", "served"} {
+		t.Run(mode, func(t *testing.T) {
+			data := t.TempDir()
+			wfDir := filepath.Join(data, "workflows")
+			os.MkdirAll(wfDir, 0o755)
+			for _, slug := range []string{"My Flow", "v1.2"} {
+				if err := os.WriteFile(filepath.Join(wfDir, slug+".yaml"), []byte(greetYAML), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var b Backend
+			if mode == "folder" {
+				b = NewFolderBackend(FolderOptions{DataDir: data})
+			} else {
+				db, err := store.Open(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { db.Close() })
+				svc := triggers.New(triggers.Options{Dir: wfDir, DB: db, Secrets: secrets.Map{}, ScanEvery: time.Hour})
+				svc.Start()
+				t.Cleanup(func() { svc.Stop(5 * time.Second) })
+				b = NewServedBackend(db, svc, nil)
+			}
+			cs := connectInMemory(t, b)
+
+			var lw listWorkflowsOutput
+			decodeResult(t, callTool(t, cs, "list_workflows", nil), &lw)
+			if len(lw.Workflows) != 2 {
+				t.Fatalf("list_workflows = %+v, want 2", lw.Workflows)
+			}
+
+			for _, slug := range []string{"My Flow", "v1.2"} {
+				var r readWorkflowOutput
+				decodeResult(t, callTool(t, cs, "read_workflow", map[string]any{"slug": slug}), &r)
+				if r.Text != greetYAML {
+					t.Fatalf("read %q = %q", slug, r.Text)
+				}
+				var w writeWorkflowOutput
+				decodeResult(t, callTool(t, cs, "write_workflow", map[string]any{"slug": slug, "text": greetYAMLv2, "expected_hash": r.Hash}), &w)
+				var runRes RunResult
+				decodeResult(t, callTool(t, cs, "run_workflow", map[string]any{"slug": slug, "payload": map[string]any{"body": map[string]any{"name": "Ada"}}}), &runRes)
+				if mode == "served" {
+					waitRunOK(t, cs, runRes.RunID, "hello v2 Ada")
+				} else if runRes.Status != "ok" {
+					t.Fatalf("run %q = %+v", slug, runRes)
+				}
+				var del deleteWorkflowOutput
+				decodeResult(t, callTool(t, cs, "delete_workflow", map[string]any{"slug": slug}), &del)
+				// Creating a NEW file with a legacy name must still be refused.
+				if res := callTool(t, cs, "write_workflow", map[string]any{"slug": slug, "text": greetYAML}); !res.IsError {
+					t.Errorf("creating new %q should be refused", slug)
+				}
+			}
+		})
+	}
+}
+
+func TestConcurrentToolCallsRace(t *testing.T) {
+	data := t.TempDir()
+	wfDir := filepath.Join(data, "workflows")
+	os.MkdirAll(wfDir, 0o755)
+	os.WriteFile(filepath.Join(wfDir, "greet.yaml"), []byte(greetYAML), 0o644)
+
+	db, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := triggers.New(triggers.Options{Dir: wfDir, DB: db, Secrets: secrets.Map{}, ScanEvery: time.Hour})
+	svc.Start()
+	defer svc.Stop(5 * time.Second)
+
+	const token = "concurrent-token-1234"
+	ts := httptest.NewServer(NewHTTPHandler(NewServedBackend(db, svc, nil), HTTPOptions{Token: token}))
+	defer ts.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 64)
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequest("POST", ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_workflow","arguments":{"slug":"greet"}}}`))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				errs <- err
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				errs <- fmt.Errorf("status %d", resp.StatusCode)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }
 
@@ -296,7 +470,7 @@ func TestServedBackendReloadsImmediately(t *testing.T) {
 	svc.Start()
 	defer svc.Stop(5 * time.Second)
 
-	b := &ServedBackend{DB: db, Service: svc}
+	b := NewServedBackend(db, svc, nil)
 	cs := connectInMemory(t, b)
 
 	// Write v1 and run immediately.
@@ -370,7 +544,7 @@ func (c *manualClock) Add(d time.Duration) {
 func TestHTTPHandlerAuthLockoutAndLimits(t *testing.T) {
 	data := t.TempDir()
 	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
-	b := &FolderBackend{DataDir: data}
+	b := NewFolderBackend(FolderOptions{DataDir: data})
 
 	// No token -> 404.
 	noTok := httptest.NewServer(NewHTTPHandler(b, HTTPOptions{}))
@@ -475,7 +649,7 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestHTTPHandlerTrustProxyLockout(t *testing.T) {
 	data := t.TempDir()
 	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
-	b := &FolderBackend{DataDir: data}
+	b := NewFolderBackend(FolderOptions{DataDir: data})
 	clk := &manualClock{t: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 	ts := httptest.NewServer(NewHTTPHandler(b, HTTPOptions{
 		Token:      "proxy-mcp-token-1234",
