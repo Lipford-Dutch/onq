@@ -20,8 +20,8 @@
   </div>
 </div>
 
-{{if .Conflict}}
-<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.ConflictNote}}</p></div></div>
+{{if .ProblemNote}}
+<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.ProblemNote}}</p></div></div>
 {{end}}
 
 {{if .Errors}}
@@ -32,10 +32,18 @@
 <div class="notice">{{icon "circle-check"}}<div class="notice__body"><p>{{.ValidMessage}}</p></div></div>
 {{end}}
 
+{{if .ReadOnly}}
+<div class="actions">
+  <a class="button" href="/workflows/{{.Slug}}">Back to {{.Slug}}</a>
+</div>
+{{else}}
 <form class="editor-form" method="post" action="{{if .Create}}/workflows{{else}}/workflows/{{.Slug}}/edit{{end}}">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   {{- if not .Create}}
   <input type="hidden" name="hash" value="{{.Hash}}">
+  {{- if .Removed}}
+  <input type="hidden" name="recreate" value="1">
+  {{- end}}
   {{- end}}
 
   {{- if .Create}}
@@ -61,10 +69,11 @@
     <a class="button button--quiet" href="{{if .Create}}/{{else}}/workflows/{{.Slug}}{{end}}">Cancel</a>
   </div>
 </form>
+{{end}}
 
 {{if .DiskText}}
 <section class="section">
-  <h2>Current file on disk</h2>
+  <h2>{{if .ReadOnly}}File on disk (read-only){{else}}Current file on disk{{end}}</h2>
   <div class="payload"><div class="payload__label">{{.Slug}}.yaml</div><pre tabindex="0">{{.DiskText}}</pre></div>
 </section>
 {{end}}

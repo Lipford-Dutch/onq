@@ -206,7 +206,7 @@ func TestNoOutsideRequests(t *testing.T) {
 	s.fire(t, "early-stop", "{}")
 	attrRE := regexp.MustCompile(`(?i)\b(?:href|src|action|formaction|srcset|poster|data|content)\s*=\s*"([^"]*)"`)
 	cssURLRE := regexp.MustCompile(`url\(\s*['"]?([^'")]*)`)
-	pages := []string{"/", "/workflows/new", "/runs", "/runs/1", "/runs/2", "/runs/99", "/settings", "/nope", "/runs?status=bad"}
+	pages := []string{"/", "/new", "/runs", "/runs/1", "/runs/2", "/runs/99", "/settings", "/nope", "/runs?status=bad"}
 	for _, f := range []string{"command-fails", "early-stop", "retry-fails", "poll-skip", "schedule-command"} {
 		pages = append(pages, "/workflows/"+f, "/workflows/"+f+"/edit", "/workflows/"+f+"/delete")
 	}

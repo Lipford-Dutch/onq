@@ -173,6 +173,9 @@ func (f *Folder) Validate(ctx context.Context, name, text string) (wfiles.Valida
 	return f.files().Validate(ctx, name, text)
 }
 
+// WebhookConflict returns "" for the devserver folder backend.
+func (f *Folder) WebhookConflict(string, *workflow.Workflow) string { return "" }
+
 // Create validates and writes a new workflow file.
 func (f *Folder) Create(ctx context.Context, slug, text string) (wfiles.File, error) {
 	return f.files().Create(ctx, slug, text)

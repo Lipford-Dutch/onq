@@ -411,7 +411,7 @@ grep -q 'onq_theme[[:space:]]dark' "$scratch/cookies.txt"
 curl -fsS -b "$scratch/cookies.txt" "$base/settings" | grep -q 'data-theme="dark"'
 # M8: create a workflow through the browser form, fire it, refuse an invalid
 # edit without touching disk, and delete it (runs stay in history).
-curl -sS -b "$scratch/cookies.txt" -c "$scratch/cookies.txt" -o "$scratch/new-wf.html" "$base/workflows/new"
+curl -sS -b "$scratch/cookies.txt" -c "$scratch/cookies.txt" -o "$scratch/new-wf.html" "$base/new"
 grep -q 'New workflow' "$scratch/new-wf.html"
 csrf="$(sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' "$scratch/new-wf.html" | head -n 1)"
 test -n "$csrf"

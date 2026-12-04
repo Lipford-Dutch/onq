@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,7 +11,12 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
 )
 
-// newWorkflowSample is the starter YAML shown on GET /workflows/new, matching
+const (
+	maxWorkflowText = 1 << 20 // 1 MiB decoded workflow YAML
+	maxEditorBody   = 4 << 20 // 4 MiB URL-encoded form body for editor POSTs
+)
+
+// newWorkflowSample is the starter YAML shown on GET /new, matching
 // the sample `onq init` writes.
 const newWorkflowSample = `# A sample workflow. Run it by hand: onq run hello
 # Every key is described in docs/FORMAT.md.
@@ -38,13 +44,14 @@ type editorPage struct {
 	Dir           string
 	Text          string // unredacted file text as on disk or as typed
 	Hash          string
+	Removed       bool // true after a removed-on-disk refusal when the file can be written back
+	ReadOnly      bool // true when the file on disk is larger than 1 MiB
 	FormatDocsURL string
 	SlugError     string
 	ValidMessage  string
 	Errors        []string
-	Conflict      bool
-	ConflictNote  string
-	DiskText      string // unredacted current text on disk on a stale-file conflict
+	ProblemNote   string // top-level problem sentence (conflict, removed, missing hash, too large, read-only)
+	DiskText      string // redacted current text on disk (stale-file conflict or read-only view)
 }
 
 type deletePage struct {
@@ -86,7 +93,22 @@ func (s *server) requireEditor(w http.ResponseWriter, r *http.Request) Editor {
 	return ed
 }
 
-// workflowNew is GET /workflows/new: form to create a new workflow.
+// validateEditorText runs offline validation and serve's webhook-path conflict check.
+func (s *server) validateEditorText(ctx context.Context, ed Editor, slug, text string) ([]string, error) {
+	v, err := ed.Validate(ctx, slug, text)
+	if err != nil {
+		return nil, err
+	}
+	if !v.OK {
+		return s.cleanSlice(v.Messages), nil
+	}
+	if msg := ed.WebhookConflict(v.File, v.Workflow); msg != "" {
+		return []string{s.clean(msg)}, nil
+	}
+	return nil, nil
+}
+
+// workflowNew is GET /new: form to create a new workflow.
 func (s *server) workflowNew(w http.ResponseWriter, r *http.Request) {
 	if s.requireEditor(w, r) == nil {
 		return
@@ -120,45 +142,59 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 		FormatDocsURL: s.formatDocsURL(),
 	}
 
+	if len(text) > maxWorkflowText {
+		p.ProblemNote = fmt.Sprintf("The workflow text is %d bytes, larger than the 1 MiB browser editor limit. Nothing was written.", len(text))
+		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		return
+	}
+
 	var slugErr string
-	if slug == "new" {
-		slugErr = `"new" is reserved; choose another name.`
-	} else if err := wfiles.ValidSlug(slug); err != nil {
+	if err := wfiles.ValidSlug(slug); err != nil {
 		slugErr = slugErrorText(slug, err)
+	} else if _, err := ed.Read(slug); err == nil {
+		slugErr = fmt.Sprintf("A workflow named %q already exists (%s.yaml).", slug, slug)
 	}
 
 	if action == "check" {
-		if slugErr == "" {
-			if _, err := ed.Read(slug); err == nil {
-				slugErr = fmt.Sprintf("A workflow named %q already exists (%s.yaml).", slug, slug)
-			}
-		}
-		v, err := ed.Validate(r.Context(), slug, text)
+		errs, err := s.validateEditorText(r.Context(), ed, slug, text)
 		if err != nil {
-			s.serverError(w, r, err)
+			p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
+			s.page(w, http.StatusInternalServerError, "editor", p)
 			return
 		}
-		if slugErr == "" && v.OK {
+		if slugErr == "" && len(errs) == 0 {
 			p.ValidMessage = s.clean(fmt.Sprintf("Valid: %s.yaml has no errors.", slug))
 			s.page(w, http.StatusOK, "editor", p)
 			return
 		}
 		p.SlugError = s.clean(slugErr)
-		p.Errors = s.cleanSlice(v.Messages)
+		p.Errors = errs
 		s.page(w, http.StatusUnprocessableEntity, "editor", p)
 		return
 	}
 
 	if slugErr != "" {
 		p.SlugError = s.clean(slugErr)
-		if v, err := ed.Validate(r.Context(), slug, text); err == nil && !v.OK {
-			p.Errors = s.cleanSlice(v.Messages)
+		if errs, err := s.validateEditorText(r.Context(), ed, slug, text); err == nil && len(errs) > 0 {
+			p.Errors = errs
 		}
 		s.page(w, http.StatusUnprocessableEntity, "editor", p)
 		return
 	}
 
-	_, err := ed.Create(r.Context(), slug, text)
+	errs, err := s.validateEditorText(r.Context(), ed, slug, text)
+	if err != nil {
+		p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
+		s.page(w, http.StatusInternalServerError, "editor", p)
+		return
+	}
+	if len(errs) > 0 {
+		p.Errors = errs
+		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		return
+	}
+
+	_, err = ed.Create(r.Context(), slug, text)
 	var inv *wfiles.InvalidError
 	switch {
 	case errors.Is(err, wfiles.ErrExists):
@@ -171,14 +207,16 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 		p.Errors = s.cleanSlice(inv.Messages())
 		s.page(w, http.StatusUnprocessableEntity, "editor", p)
 	case err != nil:
-		s.serverError(w, r, err)
+		p.ProblemNote = s.clean("Could not create workflow: " + err.Error())
+		s.page(w, http.StatusInternalServerError, "editor", p)
 	default:
 		http.Redirect(w, r, "/workflows/"+url.PathEscape(slug), http.StatusSeeOther)
 	}
 }
 
 // workflowEdit is GET /workflows/{slug}/edit: open an existing workflow file
-// for editing (even if the file on disk is currently invalid).
+// for editing (even if the file on disk is currently invalid). Files larger
+// than 1 MiB open read-only.
 func (s *server) workflowEdit(w http.ResponseWriter, r *http.Request) {
 	ed := s.requireEditor(w, r)
 	if ed == nil {
@@ -198,30 +236,47 @@ func (s *server) workflowEdit(w http.ResponseWriter, r *http.Request) {
 		base:          s.base(w, r, "workflows"),
 		Slug:          s.clean(f.Slug),
 		Path:          s.clean(f.Path),
-		Text:          strings.ToValidUTF8(f.Text, ""),
-		Hash:          f.Hash,
 		FormatDocsURL: s.formatDocsURL(),
 	}
-	if v, err := ed.Validate(r.Context(), f.Slug, f.Text); err == nil && !v.OK {
-		p.Errors = s.cleanSlice(v.Messages)
+	if len(f.Text) > maxWorkflowText {
+		p.ReadOnly = true
+		p.ProblemNote = s.clean(fmt.Sprintf("This file is %d bytes, larger than the 1 MiB limit, so it is too large to edit here. Edit %s on disk instead.", len(f.Text), f.Path))
+		p.DiskText = s.clean(f.Text)
+		s.page(w, http.StatusOK, "editor", p)
+		return
+	}
+	p.Text = strings.ToValidUTF8(f.Text, "")
+	p.Hash = f.Hash
+	if errs, err := s.validateEditorText(r.Context(), ed, f.Slug, f.Text); err == nil && len(errs) > 0 {
+		p.Errors = errs
 	}
 	s.page(w, http.StatusOK, "editor", p)
 }
 
+func removedSlugNote(slug string, canRecreate bool) string {
+	if !canRecreate {
+		return fmt.Sprintf("This file was removed on disk and cannot be created again under the name %q (new workflow names must use lowercase letters, digits, hyphens and underscores, starting with a letter or digit). Copy your text and create a new workflow with a valid name.", slug)
+	}
+	return "This file was removed on disk since you opened it. Nothing was written. Click Save again to write it back."
+}
+
 // workflowSave is POST /workflows/{slug}/edit: check or save changes.
+// Every refusal after the form is parsed re-renders the form with the typed text.
 func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 	ed := s.requireEditor(w, r)
 	if ed == nil {
 		return
 	}
 	slug := r.PathValue("slug")
+	text := normalizeNewlines(r.PostFormValue("text"))
+	hash := r.PostFormValue("hash")
+	recreate := r.PostFormValue("recreate") == "1"
+	action := r.PostFormValue("action")
+
 	if err := wfiles.SafeSlug(slug); err != nil {
 		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q.", slug), nil)
 		return
 	}
-	text := normalizeNewlines(r.PostFormValue("text"))
-	hash := r.PostFormValue("hash")
-	action := r.PostFormValue("action")
 
 	cur, readErr := ed.Read(slug)
 	path := ""
@@ -235,59 +290,175 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		Path:          s.clean(path),
 		Text:          strings.ToValidUTF8(text, ""),
 		Hash:          hash,
+		Removed:       recreate,
 		FormatDocsURL: s.formatDocsURL(),
 	}
 
-	if action == "check" {
-		if errors.Is(readErr, wfiles.ErrNotFound) {
-			s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
-			return
-		}
-		if readErr != nil {
-			s.serverError(w, r, readErr)
-			return
-		}
-		v, err := ed.Validate(r.Context(), slug, text)
-		if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-		if v.OK {
-			p.ValidMessage = s.clean(fmt.Sprintf("Valid: %s.yaml has no errors.", slug))
-			s.page(w, http.StatusOK, "editor", p)
-			return
-		}
-		p.Errors = s.cleanSlice(v.Messages)
+	if len(text) > maxWorkflowText {
+		p.ProblemNote = fmt.Sprintf("The workflow text is %d bytes, larger than the 1 MiB browser editor limit. Nothing was written.", len(text))
 		s.page(w, http.StatusUnprocessableEntity, "editor", p)
 		return
 	}
 
-	_, err := ed.Save(r.Context(), slug, text, hash)
+	canRecreate := wfiles.ValidSlug(slug) == nil
+
+	if action == "check" {
+		errs, err := s.validateEditorText(r.Context(), ed, slug, text)
+		if err != nil {
+			p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
+			s.page(w, http.StatusInternalServerError, "editor", p)
+			return
+		}
+		if errors.Is(readErr, wfiles.ErrNotFound) {
+			p.Removed = canRecreate
+			p.Hash = ""
+			p.ProblemNote = s.clean(removedSlugNote(slug, canRecreate))
+			p.Errors = errs
+			s.page(w, http.StatusConflict, "editor", p)
+			return
+		}
+		if readErr != nil {
+			p.ProblemNote = s.clean("Could not read workflow on disk: " + readErr.Error())
+			s.page(w, http.StatusInternalServerError, "editor", p)
+			return
+		}
+		if len(errs) == 0 {
+			p.ValidMessage = s.clean(fmt.Sprintf("Valid: %s.yaml has no errors.", slug))
+			s.page(w, http.StatusOK, "editor", p)
+			return
+		}
+		p.Errors = errs
+		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		return
+	}
+
+	// Save action: handle file absent on disk vs file present on disk.
+	if errors.Is(readErr, wfiles.ErrNotFound) {
+		if !canRecreate {
+			p.Removed = false
+			p.Hash = ""
+			p.ProblemNote = s.clean(removedSlugNote(slug, false))
+			s.page(w, http.StatusUnprocessableEntity, "editor", p)
+			return
+		}
+		if !recreate {
+			p.Hash = ""
+			if hash == "" {
+				p.Removed = false
+				p.ProblemNote = "The form is missing the file's version hash and the file does not exist on disk. Nothing was written."
+			} else {
+				p.Removed = true
+				p.ProblemNote = s.clean(removedSlugNote(slug, true))
+			}
+			s.page(w, http.StatusConflict, "editor", p)
+			return
+		}
+		// Explicit deliberate recreate after the removed-on-disk page.
+		p.Removed = true
+		p.Hash = ""
+		errs, err := s.validateEditorText(r.Context(), ed, slug, text)
+		if err != nil {
+			p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
+			s.page(w, http.StatusInternalServerError, "editor", p)
+			return
+		}
+		if len(errs) > 0 {
+			p.Errors = errs
+			s.page(w, http.StatusUnprocessableEntity, "editor", p)
+			return
+		}
+		_, err = ed.Create(r.Context(), slug, text)
+		var inv *wfiles.InvalidError
+		switch {
+		case errors.Is(err, wfiles.ErrExists):
+			if disk, diskErr := ed.Read(slug); diskErr == nil {
+				p.Removed = false
+				p.Path = s.clean(disk.Path)
+				p.Hash = disk.Hash
+				p.DiskText = s.clean(disk.Text)
+				p.ProblemNote = "This file reappeared on disk before it could be written back. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
+			} else {
+				p.ProblemNote = "This file changed on disk before it could be written back. Nothing was written."
+			}
+			s.page(w, http.StatusConflict, "editor", p)
+		case errors.As(err, &inv):
+			p.Errors = s.cleanSlice(inv.Messages())
+			s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		case err != nil:
+			p.ProblemNote = s.clean("Could not write workflow: " + err.Error())
+			s.page(w, http.StatusInternalServerError, "editor", p)
+		default:
+			http.Redirect(w, r, "/workflows/"+url.PathEscape(slug), http.StatusSeeOther)
+		}
+		return
+	}
+	if readErr != nil {
+		p.ProblemNote = s.clean("Could not read workflow on disk: " + readErr.Error())
+		s.page(w, http.StatusInternalServerError, "editor", p)
+		return
+	}
+
+	// File exists on disk: recreate is never honored, and a matching hash is required.
+	p.Removed = false
+	if hash == "" {
+		p.Hash = cur.Hash
+		p.DiskText = s.clean(cur.Text)
+		p.ProblemNote = "The form is missing the file's version hash, so nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
+		s.page(w, http.StatusConflict, "editor", p)
+		return
+	}
+	if hash != cur.Hash {
+		p.Hash = cur.Hash
+		p.DiskText = s.clean(cur.Text)
+		p.ProblemNote = "This file changed on disk since you opened it. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
+		s.page(w, http.StatusConflict, "editor", p)
+		return
+	}
+
+	errs, err := s.validateEditorText(r.Context(), ed, slug, text)
+	if err != nil {
+		p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
+		s.page(w, http.StatusInternalServerError, "editor", p)
+		return
+	}
+	if len(errs) > 0 {
+		p.Errors = errs
+		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		return
+	}
+
+	_, err = ed.Save(r.Context(), slug, text, hash)
 	var inv *wfiles.InvalidError
 	switch {
 	case errors.Is(err, wfiles.ErrConflict):
 		disk, diskErr := ed.Read(slug)
-		p.Conflict = true
 		if errors.Is(diskErr, wfiles.ErrNotFound) {
-			p.ConflictNote = "This file was removed on disk since you opened it. Nothing was written. Click Save again to write it back."
 			p.Hash = ""
-		} else if diskErr != nil {
-			s.serverError(w, r, diskErr)
+			p.Removed = canRecreate
+			p.ProblemNote = s.clean(removedSlugNote(slug, canRecreate))
+			status := http.StatusConflict
+			if !canRecreate {
+				status = http.StatusUnprocessableEntity
+			}
+			s.page(w, status, "editor", p)
 			return
-		} else {
-			p.Path = s.clean(disk.Path)
-			p.Hash = disk.Hash
-			p.DiskText = strings.ToValidUTF8(disk.Text, "")
-			p.ConflictNote = "This file changed on disk since you opened it. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
 		}
+		if diskErr != nil {
+			p.ProblemNote = s.clean("This file changed on disk and could not be read: " + diskErr.Error())
+			s.page(w, http.StatusInternalServerError, "editor", p)
+			return
+		}
+		p.Path = s.clean(disk.Path)
+		p.Hash = disk.Hash
+		p.DiskText = s.clean(disk.Text)
+		p.ProblemNote = "This file changed on disk since you opened it. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
 		s.page(w, http.StatusConflict, "editor", p)
 	case errors.As(err, &inv):
 		p.Errors = s.cleanSlice(inv.Messages())
 		s.page(w, http.StatusUnprocessableEntity, "editor", p)
-	case errors.Is(err, wfiles.ErrNotFound), errors.Is(err, wfiles.ErrInvalidSlug):
-		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
 	case err != nil:
-		s.serverError(w, r, err)
+		p.ProblemNote = s.clean("Could not save workflow: " + err.Error())
+		s.page(w, http.StatusInternalServerError, "editor", p)
 	default:
 		http.Redirect(w, r, "/workflows/"+url.PathEscape(slug), http.StatusSeeOther)
 	}

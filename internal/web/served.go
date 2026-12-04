@@ -127,6 +127,11 @@ func (s *Served) Validate(ctx context.Context, name, text string) (wfiles.Valida
 	return s.files().Validate(ctx, name, text)
 }
 
+// WebhookConflict reports whether another running workflow already uses wf's webhook path.
+func (s *Served) WebhookConflict(file string, wf *workflow.Workflow) string {
+	return s.Service.WebhookConflict(file, wf)
+}
+
 // Create validates and writes a new workflow file, then synchronously reloads serve.
 func (s *Served) Create(ctx context.Context, slug, text string) (wfiles.File, error) {
 	f, err := s.files().Create(ctx, slug, text)

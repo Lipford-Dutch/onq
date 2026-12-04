@@ -14,7 +14,7 @@
 </div>
 
 <section class="section panel">
-  <p>This removes <code>{{.Path}}</code> from disk and stops its trigger. Past runs of <code>{{.Slug}}</code> stay in the <a href="/runs?workflow={{.Slug}}">run history</a>.</p>
+  <p>This removes <code>{{.Path}}</code> from disk and stops its trigger from firing new runs. Runs already running or queued still finish, and past runs of <code>{{.Slug}}</code> stay in the <a href="/runs?workflow={{.Slug}}">run history</a>.</p>
   <form method="post" action="/workflows/{{.Slug}}/delete">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <div class="actions">

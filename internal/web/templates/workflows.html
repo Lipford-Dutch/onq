@@ -10,7 +10,7 @@
   </div>
   {{- if .CanEdit}}
   <div class="page-heading__actions">
-    <a class="button button--primary" href="/workflows/new">New workflow</a>
+    <a class="button button--primary" href="/new">New workflow</a>
   </div>
   {{- end}}
 </div>
@@ -58,7 +58,7 @@
 </table>
 </div>
 {{else}}
-<div class="table-wrap"><p class="empty">No workflows yet.{{if .CanEdit}} <a href="/workflows/new">New workflow</a> or add a <code>.yaml</code> file to <code>{{.Dir}}</code>.{{else}} Add a <code>.yaml</code> file to <code>{{.Dir}}</code>.{{end}}</p></div>
+<div class="table-wrap"><p class="empty">No workflows yet.{{if .CanEdit}} <a href="/new">New workflow</a> or add a <code>.yaml</code> file to <code>{{.Dir}}</code>.{{else}} Add a <code>.yaml</code> file to <code>{{.Dir}}</code>.{{end}}</p></div>
 {{end}}
 {{end}}
 

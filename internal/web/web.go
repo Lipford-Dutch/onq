@@ -37,6 +37,7 @@ type Workflows interface {
 type Editor interface {
 	Read(slug string) (wfiles.File, error)
 	Validate(ctx context.Context, name, text string) (wfiles.Validation, error)
+	WebhookConflict(file string, wf *workflow.Workflow) string
 	Create(ctx context.Context, slug, text string) (wfiles.File, error)
 	Save(ctx context.Context, slug, text, expectedHash string) (wfiles.File, error)
 	Delete(slug string) error
@@ -141,7 +142,7 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /{$}", s.workflows)
 	mux.HandleFunc("GET /workflows/{slug}", s.workflow)
 	mux.HandleFunc("POST /workflows/{slug}/run", s.fire)
-	mux.HandleFunc("GET /workflows/new", s.workflowNew)
+	mux.HandleFunc("GET /new", s.workflowNew)
 	mux.HandleFunc("POST /workflows", s.workflowCreate)
 	mux.HandleFunc("GET /workflows/{slug}/edit", s.workflowEdit)
 	mux.HandleFunc("POST /workflows/{slug}/edit", s.workflowSave)

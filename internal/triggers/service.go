@@ -368,6 +368,15 @@ func (s *Service) put(name string, e *entry) {
 	s.rebuildHooks()
 }
 
+// WebhookConflict returns serve's error message when another running workflow
+// already listens on wf's webhook path, or "" if there is no conflict.
+func (s *Service) WebhookConflict(file string, wf *workflow.Workflow) string {
+	if wf == nil {
+		return ""
+	}
+	return s.pathTaken(file, wf)
+}
+
 // pathTaken returns an error message when another running workflow
 // already listens on wf's webhook path.
 func (s *Service) pathTaken(name string, wf *workflow.Workflow) string {

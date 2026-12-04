@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,19 +26,19 @@ var hashRE = regexp.MustCompile(`name="hash" value="([^"]*)"`)
 const validYAML = "name: Demo\non:\n  webhook:\n    path: /hooks/demo\nsteps:\n  - name: hi\n    command:\n      argv: [echo, hi]\n"
 const invalidYAML = "name: Broken\non: {}\nsteps: []\n"
 
-func TestEditorCreate(t *testing.T) {
+func TestEditorCreateAndSlugNew(t *testing.T) {
 	s := newSite(t, fixtureSecrets, nil)
 
-	// Workflows list has the New workflow button.
+	// Workflows list links to /new.
 	code, body, _ := s.get(t, "/")
-	if code != 200 || !strings.Contains(body, `href="/workflows/new"`) {
-		t.Fatalf("GET /: %d, missing New workflow link", code)
+	if code != 200 || !strings.Contains(body, `href="/new"`) {
+		t.Fatalf("GET /: %d, missing /new link", code)
 	}
 
-	// GET /workflows/new renders the form with the sample, textarea attributes and format docs link.
-	code, body, _ = s.get(t, "/workflows/new")
+	// GET /new renders the form with the sample, textarea attributes and format docs link.
+	code, body, _ = s.get(t, "/new")
 	if code != 200 {
-		t.Fatalf("GET /workflows/new: %d", code)
+		t.Fatalf("GET /new: %d", code)
 	}
 	for _, want := range []string{
 		`<h1>New workflow</h1>`,
@@ -52,7 +53,7 @@ func TestEditorCreate(t *testing.T) {
 		config.DefaultDocsURL + "FORMAT/",
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("GET /workflows/new lacks %q", want)
+			t.Errorf("GET /new lacks %q", want)
 		}
 	}
 	tok := tokenRE.FindStringSubmatch(body)[1]
@@ -68,13 +69,13 @@ func TestEditorCreate(t *testing.T) {
 		t.Fatal("check on create wrote a file")
 	}
 
-	// Bad name is refused with 422 and nothing written.
-	for _, bad := range []string{"", "Bad.Name", "../escape", "new"} {
+	// Bad name is refused with 422, keeps text, and writes nothing.
+	for _, bad := range []string{"", "Bad.Name", "../escape"} {
 		code, _, body = s.post(t, "/workflows", url.Values{
 			"csrf": {tok}, "slug": {bad}, "text": {validYAML}, "action": {"save"},
 		}, nil)
-		if code != http.StatusUnprocessableEntity || !strings.Contains(body, `id="slug-error"`) {
-			t.Errorf("bad slug %q: status %d, missing slug-error", bad, code)
+		if code != http.StatusUnprocessableEntity || !strings.Contains(body, `id="slug-error"`) || !strings.Contains(body, "name: Demo") {
+			t.Errorf("bad slug %q: status %d, missing slug-error or lost text", bad, code)
 		}
 	}
 
@@ -82,7 +83,7 @@ func TestEditorCreate(t *testing.T) {
 	code, _, body = s.post(t, "/workflows", url.Values{
 		"csrf": {tok}, "slug": {"bad-yaml"}, "text": {invalidYAML}, "action": {"save"},
 	}, nil)
-	if code != http.StatusUnprocessableEntity || !strings.Contains(body, `class="problem"`) || !strings.Contains(body, "line ") {
+	if code != http.StatusUnprocessableEntity || !strings.Contains(body, `class="problem"`) || !strings.Contains(body, "line ") || !strings.Contains(body, "name: Broken") {
 		t.Fatalf("invalid create: %d\n%s", code, body)
 	}
 	if _, err := os.Stat(filepath.Join(s.folder.Dir(), "bad-yaml.yaml")); !os.IsNotExist(err) {
@@ -116,10 +117,35 @@ func TestEditorCreate(t *testing.T) {
 	if string(after) != validYAML {
 		t.Error("taken name overwrote existing file")
 	}
+
+	// A workflow literally named "new" is allowed, opens at /workflows/new, edits, and deletes.
+	code, loc, _ = s.post(t, "/workflows", url.Values{
+		"csrf": {tok}, "slug": {"new"}, "text": {validYAML}, "action": {"save"},
+	}, nil)
+	if code != http.StatusSeeOther || loc != "/workflows/new" {
+		t.Fatalf("create slug new: %d %q", code, loc)
+	}
+	code, body, _ = s.get(t, "/workflows/new")
+	if code != 200 || !strings.Contains(body, `<h1>Demo</h1>`) || !strings.Contains(body, `href="/workflows/new/edit"`) {
+		t.Fatalf("GET /workflows/new did not open workflow new: %d\n%s", code, body)
+	}
+	code, body, _ = s.get(t, "/workflows/new/edit")
+	if code != 200 || !strings.Contains(body, `<h1>Edit new</h1>`) {
+		t.Fatalf("GET /workflows/new/edit: %d", code)
+	}
+	code, loc, _ = s.post(t, "/workflows/new/delete", url.Values{"csrf": {tok}}, nil)
+	if code != http.StatusSeeOther || loc != "/" {
+		t.Fatalf("delete slug new: %d %q", code, loc)
+	}
 }
 
-func TestEditorEditCheckSaveAndStaleHash(t *testing.T) {
-	s := newSite(t, fixtureSecrets, map[string]string{
+func TestEditorEditCheckSaveAndStaleHashRedactsDiskPre(t *testing.T) {
+	const diskSecret = "disk-only-secret-value-7712"
+	sec := secrets.Map{"disk_tok": diskSecret}
+	for k, v := range fixtureSecrets {
+		sec[k] = v
+	}
+	s := newSite(t, sec, map[string]string{
 		"demo.yaml":   validYAML,
 		"broken.yaml": invalidYAML,
 	})
@@ -172,8 +198,8 @@ func TestEditorEditCheckSaveAndStaleHash(t *testing.T) {
 		t.Fatal("invalid Save modified file on disk")
 	}
 
-	// Stale hash: change file on disk behind the editor's back.
-	diskEdit := strings.Replace(validYAML, "echo, hi", "echo, from-disk", 1)
+	// Stale hash: change file on disk behind the editor's back, planting a literal secret.
+	diskEdit := strings.Replace(validYAML, "echo, hi", "echo, from-disk-"+diskSecret, 1)
 	if err := os.WriteFile(filepath.Join(s.folder.Dir(), "demo.yaml"), []byte(diskEdit), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -183,8 +209,19 @@ func TestEditorEditCheckSaveAndStaleHash(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("stale Save: %d, want 409", code)
 	}
-	if !strings.Contains(body, "changed on disk") || !strings.Contains(body, "echo, from-disk") || !strings.Contains(body, "echo, hello") {
+	if !strings.Contains(body, "changed on disk") || !strings.Contains(body, "echo, hello") {
 		t.Errorf("stale Save response missing conflict details:\n%s", body)
+	}
+	// The read-only <pre> showing the disk file MUST redact the literal secret.
+	_, preSection, hasPre := strings.Cut(body, "<pre ")
+	if !hasPre {
+		t.Fatalf("stale Save missing read-only <pre>:\n%s", body)
+	}
+	if strings.Contains(preSection, diskSecret) {
+		t.Errorf("stale Save <pre> leaked literal secret %q", diskSecret)
+	}
+	if !strings.Contains(preSection, "•••• ${secrets.disk_tok}") {
+		t.Errorf("stale Save <pre> missing redaction mark:\n%s", preSection)
 	}
 	// Disk file must be untouched.
 	onDisk, _ = os.ReadFile(filepath.Join(s.folder.Dir(), "demo.yaml"))
@@ -206,6 +243,168 @@ func TestEditorEditCheckSaveAndStaleHash(t *testing.T) {
 	onDisk, _ = os.ReadFile(filepath.Join(s.folder.Dir(), "demo.yaml"))
 	if string(onDisk) != updated {
 		t.Errorf("after overwrite = %q, want %q", string(onDisk), updated)
+	}
+}
+
+func TestEditorHashRequiredAndRemovedUnderneathPreservesText(t *testing.T) {
+	s := newSite(t, fixtureSecrets, map[string]string{
+		"demo.yaml":    validYAML,
+		"My.Flow.yaml": validYAML,
+	})
+	code, body, _ := s.get(t, "/workflows/demo/edit")
+	if code != 200 {
+		t.Fatalf("GET /workflows/demo/edit: %d", code)
+	}
+	tok := tokenRE.FindStringSubmatch(body)[1]
+	hash := hashRE.FindStringSubmatch(body)[1]
+	typed := strings.Replace(validYAML, "echo, hi", "echo, my-precious-edit", 1)
+
+	// Missing/empty hash on existing file is refused (409), writes nothing, keeps text.
+	code, _, body = s.post(t, "/workflows/demo/edit", url.Values{
+		"csrf": {tok}, "text": {typed}, "action": {"save"},
+	}, nil)
+	if code != http.StatusConflict || !strings.Contains(body, "my-precious-edit") || !strings.Contains(body, "hash") {
+		t.Fatalf("missing hash on existing file: %d\n%s", code, body)
+	}
+	onDisk, _ := os.ReadFile(filepath.Join(s.folder.Dir(), "demo.yaml"))
+	if string(onDisk) != validYAML {
+		t.Fatal("missing hash overwrote existing file")
+	}
+
+	// Explicit recreate=1 is ignored when the file still exists on disk.
+	code, _, body = s.post(t, "/workflows/demo/edit", url.Values{
+		"csrf": {tok}, "recreate": {"1"}, "text": {typed}, "action": {"save"},
+	}, nil)
+	if code != http.StatusConflict || !strings.Contains(body, "my-precious-edit") {
+		t.Fatalf("recreate=1 on existing file: %d", code)
+	}
+	onDisk, _ = os.ReadFile(filepath.Join(s.folder.Dir(), "demo.yaml"))
+	if string(onDisk) != validYAML {
+		t.Fatal("recreate=1 overwrote existing file")
+	}
+
+	// Missing/empty hash on nonexistent file is refused (409), does not create it, does not offer recreate=1.
+	code, _, body = s.post(t, "/workflows/ghost/edit", url.Values{
+		"csrf": {tok}, "text": {typed}, "action": {"save"},
+	}, nil)
+	if code != http.StatusConflict || !strings.Contains(body, "my-precious-edit") || strings.Contains(body, `name="recreate"`) {
+		t.Fatalf("missing hash on nonexistent file: %d\n%s", code, body)
+	}
+	if _, err := os.Stat(filepath.Join(s.folder.Dir(), "ghost.yaml")); !os.IsNotExist(err) {
+		t.Fatal("missing hash created ghost.yaml")
+	}
+
+	// Remove demo.yaml underneath: Check keeps text and reports removal (not 404).
+	if err := os.Remove(filepath.Join(s.folder.Dir(), "demo.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	code, _, body = s.post(t, "/workflows/demo/edit", url.Values{
+		"csrf": {tok}, "hash": {hash}, "text": {typed}, "action": {"check"},
+	}, nil)
+	if code != http.StatusConflict || !strings.Contains(body, "my-precious-edit") || !strings.Contains(body, "removed on disk") {
+		t.Fatalf("Check after removal: %d\n%s", code, body)
+	}
+
+	// First Save after removal with old hash writes nothing, preserves text, and sets recreate=1.
+	code, _, body = s.post(t, "/workflows/demo/edit", url.Values{
+		"csrf": {tok}, "hash": {hash}, "text": {typed}, "action": {"save"},
+	}, nil)
+	if code != http.StatusConflict || !strings.Contains(body, "my-precious-edit") || !strings.Contains(body, `name="recreate" value="1"`) {
+		t.Fatalf("Save after removal: %d\n%s", code, body)
+	}
+	if _, err := os.Stat(filepath.Join(s.folder.Dir(), "demo.yaml")); !os.IsNotExist(err) {
+		t.Fatal("first Save after removal wrote demo.yaml")
+	}
+
+	// Second Save with recreate=1 writes demo.yaml back.
+	code, loc, _ := s.post(t, "/workflows/demo/edit", url.Values{
+		"csrf": {tok}, "recreate": {"1"}, "text": {typed}, "action": {"save"},
+	}, nil)
+	if code != http.StatusSeeOther || loc != "/workflows/demo" {
+		t.Fatalf("recreate Save: %d %q", code, loc)
+	}
+	onDisk, _ = os.ReadFile(filepath.Join(s.folder.Dir(), "demo.yaml"))
+	if string(onDisk) != typed {
+		t.Errorf("recreated file = %q, want %q", string(onDisk), typed)
+	}
+
+	// Remove My.Flow.yaml (strict-invalid slug) underneath: both Check and Save keep text
+	// and plainly state it cannot be created again under that name (never 404).
+	_, editBody, _ := s.get(t, "/workflows/My.Flow/edit")
+	myHash := hashRE.FindStringSubmatch(editBody)[1]
+	if err := os.Remove(filepath.Join(s.folder.Dir(), "My.Flow.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	for _, act := range []string{"check", "save"} {
+		code, _, body = s.post(t, "/workflows/My.Flow/edit", url.Values{
+			"csrf": {tok}, "hash": {myHash}, "text": {typed}, "action": {act},
+		}, nil)
+		if code == http.StatusNotFound {
+			t.Fatalf("My.Flow %s after removal returned 404 and lost text", act)
+		}
+		if !strings.Contains(body, "my-precious-edit") || !strings.Contains(body, "cannot be created again") || strings.Contains(body, `name="recreate"`) {
+			t.Errorf("My.Flow %s after removal missing explanation or lost text:\n%s", act, body)
+		}
+	}
+}
+
+func TestEditorSizeLimits(t *testing.T) {
+	// ~850 KiB YAML whose URL-encoded form body exceeds 1 MiB (due to \r\n and spaces)
+	// must save cleanly through POST /workflows and POST /workflows/{slug}/edit.
+	commentLine := "# " + strings.Repeat("a b ", 25) + "\n" // 103 bytes, expands ~1.3x URL-encoded
+	bigValid := validYAML + strings.Repeat(commentLine, 8200)
+	if len(bigValid) <= 800*1024 || len(bigValid) >= maxWorkflowText {
+		t.Fatalf("unexpected bigValid size: %d", len(bigValid))
+	}
+
+	// File > 1 MiB on disk opens read-only.
+	overDisk := validYAML + strings.Repeat("# x\n", (maxWorkflowText/4)+100)
+	s := newSite(t, fixtureSecrets, map[string]string{
+		"demo.yaml": validYAML,
+		"huge.yaml": overDisk,
+	})
+
+	tok := s.token(t, "/new")
+	code, loc, body := s.post(t, "/workflows", url.Values{
+		"csrf": {tok}, "slug": {"large-ok"}, "text": {strings.ReplaceAll(bigValid, "\n", "\r\n")}, "action": {"save"},
+	}, nil)
+	if code != http.StatusSeeOther || loc != "/workflows/large-ok" {
+		t.Fatalf("850 KiB create failed: %d %q\n%s", code, loc, body[:min(len(body), 500)])
+	}
+
+	// Decoded text > 1 MiB on create and edit returns 422, keeps text, writes nothing.
+	overTyped := validYAML + strings.Repeat("x", maxWorkflowText)
+	code, _, body = s.post(t, "/workflows", url.Values{
+		"csrf": {tok}, "slug": {"too-big"}, "text": {overTyped}, "action": {"save"},
+	}, nil)
+	if code != http.StatusUnprocessableEntity || !strings.Contains(body, "1 MiB") || !strings.Contains(body, "name: Demo") {
+		t.Fatalf("over-1MiB create: %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(s.folder.Dir(), "too-big.yaml")); !os.IsNotExist(err) {
+		t.Fatal("over-1MiB create wrote file")
+	}
+
+	_, editPage, _ := s.get(t, "/workflows/demo/edit")
+	hash := hashRE.FindStringSubmatch(editPage)[1]
+	code, _, body = s.post(t, "/workflows/demo/edit", url.Values{
+		"csrf": {tok}, "hash": {hash}, "text": {overTyped}, "action": {"save"},
+	}, nil)
+	if code != http.StatusUnprocessableEntity || !strings.Contains(body, "1 MiB") || !strings.Contains(body, "name: Demo") {
+		t.Fatalf("over-1MiB edit: %d", code)
+	}
+
+	// Non-editor POST still enforces the 1 MiB body limit (413).
+	code, _, body = s.post(t, "/workflows/demo/run", url.Values{
+		"csrf": {tok}, "payload": {strings.Repeat("a", maxPayload+8192)},
+	}, nil)
+	if code != http.StatusRequestEntityTooLarge || !strings.Contains(body, "1 MiB") {
+		t.Fatalf("non-editor >1MiB POST: %d", code)
+	}
+
+	// File on disk > 1 MiB opens read-only with explanation and no edit form.
+	code, body, _ = s.get(t, "/workflows/huge/edit")
+	if code != 200 || !strings.Contains(body, "too large to edit here") || strings.Contains(body, `class="editor-form"`) {
+		t.Fatalf("GET /workflows/huge/edit: %d (has form=%v)", code, strings.Contains(body, `class="editor-form"`))
 	}
 }
 
@@ -258,15 +457,15 @@ func TestEditorUnredactedTextareaAndSafeSlug(t *testing.T) {
 	}
 }
 
-func TestEditorDeleteKeepsRuns(t *testing.T) {
+func TestEditorDeleteKeepsRunsAndExplainsInFlight(t *testing.T) {
 	skipWithoutShell(t)
 	s := newSite(t, fixtureSecrets, map[string]string{"temp.yaml": validYAML})
 	s.fire(t, "temp", "{}")
 
-	// GET /delete asks first and does not remove the file.
+	// GET /delete asks first, explains running/queued runs still finish, and does not remove the file.
 	code, body, _ := s.get(t, "/workflows/temp/delete")
-	if code != 200 || !strings.Contains(body, "Delete temp") {
-		t.Fatalf("GET /workflows/temp/delete: %d", code)
+	if code != 200 || !strings.Contains(body, "Delete temp") || !strings.Contains(body, "Runs already running or queued still finish") {
+		t.Fatalf("GET /workflows/temp/delete: %d\n%s", code, body)
 	}
 	if _, err := os.Stat(filepath.Join(s.folder.Dir(), "temp.yaml")); err != nil {
 		t.Fatal("GET /delete removed the file")
@@ -289,7 +488,7 @@ func TestEditorDeleteKeepsRuns(t *testing.T) {
 	}
 }
 
-func TestEditorSecurityCSRFLoginEscapingAndBodyLimit(t *testing.T) {
+func TestEditorSecurityCSRFLoginEscapingAndCSSWrapping(t *testing.T) {
 	s := newSite(t, fixtureSecrets, map[string]string{"demo.yaml": validYAML})
 
 	// Every POST without CSRF token is refused with 403.
@@ -301,7 +500,7 @@ func TestEditorSecurityCSRFLoginEscapingAndBodyLimit(t *testing.T) {
 	}
 
 	// Escaping: plant </textarea><script> in both text and slug.
-	tok := s.token(t, "/workflows/new")
+	tok := s.token(t, "/new")
 	xss := `</textarea><script>alert("xss")</script>`
 	code, _, body := s.post(t, "/workflows", url.Values{
 		"csrf": {tok}, "slug": {xss}, "text": {xss}, "action": {"check"},
@@ -316,33 +515,44 @@ func TestEditorSecurityCSRFLoginEscapingAndBodyLimit(t *testing.T) {
 		t.Errorf("expected escaped textarea/script in response:\n%s", body)
 	}
 
-	// Body size limit (> 1 MiB) is refused with 413 and a clear message.
-	huge := strings.Repeat("a", (1<<20)+8192)
-	code, _, body = s.post(t, "/workflows", url.Values{
-		"csrf": {tok}, "slug": {"big"}, "text": {huge}, "action": {"save"},
-	}, nil)
-	if code != http.StatusRequestEntityTooLarge || !strings.Contains(body, "1 MiB") {
-		t.Errorf("oversized body: %d\n%s", code, body)
-	}
-
-	// Every editor route requires login when a password is set.
+	// Every editor GET and POST route redirects to /login when a password is set.
+	// For POSTs, send a valid CSRF token without a session so checkPost passes
+	// and requireLogin is actually exercised.
 	srv, _ := loginSite(t, false)
 	c := newClient(srv.URL)
-	for _, p := range []string{"/workflows/new", "/workflows/w/edit", "/workflows/w/delete"} {
+	_, loginPage := c.do(t, "GET", "/login", nil, nil)
+	loginTok := tokenRE.FindStringSubmatch(loginPage)[1]
+	for _, p := range []string{"/new", "/workflows/w/edit", "/workflows/w/delete"} {
 		resp, _ := c.do(t, "GET", p, nil, nil)
 		if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/login") {
 			t.Errorf("GET %s without login: %d %q", p, resp.StatusCode, resp.Header.Get("Location"))
 		}
 	}
 	for _, p := range []string{"/workflows", "/workflows/w/edit", "/workflows/w/delete"} {
-		resp, _ := c.do(t, "POST", p, url.Values{}, nil)
-		if resp.StatusCode != http.StatusForbidden && (resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/login")) {
-			t.Errorf("POST %s without login: %d %q", p, resp.StatusCode, resp.Header.Get("Location"))
+		resp, _ := c.do(t, "POST", p, url.Values{"csrf": {loginTok}}, nil)
+		if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/login") {
+			t.Errorf("POST %s without login (valid csrf): %d %q, want 303 /login", p, resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+
+	// CSS wraps file paths inside page headings and panels at narrow widths (360px).
+	cssBytes, err := fs.ReadFile(staticFS, "onq.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(cssBytes)
+	for _, want := range []string{
+		".page-heading > div { min-width: 0; max-width: 100%; }",
+		".file-path { max-width: 100%; overflow-wrap: anywhere; }",
+		".panel p { overflow-wrap: anywhere; }",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("onq.css missing 360px wrapping rule %q", want)
 		}
 	}
 }
 
-func TestServedEditorReloadsImmediatelyAndValidatesAgents(t *testing.T) {
+func TestServedEditorReloadsValidatesAgentsAndWebhookConflicts(t *testing.T) {
 	dir := t.TempDir()
 	wfDir := filepath.Join(dir, "workflows")
 	if err := os.MkdirAll(wfDir, 0o755); err != nil {
@@ -388,7 +598,7 @@ func TestServedEditorReloadsImmediatelyAndValidatesAgents(t *testing.T) {
 	defer srv.Close()
 
 	c := newClient(srv.URL)
-	_, page := c.do(t, "GET", "/workflows/new", nil, nil)
+	_, page := c.do(t, "GET", "/new", nil, nil)
 	tok := tokenRE.FindStringSubmatch(page)[1]
 
 	// Unknown agent is refused by validation.
@@ -408,10 +618,57 @@ func TestServedEditorReloadsImmediatelyAndValidatesAgents(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/workflows/ask" {
 		t.Fatalf("create with agent: %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	// Immediately visible on /workflows/ask (no waiting for reload poll).
 	resp, body = c.do(t, "GET", "/workflows/ask", nil, nil)
 	if resp.StatusCode != 200 || !strings.Contains(body, "Ask") {
 		t.Fatalf("GET /workflows/ask immediately after create: %d", resp.StatusCode)
+	}
+
+	// Webhook path already used by ask.yaml: Create Check and Save both refuse it with serve's sentence.
+	dupHook := "name: Dup\non:\n  webhook:\n    path: /hooks/ask\nsteps:\n  - name: hi\n    command:\n      argv: [echo, hi]\n"
+	for _, act := range []string{"check", "save"} {
+		resp, body = c.do(t, "POST", "/workflows", url.Values{
+			"csrf": {tok}, "slug": {"dup"}, "text": {dupHook}, "action": {act},
+		}, nil)
+		if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, "on.webhook.path: /hooks/ask is already used by ask.yaml") {
+			t.Fatalf("create %s duplicate webhook: %d\n%s", act, resp.StatusCode, body)
+		}
+		if _, err := os.Stat(filepath.Join(wfDir, "dup.yaml")); !os.IsNotExist(err) {
+			t.Fatalf("create %s wrote dup.yaml despite webhook conflict", act)
+		}
+	}
+
+	// Create another workflow with its own path, then try to edit it onto /hooks/ask.
+	otherHook := strings.Replace(dupHook, "/hooks/ask", "/hooks/other", 1)
+	resp, _ = c.do(t, "POST", "/workflows", url.Values{
+		"csrf": {tok}, "slug": {"other"}, "text": {otherHook}, "action": {"save"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("create other: %d", resp.StatusCode)
+	}
+	_, editPage := c.do(t, "GET", "/workflows/other/edit", nil, nil)
+	otherHash := hashRE.FindStringSubmatch(editPage)[1]
+	for _, act := range []string{"check", "save"} {
+		resp, body = c.do(t, "POST", "/workflows/other/edit", url.Values{
+			"csrf": {tok}, "hash": {otherHash}, "text": {dupHook}, "action": {act},
+		}, nil)
+		if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, "on.webhook.path: /hooks/ask is already used by ask.yaml") {
+			t.Fatalf("edit %s duplicate webhook: %d\n%s", act, resp.StatusCode, body)
+		}
+	}
+	// other.yaml on disk must remain unchanged.
+	gotOther, _ := os.ReadFile(filepath.Join(wfDir, "other.yaml"))
+	if string(gotOther) != otherHook {
+		t.Fatal("edit Save with duplicate webhook overwrote other.yaml")
+	}
+
+	// Editing ask.yaml itself while keeping /hooks/ask succeeds.
+	_, askEdit := c.do(t, "GET", "/workflows/ask/edit", nil, nil)
+	askHash := hashRE.FindStringSubmatch(askEdit)[1]
+	resp, _ = c.do(t, "POST", "/workflows/ask/edit", url.Values{
+		"csrf": {tok}, "hash": {askHash}, "text": {strings.Replace(goodAgent, "prompt: hi", "prompt: hello", 1)}, "action": {"save"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/workflows/ask" {
+		t.Fatalf("edit ask keeping its own webhook path: %d", resp.StatusCode)
 	}
 
 	// Delete reloads immediately too.
