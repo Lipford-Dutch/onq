@@ -8,15 +8,17 @@ rules.
 
 ## 1. Principles
 
-- **Files first.** Workflow files are the truth. The web UI is read-mostly:
-  workflows, runs, a run's steps, re-run. Where another tool would offer an
-  edit button, OnQ shows the file path.
+- **Files first.** Workflow files are the truth. The web UI shows workflows,
+  runs, a run's steps and re-run, and lets a person create, edit, check and
+  delete a workflow file as plain text. Nothing else holds a workflow, and
+  there is no visual editor.
 - **One binary, no outside calls.** The stylesheet, fonts and icons are
   embedded with `embed.FS`. No CDN, no Google Fonts, no Node toolchain. Plain
   Go `html/template` and one hand-written CSS file.
 - **Status is a word plus a color,** never color alone.
-- **One brand color.** Cue yellow marks the one thing to act on (Re-run) and
-  the mark. Everything else is neutral.
+- **One brand color.** Cue yellow marks the one primary action per page
+  (Re-run, New workflow, Edit, Create workflow, Save, Log in) and the mark.
+  Everything else is neutral.
 - **Dense and technical.** Tables, payloads, durations. Borders, not shadows.
 - **Light and dark** from day one, following the system setting by default
   with a choice in the header (system, light, or dark).
@@ -111,7 +113,8 @@ The components are the maintainers' delivered set, in the middle part of
   wraps onto a second scrollable row below the mark and tools so nothing
   overflows.
 - **Settings page:** read-only overview of the running server, configured MCP
-  servers (commands and URLs with secrets shown by name only), and secret
+  servers (commands and URLs with secrets shown by name only), configured
+  agents (kind, command or URL, and model; never a secret value), and secret
   names (never values), using a `.panel` key-value list (`.kv`) and standard
   `.table-wrap` tables, naming the file to edit (`config.yaml` or `secrets`)
   to change each item.
@@ -147,8 +150,19 @@ The components are the maintainers' delivered set, in the middle part of
   YAML `code` on `surface-300`, scrolling sideways rather than wrapping. Keys
   and comments are `ink-muted`, strings `ok`, numbers `running`, booleans
   `cue-text`; a redacted value is wrapped in `.redacted`.
-- **File path (`.file-path`):** the `file-text` icon and the path, wherever
-  another tool would offer an edit button.
+- **Workflow editor (`.editor-form`, `.editor`, `.notice`):** a plain
+  monospace `<textarea>` (`spellcheck="false"`, `wrap="off"`, resizable
+  vertically, no script) over the file's text as it sits on disk. **Check**
+  validates without writing and shows either a `.notice` (`ok-surface` with a
+  3px `ok` left accent and `circle-check` icon) or a `.problem` list with
+  lines; **Save** / **Create workflow** (primary button) writes atomically
+  only when valid. Edits carry the file's hash so a file changed on disk is
+  never overwritten silently: the page keeps the typed text with the new hash
+  and shows the current file on disk read-only below. Deleting asks first on
+  its own page with `.button--danger` (`failed` on `failed-surface`) and keeps
+  past runs in history.
+- **File path (`.file-path`):** the `file-text` icon and the path, shown
+  beside the workflow's Edit and Delete actions and in the editor heading.
 - **Problem (`.problem`):** `failed-surface` fill, `failed-border` edge with a
   3px `failed` left accent, `triangle-alert` icon and the text in
   `onq validate` wording, for validation errors and anything that went wrong.

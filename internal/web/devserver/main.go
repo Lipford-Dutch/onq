@@ -53,7 +53,7 @@ func main() {
 	}
 	folder := &web.Folder{DB: db, Data: *data, Secrets: sec}
 	h := web.New(web.Options{
-		History: folder, Workflows: folder, Runner: folder, Redactor: secrets.NewRedactor(sec),
+		History: folder, Workflows: folder, Editor: folder, Runner: folder, Redactor: secrets.NewRedactor(sec),
 		Settings: web.Settings{
 			Version:       "dev",
 			DataDir:       *data,
@@ -65,6 +65,7 @@ func main() {
 			Access:        "open on loopback only",
 			DocsURL:       cfg.Docs(),
 			MCPServers:    cfg.MCPServers,
+			Agents:        cfg.Agents,
 			SecretNames:   sec.Names,
 		},
 	})

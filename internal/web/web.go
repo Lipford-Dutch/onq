@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
@@ -14,6 +15,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/lockout"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/wfiles"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -28,6 +30,17 @@ type History interface {
 type Workflows interface {
 	Workflows() ([]File, error) // sorted by slug
 	Dir() string                // the folder that holds them
+}
+
+// Editor reads, validates, creates, saves and deletes workflow files.
+// *Served and *Folder satisfy it over internal/wfiles.
+type Editor interface {
+	Read(slug string) (wfiles.File, error)
+	Validate(ctx context.Context, name, text string) (wfiles.Validation, error)
+	WebhookConflict(file string, wf *workflow.Workflow) string
+	Create(ctx context.Context, slug, text string) (wfiles.File, error)
+	Save(ctx context.Context, slug, text, expectedHash string) (wfiles.File, error)
+	Delete(slug string) error
 }
 
 // File is one workflow file and its validation state.
@@ -69,6 +82,7 @@ func (e *InvalidError) Error() string {
 type Options struct {
 	History   History
 	Workflows Workflows
+	Editor    Editor // optional; falls back to Workflows if it implements Editor
 	Runner    Runner
 	Redactor  Redactor
 	Now       func() time.Time // nil: time.Now; how long a running run has taken, sessions, lockouts
@@ -100,6 +114,7 @@ type Settings struct {
 	Access        string // how the UI is protected
 	DocsURL       string // empty: config.DefaultDocsURL
 	MCPServers    map[string]config.MCPServer
+	Agents        map[string]config.Agent
 	SecretNames   func() []string // names only; values are never read
 }
 
@@ -127,6 +142,12 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /{$}", s.workflows)
 	mux.HandleFunc("GET /workflows/{slug}", s.workflow)
 	mux.HandleFunc("POST /workflows/{slug}/run", s.fire)
+	mux.HandleFunc("GET /new", s.workflowNew)
+	mux.HandleFunc("POST /workflows", s.workflowCreate)
+	mux.HandleFunc("GET /workflows/{slug}/edit", s.workflowEdit)
+	mux.HandleFunc("POST /workflows/{slug}/edit", s.workflowSave)
+	mux.HandleFunc("GET /workflows/{slug}/delete", s.workflowDeleteAsk)
+	mux.HandleFunc("POST /workflows/{slug}/delete", s.workflowDelete)
 	mux.HandleFunc("GET /runs", s.runs)
 	mux.HandleFunc("GET /runs/{id}", s.run)
 	mux.HandleFunc("POST /runs/{id}/rerun", s.rerun)
@@ -217,6 +238,20 @@ func (s *server) docsURL() string {
 		return s.Settings.DocsURL
 	}
 	return config.DefaultDocsURL
+}
+
+func (s *server) formatDocsURL() string {
+	return strings.TrimRight(s.docsURL(), "/") + "/FORMAT/"
+}
+
+func (s *server) editor() Editor {
+	if s.Editor != nil {
+		return s.Editor
+	}
+	if ed, ok := s.Workflows.(Editor); ok {
+		return ed
+	}
+	return nil
 }
 
 func (s *server) base(w http.ResponseWriter, r *http.Request, nav string) base {

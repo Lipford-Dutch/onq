@@ -144,6 +144,10 @@ func TestSettingsPageAndDocsNav(t *testing.T) {
 				"local":  {Command: []string{"npx", "-y", "my-mcp", "--key=${secrets.mcp_api_key}"}},
 				"remote": {URL: "https://mcp.example.com/v1?k=${secrets.api_token}"},
 			},
+			Agents: map[string]config.Agent{
+				"cli": {Command: []string{"claude", "-p"}},
+				"api": {URL: "https://api.example.com/v1", Model: "gpt-4o-mini", APIKey: "api_token"},
+			},
 			SecretNames: sec.Names,
 		},
 	}))
@@ -175,6 +179,13 @@ func TestSettingsPageAndDocsNav(t *testing.T) {
 		"remote",
 		"http",
 		"https://mcp.example.com/v1?k=${secrets.api_token}",
+		"cli",
+		"command",
+		"claude -p",
+		"api",
+		"url",
+		"https://api.example.com/v1",
+		"gpt-4o-mini",
 		"api_token",
 		"mcp_api_key",
 	} {

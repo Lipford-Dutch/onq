@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"net/http"
+	"strings"
 )
 
 // csrfCookie holds the token that every form repeats (a double-submit
@@ -30,6 +31,21 @@ func (s *server) token(w http.ResponseWriter, r *http.Request) string {
 	return t
 }
 
+// isEditorPost reports whether r is one of the two workflow-editor POST routes
+// (POST /workflows or POST /workflows/{slug}/edit), which allow a 4 MiB
+// URL-encoded body so a 1 MiB YAML file can be submitted and checked cleanly.
+func isEditorPost(r *http.Request) bool {
+	if r.URL.Path == "/workflows" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(r.URL.Path, "/workflows/")
+	if !ok {
+		return false
+	}
+	slug, ok := strings.CutSuffix(rest, "/edit")
+	return ok && slug != "" && !strings.Contains(slug, "/")
+}
+
 // checkPost refuses any request that changes state unless it comes from
 // this origin (Sec-Fetch-Site or Origin, as browsers send them) and its
 // form repeats the token cookie. Neither check needs JavaScript.
@@ -40,9 +56,15 @@ func (s *server) checkPost(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxPayload+4096)
+		limit := int64(maxPayload + 4096)
+		tooBigMsg := "The form could not be read; a request body may be at most 1 MiB."
+		if isEditorPost(r) {
+			limit = maxEditorBody
+			tooBigMsg = "The form could not be read; the submitted request body may be at most 4 MiB (1 MiB of workflow text)."
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if err := r.ParseForm(); err != nil {
-			s.fail(w, r, http.StatusRequestEntityTooLarge, "Refused", "The form could not be read; a payload may be at most 1 MiB.", nil)
+			s.fail(w, r, http.StatusRequestEntityTooLarge, "Refused", tooBigMsg, nil)
 			return
 		}
 		if err := s.csrf.Check(r); err != nil {

@@ -95,9 +95,12 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		fmt.Fprint(c.Env.Stderr, problem)
 		return exit.Error
 	}
-	fromServe := &web.Served{DB: db, Service: svc}
+	servedBackend := mcpserver.NewServedBackend(db, svc, cfg.MCPServers, func(ctx context.Context, _ secrets.Store) (context.Context, error) {
+		return steps.WithAgents(ctx, cfg.Agents), nil
+	})
+	fromServe := &web.Served{DB: db, Service: svc, Files: servedBackend.Files()}
 	ui := web.New(web.Options{
-		History: fromServe, Workflows: fromServe, Runner: fromServe, Redactor: fromServe,
+		History: fromServe, Workflows: fromServe, Editor: fromServe, Runner: fromServe, Redactor: fromServe,
 		Password: password, TrustProxy: cfg.TrustProxy,
 		Settings: web.Settings{
 			Version:       c.Env.Version,
@@ -110,6 +113,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 			Access:        webAccessLabel(mode),
 			DocsURL:       cfg.Docs(),
 			MCPServers:    cfg.MCPServers,
+			Agents:        cfg.Agents,
 			SecretNames:   func() []string { return svc.Secrets().Names() },
 		},
 	})
@@ -118,9 +122,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	if tok, _ := sec.Get(mcpToken); tok != "" {
 		mcpMode = "on"
 		mcpHandler = mcpserver.NewHTTPHandler(
-			mcpserver.NewServedBackend(db, svc, cfg.MCPServers, func(ctx context.Context, _ secrets.Store) (context.Context, error) {
-				return steps.WithAgents(ctx, cfg.Agents), nil
-			}),
+			servedBackend,
 			mcpserver.HTTPOptions{
 				Token: tok, TrustProxy: cfg.TrustProxy, Version: c.Env.Version,
 			},

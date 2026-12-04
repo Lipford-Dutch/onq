@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,16 +10,21 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
+	"github.com/Lipford-Dutch/onq/internal/wfiles"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
 // Served gives the UI what onq serve has loaded: the workflows serve runs,
 // its history, and its runner, so a run fired from a page obeys the same
 // overlap rules, max_runs, shutdown and logging as a trigger. It satisfies
-// History, Workflows, Runner and Redactor.
+// History, Workflows, Editor, Runner and Redactor.
 type Served struct {
 	*store.DB
 	Service *triggers.Service
+	// Files is the workflow file store shared with serve's MCP backend so
+	// validation uses the same link context and concurrent writes serialize.
+	// If nil, a store over Service.Dir and Service.Secrets is created lazily.
+	Files *wfiles.Store
 
 	mu  sync.Mutex
 	sec secrets.Store
@@ -96,3 +102,59 @@ func sameStore(a, b secrets.Store) bool {
 
 func (s *Served) String(text string) string { return s.redactor().String(text) }
 func (s *Served) Value(v any) any           { return s.redactor().Value(v) }
+
+func (s *Served) files() *wfiles.Store {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Files == nil {
+		s.Files = wfiles.New(wfiles.Options{
+			Dir: s.Service.Dir(),
+			Secrets: func() (secrets.Store, error) {
+				return s.Service.Secrets(), nil
+			},
+		})
+	}
+	return s.Files
+}
+
+// Read reads one workflow file from disk.
+func (s *Served) Read(slug string) (wfiles.File, error) {
+	return s.files().Read(slug)
+}
+
+// Validate checks text against serve's secrets, MCP servers and agents.
+func (s *Served) Validate(ctx context.Context, name, text string) (wfiles.Validation, error) {
+	return s.files().Validate(ctx, name, text)
+}
+
+// WebhookConflict reports whether another running workflow already uses wf's webhook path.
+func (s *Served) WebhookConflict(file string, wf *workflow.Workflow) string {
+	return s.Service.WebhookConflict(file, wf)
+}
+
+// Create validates and writes a new workflow file, then synchronously reloads serve.
+func (s *Served) Create(ctx context.Context, slug, text string) (wfiles.File, error) {
+	f, err := s.files().Create(ctx, slug, text)
+	if err == nil {
+		s.Service.Scan()
+	}
+	return f, err
+}
+
+// Save validates and writes an existing workflow file, then synchronously reloads serve.
+func (s *Served) Save(ctx context.Context, slug, text, expectedHash string) (wfiles.File, error) {
+	f, err := s.files().Save(ctx, slug, text, expectedHash)
+	if err == nil {
+		s.Service.Scan()
+	}
+	return f, err
+}
+
+// Delete removes a workflow file, then synchronously reloads serve.
+func (s *Served) Delete(slug string) error {
+	err := s.files().Delete(slug)
+	if err == nil {
+		s.Service.Scan()
+	}
+	return err
+}

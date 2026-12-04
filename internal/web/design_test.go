@@ -206,9 +206,9 @@ func TestNoOutsideRequests(t *testing.T) {
 	s.fire(t, "early-stop", "{}")
 	attrRE := regexp.MustCompile(`(?i)\b(?:href|src|action|formaction|srcset|poster|data|content)\s*=\s*"([^"]*)"`)
 	cssURLRE := regexp.MustCompile(`url\(\s*['"]?([^'")]*)`)
-	pages := []string{"/", "/runs", "/runs/1", "/runs/2", "/runs/99", "/settings", "/nope", "/runs?status=bad"}
+	pages := []string{"/", "/new", "/runs", "/runs/1", "/runs/2", "/runs/99", "/settings", "/nope", "/runs?status=bad"}
 	for _, f := range []string{"command-fails", "early-stop", "retry-fails", "poll-skip", "schedule-command"} {
-		pages = append(pages, "/workflows/"+f)
+		pages = append(pages, "/workflows/"+f, "/workflows/"+f+"/edit", "/workflows/"+f+"/delete")
 	}
 	fs.WalkDir(staticFS, ".", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
@@ -244,8 +244,8 @@ func TestNoOutsideRequests(t *testing.T) {
 		if _, err := strconv.Atoi(raw); err == nil {
 			continue // a meta refresh's seconds
 		}
-		if raw == config.DefaultDocsURL {
-			continue // the Docs navigation link (opens in a new tab, never fetched)
+		if raw == config.DefaultDocsURL || raw == config.DefaultDocsURL+"FORMAT/" {
+			continue // the Docs navigation and format links (open in a new tab, never fetched)
 		}
 		u, err := url.Parse(strings.ReplaceAll(raw, "&amp;", "&"))
 		if err != nil || u.Scheme != "" || u.Host != "" || strings.HasPrefix(raw, "//") {

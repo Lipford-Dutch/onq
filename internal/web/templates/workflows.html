@@ -5,9 +5,14 @@
     <div class="page-heading__title"><h1>Workflows</h1></div>
     <div class="page-heading__facts">
       {{- if .Summary}}<span class="page-heading__summary">{{.Summary}}</span>{{end}}
-      <span class="page-heading__note">One file each in <code>{{.Dir}}</code>. Edit the files; this page shows what they say.</span>
+      <span class="page-heading__note">One file each in <code>{{.Dir}}</code>.{{if .CanEdit}} Edit them here or on disk.{{else}} Edit the files; this page shows what they say.{{end}}</span>
     </div>
   </div>
+  {{- if .CanEdit}}
+  <div class="page-heading__actions">
+    <a class="button button--primary" href="/new">New workflow</a>
+  </div>
+  {{- end}}
 </div>
 {{if .Workflows}}
 <div class="table-wrap">
@@ -53,7 +58,7 @@
 </table>
 </div>
 {{else}}
-<div class="table-wrap"><p class="empty">No workflows yet. Add a <code>.yaml</code> file to <code>{{.Dir}}</code>.</p></div>
+<div class="table-wrap"><p class="empty">No workflows yet.{{if .CanEdit}} <a href="/new">New workflow</a> or add a <code>.yaml</code> file to <code>{{.Dir}}</code>.{{else}} Add a <code>.yaml</code> file to <code>{{.Dir}}</code>.{{end}}</p></div>
 {{end}}
 {{end}}
 

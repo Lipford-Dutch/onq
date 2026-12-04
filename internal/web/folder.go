@@ -13,20 +13,24 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/wfiles"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
 // Folder gives the UI a data folder: its workflow files, its history and
 // a way to start runs, the way the CLI's run and rerun do. It satisfies
-// History, Workflows and Runner.
+// History, Workflows, Editor and Runner.
 type Folder struct {
 	*store.DB
 	Data    string        // the data folder
 	Secrets secrets.Store // what workflows may use; also what is redacted
 	Clock   engine.Clock  // nil: the real clock
 
-	wg sync.WaitGroup
+	mu    sync.Mutex
+	store *wfiles.Store
+	wg    sync.WaitGroup
 }
 
 // Dir is the folder that holds the workflow files.
@@ -127,6 +131,65 @@ func errorStrings(errs []workflow.Error) []string {
 
 // Wait waits for every run Start began.
 func (f *Folder) Wait() { f.wg.Wait() }
+
+func (f *Folder) files() *wfiles.Store {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.store == nil {
+		f.store = wfiles.New(wfiles.Options{
+			Dir: f.Dir(),
+			Secrets: func() (secrets.Store, error) {
+				if f.Secrets == nil {
+					return secrets.FromEnv(nil), nil
+				}
+				return f.Secrets, nil
+			},
+			MCPServers: func() (map[string]config.MCPServer, error) {
+				cfg, err := config.Load(f.Data)
+				if err != nil {
+					return nil, err
+				}
+				return cfg.MCPServers, nil
+			},
+			LinkContext: func(ctx context.Context, _ secrets.Store) (context.Context, error) {
+				cfg, err := config.Load(f.Data)
+				if err != nil {
+					return nil, err
+				}
+				return steps.WithAgents(ctx, cfg.Agents), nil
+			},
+		})
+	}
+	return f.store
+}
+
+// Read reads one workflow file from disk.
+func (f *Folder) Read(slug string) (wfiles.File, error) {
+	return f.files().Read(slug)
+}
+
+// Validate checks text against the data folder's secrets, MCP servers and agents.
+func (f *Folder) Validate(ctx context.Context, name, text string) (wfiles.Validation, error) {
+	return f.files().Validate(ctx, name, text)
+}
+
+// WebhookConflict returns "" for the devserver folder backend.
+func (f *Folder) WebhookConflict(string, *workflow.Workflow) string { return "" }
+
+// Create validates and writes a new workflow file.
+func (f *Folder) Create(ctx context.Context, slug, text string) (wfiles.File, error) {
+	return f.files().Create(ctx, slug, text)
+}
+
+// Save validates and writes an existing workflow file.
+func (f *Folder) Save(ctx context.Context, slug, text, expectedHash string) (wfiles.File, error) {
+	return f.files().Save(ctx, slug, text, expectedHash)
+}
+
+// Delete removes a workflow file.
+func (f *Folder) Delete(slug string) error {
+	return f.files().Delete(slug)
+}
 
 // startSignal passes the run's id on as soon as the recorder has stored it.
 type startSignal struct {

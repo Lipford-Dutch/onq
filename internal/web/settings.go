@@ -16,6 +16,13 @@ type mcpServerRow struct {
 	Target    string // command joined with spaces, or URL; secrets stay as ${secrets.<name>}
 }
 
+type agentRow struct {
+	Name   string
+	Kind   string // "command" or "url"
+	Target string // command joined with spaces, or URL; secrets stay as ${secrets.<name>}
+	Model  string // model name for url agents; empty for command agents
+}
+
 type settingsPage struct {
 	base
 	Version       string
@@ -30,6 +37,7 @@ type settingsPage struct {
 	Access        string
 	DocsURL       string
 	MCPServers    []mcpServerRow
+	Agents        []agentRow
 	SecretNames   []string
 }
 
@@ -85,6 +93,26 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	agentNames := make([]string, 0, len(st.Agents))
+	for n := range st.Agents {
+		agentNames = append(agentNames, n)
+	}
+	sort.Strings(agentNames)
+	var agents []agentRow
+	for _, n := range agentNames {
+		ag := st.Agents[n]
+		target := ag.URL
+		if ag.Kind() == "command" {
+			target = strings.Join(ag.Command, " ")
+		}
+		agents = append(agents, agentRow{
+			Name:   s.clean(n),
+			Kind:   ag.Kind(),
+			Target: s.clean(target),
+			Model:  s.clean(ag.Model),
+		})
+	}
+
 	var secretNames []string
 	if st.SecretNames != nil {
 		raw := st.SecretNames()
@@ -109,6 +137,7 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		Access:        access,
 		DocsURL:       s.docsURL(),
 		MCPServers:    servers,
+		Agents:        agents,
 		SecretNames:   secretNames,
 	}
 	s.page(w, http.StatusOK, "settings", p)

@@ -57,6 +57,37 @@
 </section>
 
 <section class="section">
+  <h2>Agents</h2>
+  <p class="hint">Configured under <code>agents</code> in <code>{{.ConfigFile}}</code>. Secrets are shown by name only.</p>
+  {{- if .Agents}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Agent</th>
+          <th scope="col">Kind</th>
+          <th scope="col">Command or URL</th>
+          <th scope="col">Model</th>
+        </tr>
+      </thead>
+      <tbody>
+      {{- range .Agents}}
+        <tr>
+          <td class="data">{{.Name}}</td>
+          <td class="muted">{{.Kind}}</td>
+          <td class="data table__wrap">{{.Target}}</td>
+          <td class="data">{{if .Model}}{{.Model}}{{else}}<span class="muted">—</span>{{end}}</td>
+        </tr>
+      {{- end}}
+      </tbody>
+    </table>
+  </div>
+  {{- else}}
+  <div class="table-wrap"><p class="empty">No agents configured. Add <code>agents</code> to <code>{{.ConfigFile}}</code>.</p></div>
+  {{- end}}
+</section>
+
+<section class="section">
   <h2>Secrets</h2>
   <p class="hint">Names only; values are never shown. Set or remove secrets in <code>{{.SecretsFile}}</code> with <code>onq secrets set</code> / <code>onq secrets rm</code>, or via <code>ONQ_SECRET_*</code> environment variables.</p>
   {{- if .SecretNames}}
