@@ -47,6 +47,9 @@ M9 built: `internal/wfiles` (the one place that writes workflow files:
 validated, atomic), `internal/lockout` (the wrong-password policy, shared),
 and `internal/mcpserver`: OnQ's own MCP server over stdio (`onq mcp serve`)
 and on serve (`POST /mcp`, bearer `mcp_token`, outside the login).
+M8 built: the browser editor (`internal/web/editor.go`, `GET /new`,
+`/workflows/<slug>/edit` and `/delete`) over `internal/wfiles` through
+`web.Editor`, sharing serve's one store and reloading before the redirect.
 Last touched 2026-12-03.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.

@@ -31,6 +31,12 @@ a person running OnQ can now do.
   that token as the bearer. Behind a proxy or a tunnel it needs
   `trust_proxy`.
 - A run started through MCP is recorded with the trigger `mcp`.
+- Create, edit, check and delete a workflow in the web UI, as text. Check
+  shows what `onq validate` would say, with the lines; Save writes the file
+  only when it is valid, and `onq serve` runs the new version at once. If
+  the file changed on disk while you were editing, nothing is written and
+  the page shows both.
+- The settings page lists the agents in `config.yaml`.
 
 ## 0.1.0 (2026-12-03)
 

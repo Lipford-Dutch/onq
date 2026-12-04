@@ -69,7 +69,7 @@ Rules this gives the format (M1):
 | 21 | OAuth broker for third-party services | Drop | | Needs registered apps per service |
 | 22 | Hosted service, billing, marketplace | Later | | Not part of the first version |
 | 23 | Web UI shell: choose light or dark, a link to the docs, a settings page | v0.2, done | M7 | §11.2 |
-| 24 | Create, edit, check and delete a workflow in the browser, as text | v0.2 | M8 | §11.3 |
+| 24 | Create, edit, check and delete a workflow in the browser, as text | v0.2, done | M8 | §11.3 |
 
 ## 4. Architecture
 
@@ -206,6 +206,9 @@ POST /mcp                          OnQ as an MCP server; bearer mcp_token, outsi
 GET  /                             workflows, their triggers and last runs
 GET  /workflows/<slug>             one workflow, its recent runs, the form to fire it
 POST /workflows/<slug>/run         fire by hand with a pasted JSON payload
+GET  /new, POST /workflows         create a workflow from text (v0.2)
+GET, POST /workflows/<slug>/edit   check or save a workflow's text (v0.2)
+GET, POST /workflows/<slug>/delete ask, then remove the file; its runs stay (v0.2)
 GET  /runs                         runs, newest first; ?status=, ?workflow=, ?before=<id>
 GET  /runs/<id>                    one run and its steps
 POST /runs/<id>/rerun              a new run with the stored payload
