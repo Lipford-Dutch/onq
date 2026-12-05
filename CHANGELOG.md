@@ -23,7 +23,8 @@ a person running OnQ can now do.
   whose agent is not configured.
 - An agent step times out after five minutes unless it sets its own
   `timeout`.
-- A redirect from https to http no longer carries an `http` step's headers.
+- A redirect to another host or scheme no longer carries an `http` or `agent`
+  step's headers or `Referer`.
 - OnQ is an MCP server, so an agent can list, read, check, write, delete
   and run workflows and read runs. `onq mcp serve` speaks it over standard
   input and output for an agent on the same machine; `POST /mcp` on
@@ -46,6 +47,20 @@ a person running OnQ can now do.
 - With no account OnQ behaves as before: `web_password` is one shared login.
   Creating the first account retires the shared password.
 - A run fired by hand in the web UI records who fired it.
+- Concurrent wrong-password or wrong-token requests are held to the same
+  lockout as sequential ones, and `/mcp` requests without an `Authorization`
+  header no longer count toward lockout.
+- `onq serve` marks runs from killed processes as failed without needing a
+  restart.
+- Once an account has existed, `web_password` stays retired even if
+  `users.yaml` is later emptied.
+- The browser editor redacts literal secret values in the text box, refuses
+  to save over a symlinked workflow file, and fits narrow phone screens
+  without horizontal scrolling.
+- `onq mcp serve` answers requests already read from stdin before exiting on
+  EOF or a malformed line.
+- Webhook `overlap: allow` and skipped webhook history rows are bounded by
+  `max_queue`, answering 429 past the limit.
 
 ## 0.1.0 (2026-12-03)
 
