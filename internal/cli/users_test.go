@@ -141,6 +141,11 @@ func TestUsersCommand(t *testing.T) {
 		os.Chmod(path, 0o600)
 	}
 
+	// A very long piped password reports the limit rather than the read-buffer cap.
+	if code, out := run(strings.Repeat("a", 5000)+"\n", nil, "add", "huge"); code != exit.Error || !strings.Contains(out, "longer than 256 characters") || strings.Contains(out, "1026") {
+		t.Errorf("huge password: %d %s", code, out)
+	}
+
 	// No password and no hash is ever printed.
 	b, _ := os.ReadFile(path)
 	hash := string(b[bytes.Index(b, []byte("pbkdf2-sha256$")):][:40])

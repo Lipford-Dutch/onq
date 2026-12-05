@@ -207,9 +207,14 @@ func (c *Context) readPassword(name string) (string, int) {
 	if in == nil {
 		in = strings.NewReader("")
 	}
-	b, err := io.ReadAll(io.LimitReader(in, 4*users.MaxPassword+2))
+	const maxBytes = 4*users.MaxPassword + 2
+	b, err := io.ReadAll(io.LimitReader(in, maxBytes))
 	if err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: reading the password: %v\n", err)
+		return "", exit.Error
+	}
+	if len(b) == maxBytes {
+		fmt.Fprintf(c.Env.Stderr, "onq: the password is longer than %d characters\n", users.MaxPassword)
 		return "", exit.Error
 	}
 	p := strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")

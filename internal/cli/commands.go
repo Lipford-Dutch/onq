@@ -8,7 +8,7 @@ type spec struct{ name, usage, summary string }
 var specs = []spec{
 	{"serve", "serve", "run triggers and the web UI"},
 	{"init", "init <dir>", "create a data folder with a sample workflow"},
-	{"validate", "validate [<workflow>]", "check one or every workflow"},
+	{"validate", "validate [<workflow>] [--online]", "check one or every workflow"},
 	{"list", "list [--json]", "list workflows and their triggers"},
 	{"run", "run <workflow> [--payload <file>]", "fire a workflow by hand"},
 	{"runs", "runs [<workflow>] [--limit <n>] [--json]", "list runs, newest first"},
