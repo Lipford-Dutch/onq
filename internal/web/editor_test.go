@@ -408,19 +408,22 @@ func TestEditorSizeLimits(t *testing.T) {
 	}
 }
 
-func TestEditorUnredactedTextareaAndSafeSlug(t *testing.T) {
+func TestEditorRedactedTextareaAndSafeSlug(t *testing.T) {
 	const literalSecret = "literal-in-file-secret-9921"
 	sec := secrets.Map{"mine": literalSecret}
 	src := "name: Legacy\non:\n  webhook:\n    path: /hooks/legacy\nsteps:\n  - name: s\n    command:\n      argv: [echo, " + literalSecret + "]\n"
 	s := newSite(t, sec, map[string]string{"My.Flow.yaml": src})
 
-	// Existing file with capitals and dots opens, shows unredacted text in textarea, saves, and deletes.
+	// Existing file with capitals and dots opens, redacts literal secrets in textarea, saves, and deletes.
 	code, body, _ := s.get(t, "/workflows/My.Flow/edit")
 	if code != 200 {
 		t.Fatalf("GET /workflows/My.Flow/edit: %d", code)
 	}
-	if !strings.Contains(body, literalSecret) {
-		t.Error("editor textarea redacted the file's text on disk")
+	if strings.Contains(body, literalSecret) {
+		t.Error("editor textarea leaked literal secret in clear text")
+	}
+	if !strings.Contains(body, secrets.Mask+" ${secrets.mine}") {
+		t.Error("editor textarea did not show the redaction mark")
 	}
 	tok := tokenRE.FindStringSubmatch(body)[1]
 	hash := hashRE.FindStringSubmatch(body)[1]

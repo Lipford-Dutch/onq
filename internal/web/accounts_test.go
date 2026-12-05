@@ -820,14 +820,14 @@ func TestEditorRoutesFollowTheRole(t *testing.T) {
 		t.Error("a viewer created a workflow")
 	}
 
-	// An editor sees and uses them; the editor shows the file as written.
+	// An editor sees and uses them; the editor redacts literal secrets too.
 	_, home = ed.do(t, "GET", "/", nil, nil)
 	_, wf = ed.do(t, "GET", "/workflows/w", nil, nil)
 	if !strings.Contains(home, `href="/new"`) || !strings.Contains(wf, `/workflows/w/edit"`) || !strings.Contains(wf, `/workflows/w/delete"`) {
 		t.Error("an editor is not shown New, Edit and Delete")
 	}
-	if resp, page := ed.do(t, "GET", "/workflows/w/edit", nil, nil); resp.StatusCode != 200 || !strings.Contains(page, planted) {
-		t.Errorf("editor GET edit: %d", resp.StatusCode)
+	if resp, page := ed.do(t, "GET", "/workflows/w/edit", nil, nil); resp.StatusCode != 200 || strings.Contains(page, planted) {
+		t.Errorf("editor GET edit: %d (leaked secret=%v)", resp.StatusCode, strings.Contains(page, planted))
 	}
 	if resp, _ := ed.do(t, "GET", "/settings", nil, nil); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("editor GET /settings: %d", resp.StatusCode)

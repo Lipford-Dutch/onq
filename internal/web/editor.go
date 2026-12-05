@@ -138,7 +138,7 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 		Create:        true,
 		Slug:          s.clean(slug),
 		Dir:           s.clean(s.Workflows.Dir()),
-		Text:          strings.ToValidUTF8(text, ""),
+		Text:          s.clean(strings.ToValidUTF8(text, "")),
 		FormatDocsURL: s.formatDocsURL(),
 	}
 
@@ -245,7 +245,7 @@ func (s *server) workflowEdit(w http.ResponseWriter, r *http.Request) {
 		s.page(w, http.StatusOK, "editor", p)
 		return
 	}
-	p.Text = strings.ToValidUTF8(f.Text, "")
+	p.Text = s.clean(strings.ToValidUTF8(f.Text, ""))
 	p.Hash = f.Hash
 	if errs, err := s.validateEditorText(r.Context(), ed, f.Slug, f.Text); err == nil && len(errs) > 0 {
 		p.Errors = errs
@@ -288,7 +288,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		base:          s.base(w, r, "workflows"),
 		Slug:          s.clean(slug),
 		Path:          s.clean(path),
-		Text:          strings.ToValidUTF8(text, ""),
+		Text:          s.clean(strings.ToValidUTF8(text, "")),
 		Hash:          hash,
 		Removed:       recreate,
 		FormatDocsURL: s.formatDocsURL(),
