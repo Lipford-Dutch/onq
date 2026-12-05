@@ -54,8 +54,9 @@ type Runner struct {
 // busy is one workflow's runs: how many have started and not finished, and
 // the firings waiting their turn.
 type busy struct {
-	active int
-	queue  []*firing
+	active  int
+	skipped int
+	queue   []*firing
 }
 
 // firing is one run that has fired and is stored as running.
@@ -136,12 +137,18 @@ func (r *Runner) FireMeta(wf *workflow.Workflow, meta store.Meta, payload any) (
 	}
 	reason, full := "", false
 	switch {
-	case b.active == 0 || wf.Overlap == workflow.OverlapAllow:
+	case b.active == 0:
+	case wf.Overlap == workflow.OverlapAllow && b.active < cap(r.slots)+r.queue:
+	case wf.Overlap == workflow.OverlapAllow:
+		reason, full = fmt.Sprintf("%d runs of this workflow are already active (overlap: allow)", b.active), true
 	case wf.Overlap == workflow.OverlapQueue && len(b.queue) < r.queue:
 	case wf.Overlap == workflow.OverlapQueue:
 		reason, full = fmt.Sprintf("%d runs of this workflow are already waiting (overlap: queue)", r.queue), true
 	default:
 		reason = "the previous run of this workflow is still going (overlap: skip)"
+		if kind == workflow.Webhook && b.skipped >= r.queue {
+			full = true
+		}
 	}
 	if reason != "" && (kind == workflow.Poll || (kind == workflow.Webhook && full)) {
 		r.log.Log("not-fired", "workflow", wf.Slug, "trigger", kind, "reason", reason)
@@ -154,6 +161,9 @@ func (r *Runner) FireMeta(wf *workflow.Workflow, meta store.Meta, payload any) (
 		id, err := rec.Skipped(wf.Slug, payload, r.now(), reason)
 		if err != nil {
 			return Fired{}, err
+		}
+		if kind == workflow.Webhook {
+			b.skipped++
 		}
 		r.log.Log("skipped", "workflow", wf.Slug, "trigger", kind, "run", id, "reason", reason)
 		return Fired{id, out.Skipped}, nil
@@ -216,6 +226,8 @@ func (r *Runner) done(slug string) {
 		b.queue = b.queue[1:]
 		b.active++
 		r.start(f)
+	} else if b.active == 0 {
+		b.skipped = 0
 	}
 }
 

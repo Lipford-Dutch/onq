@@ -705,3 +705,50 @@ func TestWebhookQueueFullIs429(t *testing.T) {
 		t.Errorf("statuses %q: the refused post must store no run", got)
 	}
 }
+
+func TestWebhookOverlapAllowAndSkipBounded(t *testing.T) {
+	t.Run("allow", func(t *testing.T) {
+		resetGate()
+		f := newFixture(t, map[string]string{"block.yaml": fmt.Sprintf(blockHook, "overlap: allow\n")}).withQueue(1)
+		f.svc.Start()
+		defer f.svc.Stop(time.Second)
+		limit := DefaultMaxRuns + 1
+		for i := 0; i < limit; i++ {
+			if w := hookPost(f.svc, "/hooks/block", "", fmt.Sprintf("%q", strconv.Itoa(i+1)), nil); w.Code != http.StatusAccepted {
+				t.Fatalf("post %d: %d %s", i+1, w.Code, w.Body)
+			}
+			if i == 0 {
+				entered(t)
+			}
+		}
+		if w := hookPost(f.svc, "/hooks/block", "", `"over"`, nil); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+			t.Fatalf("over limit: %d %s, Retry-After %q", w.Code, w.Body, w.Header().Get("Retry-After"))
+		}
+		release()
+		rs := f.waitRuns("block", limit)
+		if len(rs) != limit {
+			t.Errorf("got %d stored runs, want %d (refused post must store nothing)", len(rs), limit)
+		}
+	})
+	t.Run("skip", func(t *testing.T) {
+		resetGate()
+		f := newFixture(t, map[string]string{"block.yaml": fmt.Sprintf(blockHook, "overlap: skip\n")}).withQueue(1)
+		f.svc.Start()
+		defer f.svc.Stop(time.Second)
+		if w := hookPost(f.svc, "/hooks/block", "", `"1"`, nil); w.Code != http.StatusAccepted {
+			t.Fatalf("first: %d %s", w.Code, w.Body)
+		}
+		entered(t)
+		// First skipped webhook is stored per PLAN §9.9; beyond maxQueue(1) it gets 429 and stores nothing.
+		if w := hookPost(f.svc, "/hooks/block", "", `"2"`, nil); w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"status":"skipped"`) {
+			t.Fatalf("second: %d %s", w.Code, w.Body)
+		}
+		if w := hookPost(f.svc, "/hooks/block", "", `"3"`, nil); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+			t.Fatalf("third: %d %s, Retry-After %q", w.Code, w.Body, w.Header().Get("Retry-After"))
+		}
+		release()
+		if got := statuses(f.waitRuns("block", 2)); got != "ok skipped" {
+			t.Errorf("statuses %q: the refused post must store no run", got)
+		}
+	})
+}
