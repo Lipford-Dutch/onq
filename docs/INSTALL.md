@@ -368,7 +368,10 @@ Who can open it follows one rule:
 - **There is an account** (in `users.yaml`, see [Accounts](#accounts)):
   every page asks for a name and password, on any address, `127.0.0.1`
   included, and each account's role says what it may do. `web_password`
-  no longer logs anyone in.
+  no longer logs anyone in, and it stays retired: the first account leaves
+  a file named `.accounts-enabled` in the data folder, so emptying
+  `users.yaml` later locks everyone out until `onq users add <name>` adds
+  an account. Keep that file in backups.
 - **No account, and a password is set** (the secret `web_password`, at
   least 8 characters): every page asks for it, on any address. It is one
   shared login that may do everything. `web_password` is read at start, so
