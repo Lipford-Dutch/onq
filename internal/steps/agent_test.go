@@ -280,7 +280,7 @@ func TestAgentURLRedirectDropsKey(t *testing.T) {
 	if len(cs.got) != 1 {
 		t.Fatalf("%d requests reached the other host", len(cs.got))
 	}
-	if h := cs.got[0].Header; h.Get("Authorization") != "" || h.Get("X-Api-Key") != "" {
+	if h := cs.got[0].Header; h.Get("Authorization") != "" || h.Get("X-Api-Key") != "" || h.Get("Referer") != "" {
 		t.Errorf("the other host got %v", h)
 	}
 }

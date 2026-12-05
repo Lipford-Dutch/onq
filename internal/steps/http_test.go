@@ -213,3 +213,65 @@ func TestHTTPRedirectToHTTPDropsHeaders(t *testing.T) {
 		t.Errorf("the http request got %v", h)
 	}
 }
+
+// A redirect to another host or scheme must not send a Referer header, which
+// would carry any secret in the previous URL's query string.
+func TestHTTPRedirectDropsRefererAcrossHostOrScheme(t *testing.T) {
+	var gotOtherRef, gotSameRef string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotOtherRef = r.Header.Get("Referer")
+	}))
+	defer other.Close()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/away", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/dest", http.StatusFound)
+	})
+	mux.HandleFunc("/near", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/here", http.StatusFound)
+	})
+	mux.HandleFunc("/here", func(w http.ResponseWriter, r *http.Request) {
+		gotSameRef = r.Header.Get("Referer")
+	})
+	first := httptest.NewServer(mux)
+	defer first.Close()
+
+	h := &HTTP{MaxBody: 1024}
+	if _, err := h.Run(context.Background(), map[string]any{"url": first.URL + "/away?api_key=sec-123"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotOtherRef != "" {
+		t.Errorf("cross-host redirect sent Referer %q", gotOtherRef)
+	}
+	if _, err := h.Run(context.Background(), map[string]any{"url": first.URL + "/near?api_key=sec-123"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotSameRef == "" {
+		t.Errorf("same-host redirect lost Referer")
+	}
+
+	// Scheme change (http -> https) on the same host also drops Referer.
+	var schemeGot []*http.Request
+	tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		schemeGot = append(schemeGot, r)
+		resp := &http.Response{Request: r, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}
+		resp.StatusCode = http.StatusOK
+		if r.URL.Scheme == "http" {
+			resp.StatusCode = http.StatusFound
+			resp.Header.Set("Location", "https://api.test/end")
+		}
+		return resp, nil
+	})
+	if _, err := (&HTTP{Client: &http.Client{Transport: tr}, MaxBody: 1024}).Run(context.Background(), map[string]any{"url": "http://api.test/start?api_key=sec-123"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(schemeGot) != 2 {
+		t.Fatalf("got %d requests, want 2", len(schemeGot))
+	}
+	if ref := schemeGot[1].Header.Get("Referer"); ref != "" {
+		t.Errorf("cross-scheme redirect sent Referer %q", ref)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
