@@ -174,7 +174,9 @@ func (d *DB) migrate() error {
 func (d *DB) reap(now time.Time) error {
 	return d.failRunning(now,
 		func(pid int) bool { return pid != os.Getpid() && !processAlive(pid) },
-		func(pid int) string { return fmt.Sprintf("onq stopped before the run finished (process %d is gone)", pid) },
+		func(pid int) string {
+			return fmt.Sprintf("onq stopped before the run finished (process %d is gone)", pid)
+		},
 	)
 }
 
