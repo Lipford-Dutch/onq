@@ -25,6 +25,35 @@ import (
 // FileName is the accounts file inside the data folder.
 const FileName = "users.yaml"
 
+// retiredMarker is created beside users.yaml the first time an account is
+// saved so emptying users.yaml later never re-enables web_password.
+const retiredMarker = ".accounts-enabled"
+
+func retiredPath(usersPath string) string {
+	return filepath.Join(filepath.Dir(usersPath), retiredMarker)
+}
+
+// Retired reports whether accounts have ever been enabled in the data folder
+// holding usersPath, retiring the shared web_password permanently.
+func Retired(usersPath string) bool {
+	if usersPath == "" {
+		return false
+	}
+	_, err := os.Stat(retiredPath(usersPath))
+	return err == nil
+}
+
+func markRetired(usersPath string) error {
+	if usersPath == "" {
+		return nil
+	}
+	p := retiredPath(usersPath)
+	if _, err := os.Stat(p); err == nil {
+		return nil
+	}
+	return os.WriteFile(p, []byte("# Accounts have been enabled; web_password is retired.\n"), 0o600)
+}
+
 // Role is what an account may do. Each role may do everything the one
 // before it may.
 type Role string
@@ -383,7 +412,13 @@ func (s *Set) save(path string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	if len(s.accounts) > 0 {
+		return markRetired(path)
+	}
+	return nil
 }
 
 // Update reads the file, lets change alter the accounts and writes the

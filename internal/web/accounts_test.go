@@ -880,3 +880,47 @@ func TestConcurrentLoginLockout(t *testing.T) {
 		t.Errorf("got no 429 responses out of %d concurrent wrong logins", n)
 	}
 }
+
+// TestSharedPasswordStaysRetiredAfterEmptyUsers checks that once an account
+// has existed, emptying users.yaml does not bring back web_password (or open
+// loopback access), either live or after restarting on the same data folder.
+func TestSharedPasswordStaysRetiredAfterEmptyUsers(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true, password: testPassword})
+	// Empty users.yaml while serve is running.
+	if err := os.WriteFile(a.live.Path(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(a.URL)
+	// Must not fall back to open UI on loopback.
+	if resp, _ := c.do(t, "GET", "/", nil, nil); !toLogin(resp) {
+		t.Fatalf("GET / after emptying users.yaml: %d, want redirect to /login", resp.StatusCode)
+	}
+	// Shared web_password must be refused.
+	resp, page := c.post(t, "/login", url.Values{"password": {testPassword}})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("POST /login with web_password after emptying users.yaml: %d, want 401", resp.StatusCode)
+	}
+	if !strings.Contains(page, "onq users add") {
+		t.Errorf("login page does not say how to add an account:\n%s", plain(page))
+	}
+
+	// Reopening the same folder (as on serve restart) must still remember.
+	reopened, err := users.OpenLive(a.live.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2 := &accountSite{live: reopened}
+	srv2 := httptest.NewServer(New(Options{
+		History: &fakeHistory{}, Workflows: fakeWorkflows{}, Runner: a.runner,
+		Redactor: secrets.NewRedactor(secrets.Map{}), Users: reopened, Password: testPassword,
+	}))
+	defer srv2.Close()
+	a2.Server = srv2
+	c2 := newClient(srv2.URL)
+	if resp, _ := c2.do(t, "GET", "/", nil, nil); !toLogin(resp) {
+		t.Fatalf("GET / after restart with emptied users.yaml: %d, want redirect to /login", resp.StatusCode)
+	}
+	if resp, _ := c2.post(t, "/login", url.Values{"password": {testPassword}}); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("POST /login with web_password after restart: %d, want 401", resp.StatusCode)
+	}
+}

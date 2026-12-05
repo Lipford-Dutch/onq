@@ -15,9 +15,10 @@ type Live struct {
 	// file loaded. It is called without Live's lock held.
 	OnReload func(err error)
 
-	mu   sync.Mutex
-	set  *Set
-	stat stat
+	mu      sync.Mutex
+	set     *Set
+	stat    stat
+	retired bool
 }
 
 type stat struct {
@@ -42,11 +43,31 @@ func OpenLive(path string) (*Live, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Live{path: path, set: s, stat: st}, nil
+	retired := s.Len() > 0 || Retired(path)
+	if s.Len() > 0 {
+		_ = markRetired(path)
+	}
+	return &Live{path: path, set: s, stat: st, retired: retired}, nil
 }
 
 // Path is the accounts file.
 func (l *Live) Path() string { return l.path }
+
+// Retired reports whether accounts have ever existed in this data folder,
+// retiring the shared web_password permanently.
+func (l *Live) Retired() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.retired || l.set.Len() > 0 {
+		l.retired = true
+		return true
+	}
+	if Retired(l.path) {
+		l.retired = true
+		return true
+	}
+	return false
+}
 
 // Current returns the accounts, loading the file again if it changed.
 func (l *Live) Current() *Set {
@@ -61,6 +82,10 @@ func (l *Live) Current() *Set {
 	l.stat = st
 	if err == nil {
 		l.set = s
+		if s.Len() > 0 {
+			l.retired = true
+			_ = markRetired(l.path)
+		}
 	}
 	cur := l.set
 	l.mu.Unlock()
@@ -78,6 +103,9 @@ func (l *Live) Update(change func(*Set) error) (*Set, error) {
 	}
 	l.mu.Lock()
 	l.set, l.stat = s, st
+	if s.Len() > 0 {
+		l.retired = true
+	}
 	l.mu.Unlock()
 	return s, nil
 }
