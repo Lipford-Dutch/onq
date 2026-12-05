@@ -262,7 +262,7 @@ code { font-size: 12px; line-height: 16px; }
 .status--skipped { color: var(--skipped); background: var(--skipped-surface); border-color: var(--skipped-border); }
 
 /* Tables of workflows and runs. */
-.table-wrap { overflow-x: auto; background: var(--surface-panel); border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.table-wrap { position: relative; max-width: 100%; overflow-x: auto; background: var(--surface-panel); border: 1px solid var(--line); border-radius: var(--radius-lg); }
 .table { width: 100%; border-collapse: collapse; }
 .table th, .table td { padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
 .table tr:last-child td { border-bottom: 0; }
@@ -399,6 +399,7 @@ a.chain__node:hover { background: var(--surface-200); }
 .step--pending .step__name, .step--pending .step__kind { color: var(--ink-muted); }
 .workflow-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--space-6); align-items: start; }
 .workflow-main { min-width: 0; display: grid; gap: var(--space-6); }
+.workflow-main > * { min-width: 0; }
 .workflow-side { min-width: 0; }
 .panel {
   padding: var(--space-4);
@@ -460,12 +461,14 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 .hint { color: var(--ink-muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
 .field-error { color: var(--failed); font: 400 12px/18px var(--font-mono); overflow-wrap: anywhere; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
-.filters__form { display: inline-flex; align-items: center; gap: var(--space-2); }
+.filters__form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 100%; min-width: 0; }
+.filters__form select { max-width: 100%; min-width: 0; }
 .segmented {
   display: inline-flex; align-items: center;
+  max-width: 100%;
   background: var(--surface-panel);
   border: 1px solid var(--line-strong); border-radius: var(--radius-md);
-  overflow: hidden;
+  overflow-x: auto;
 }
 .segmented__item {
   display: inline-flex; align-items: center; height: 30px; padding: 0 var(--space-3);
@@ -521,7 +524,7 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 .notice .icon { color: var(--ok); flex: none; }
 
 @media (max-width: 900px) {
-  .workflow-grid { grid-template-columns: 1fr; }
+  .workflow-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Narrow screens: a phone at 360px. */
