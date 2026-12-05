@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-05)
 
 - Choose light, dark or the system's theme from the header of the web UI.
   The choice is remembered, and it holds on the login page too.
