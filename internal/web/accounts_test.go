@@ -839,3 +839,44 @@ func TestEditorRoutesFollowTheRole(t *testing.T) {
 		t.Error("the editor's workflow was not written")
 	}
 }
+
+// TestConcurrentLoginLockout checks that a burst of concurrent wrong-password
+// logins cannot race past the lockout threshold during slow PBKDF2 checks.
+func TestConcurrentLoginLockout(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true})
+	const n = 20
+	codes := make([]int, n)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			c := newClient(a.URL)
+			// Prime the CSRF cookie before the burst.
+			c.do(t, "GET", "/login", nil, nil)
+			<-start
+			resp, _ := c.post(t, "/login", url.Values{"name": {"ad"}, "password": {"wrong-password-123"}})
+			codes[i] = resp.StatusCode
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	var n401, n429 int
+	for _, code := range codes {
+		switch code {
+		case http.StatusUnauthorized:
+			n401++
+		case http.StatusTooManyRequests:
+			n429++
+		default:
+			t.Errorf("unexpected status %d", code)
+		}
+	}
+	if n401 > freeTries+1 {
+		t.Errorf("got %d 401s and %d 429s; at most %d attempts may pass before lockout", n401, n429, freeTries+1)
+	}
+	if n429 == 0 {
+		t.Errorf("got no 429 responses out of %d concurrent wrong logins", n)
+	}
+}

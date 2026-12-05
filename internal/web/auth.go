@@ -238,7 +238,8 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr, now := s.clientAddr(r), s.Now()
-	if wait := s.lockout.Wait(addr, now); wait > 0 {
+	wait, finish := s.lockout.Reserve(addr, now)
+	if wait > 0 {
 		secs := int(wait.Round(time.Second) / time.Second)
 		w.Header().Set("Retry-After", fmt.Sprint(max(secs, 1)))
 		s.login(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords from this address. Try again in %ds.", max(secs, 1)))
@@ -248,7 +249,7 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 	if set := s.accounts(); set.Len() > 0 {
 		a, ok := set.Verify(r.PostFormValue("name"), r.PostFormValue("password"))
 		if !ok {
-			s.lockout.Fail(addr, now)
+			finish(false)
 			s.login(w, r, http.StatusUnauthorized, "That name and password do not match an account.")
 			return
 		}
@@ -257,12 +258,12 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 		got := sha256.Sum256([]byte(r.PostFormValue("password")))
 		want := sha256.Sum256([]byte(s.Password))
 		if s.Password == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-			s.lockout.Fail(addr, now)
+			finish(false)
 			s.login(w, r, http.StatusUnauthorized, "That is not the password. It is the secret web_password.")
 			return
 		}
 	}
-	s.lockout.Reset(addr)
+	finish(true)
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		s.sessions.end(c.Value)
 	}
