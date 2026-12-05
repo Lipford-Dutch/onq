@@ -200,6 +200,9 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, wfiles.ErrExists):
 		p.SlugError = s.clean(fmt.Sprintf("A workflow named %q already exists (%s.yaml).", slug, slug))
 		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+	case errors.Is(err, wfiles.ErrSymlink):
+		p.ProblemNote = s.clean(fmt.Sprintf("%s.yaml is a symbolic link, so nothing was written. Edit the linked file on disk instead.", slug))
+		s.page(w, http.StatusConflict, "editor", p)
 	case errors.Is(err, wfiles.ErrInvalidSlug):
 		p.SlugError = s.clean(slugErrorText(slug, err))
 		s.page(w, http.StatusUnprocessableEntity, "editor", p)
@@ -452,6 +455,9 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		p.Hash = disk.Hash
 		p.DiskText = s.clean(disk.Text)
 		p.ProblemNote = "This file changed on disk since you opened it. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
+		s.page(w, http.StatusConflict, "editor", p)
+	case errors.Is(err, wfiles.ErrSymlink):
+		p.ProblemNote = s.clean(fmt.Sprintf("%s.yaml is a symbolic link, so nothing was written. Edit the linked file on disk instead.", slug))
 		s.page(w, http.StatusConflict, "editor", p)
 	case errors.As(err, &inv):
 		p.Errors = s.cleanSlice(inv.Messages())

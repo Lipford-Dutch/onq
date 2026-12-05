@@ -460,6 +460,35 @@ func TestEditorRedactedTextareaAndSafeSlug(t *testing.T) {
 	}
 }
 
+func TestEditorRefusesSymlinkSave(t *testing.T) {
+	s := newSite(t, secrets.Map{}, nil)
+	outside := filepath.Join(t.TempDir(), "outside.yaml")
+	if err := os.WriteFile(outside, []byte(validYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(s.folder.Dir(), "sym.yaml")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	code, body, _ := s.get(t, "/workflows/sym/edit")
+	if code != 200 {
+		t.Fatalf("GET /workflows/sym/edit: %d", code)
+	}
+	tok := tokenRE.FindStringSubmatch(body)[1]
+	hash := hashRE.FindStringSubmatch(body)[1]
+	updated := strings.Replace(validYAML, "name: Demo", "name: Updated", 1)
+	code, _, body = s.post(t, "/workflows/sym/edit", url.Values{
+		"csrf": {tok}, "hash": {hash}, "text": {updated}, "action": {"save"},
+	}, nil)
+	if code != http.StatusConflict || !strings.Contains(body, "symbolic link") {
+		t.Fatalf("POST save symlink: %d\n%s", code, body)
+	}
+	fi, err := os.Lstat(link)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("sym.yaml was replaced: fi=%v err=%v", fi, err)
+	}
+}
+
 func TestEditorDeleteKeepsRunsAndExplainsInFlight(t *testing.T) {
 	skipWithoutShell(t)
 	s := newSite(t, fixtureSecrets, map[string]string{"temp.yaml": validYAML})

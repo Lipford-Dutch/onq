@@ -338,3 +338,40 @@ func TestAtomicWriteCleansUpOnRenameFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.yaml")
+	if err := os.WriteFile(outside, []byte(validYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "sym.yaml")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	st := New(Options{Dir: dir})
+	f, err := st.Read("sym")
+	if err != nil {
+		t.Fatalf("Read symlink: %v", err)
+	}
+	if _, err := st.Save(context.Background(), "sym", validYAML2, f.Hash); !errors.Is(err, ErrSymlink) {
+		t.Fatalf("Save over symlink = %v, want ErrSymlink", err)
+	}
+	// Symlink and target must both remain intact.
+	fi, err := os.Lstat(link)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("sym.yaml is no longer a symlink: fi=%v err=%v", fi, err)
+	}
+	got, _ := os.ReadFile(outside)
+	if string(got) != validYAML {
+		t.Errorf("outside target changed: %q", got)
+	}
+	// Create over a dangling symlink is also refused with ErrSymlink.
+	dangling := filepath.Join(dir, "dangling.yaml")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing.yaml"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Create(context.Background(), "dangling", validYAML); !errors.Is(err, ErrSymlink) {
+		t.Fatalf("Create over dangling symlink = %v, want ErrSymlink", err)
+	}
+}
