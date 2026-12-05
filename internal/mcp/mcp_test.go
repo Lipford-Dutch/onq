@@ -329,3 +329,32 @@ func TestCancelLeavesAnotherRunsCall(t *testing.T) {
 		t.Errorf("the other call failed: %v", err)
 	}
 }
+
+// TestStdioChildEnvStripsSecrets checks that ONQ_SECRET_* variables in OnQ's
+// environment are never inherited by a stdio MCP server child, while variables
+// explicitly configured under env are expanded and passed.
+func TestStdioChildEnvStripsSecrets(t *testing.T) {
+	t.Setenv("ONQ_SECRET_LEAK_CHECK", "super-secret-leak-99")
+	envDump := filepath.Join(t.TempDir(), "child.env")
+	srv := config.MCPServer{
+		Command: []string{"sh", "-c", fmt.Sprintf("env > %q; exec %q", envDump, fakeBin)},
+		Env:     map[string]string{"EXPLICIT_KEY": "${secrets.allowed}"},
+	}
+	store := secrets.Map{"allowed": "allowed-val-42"}
+	m := NewManager(map[string]config.MCPServer{"s": srv}, store)
+	defer m.Close()
+	if _, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(envDump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	if strings.Contains(got, "ONQ_SECRET_LEAK_CHECK") || strings.Contains(got, "super-secret-leak-99") {
+		t.Errorf("stdio MCP child inherited ONQ_SECRET_* from parent env:\n%s", got)
+	}
+	if !strings.Contains(got, "EXPLICIT_KEY=allowed-val-42") {
+		t.Errorf("stdio MCP child missing configured env EXPLICIT_KEY:\n%s", got)
+	}
+}

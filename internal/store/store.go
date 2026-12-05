@@ -172,7 +172,12 @@ func (d *DB) migrate() error {
 // every run records the process id of the onq that runs it, and a run whose
 // process no longer exists on this machine cannot finish.
 func (d *DB) reap(now time.Time) error {
-	return d.failRunning(now, func(pid int) bool { return pid != os.Getpid() && !processAlive(pid) })
+	return d.failRunning(now,
+		func(pid int) bool { return pid != os.Getpid() && !processAlive(pid) },
+		func(pid int) string {
+			return fmt.Sprintf("onq stopped before the run finished (process %d is gone)", pid)
+		},
+	)
 }
 
 // ReapOwn marks failed each run still running under this process's own id.
@@ -180,11 +185,14 @@ func (d *DB) reap(now time.Time) error {
 // onq that had the same id, which is every restart in a container, where
 // onq is always process 1.
 func (d *DB) ReapOwn() error {
-	return d.failRunning(time.Now(), func(pid int) bool { return pid == os.Getpid() })
+	return d.failRunning(time.Now(),
+		func(pid int) bool { return pid == os.Getpid() },
+		func(int) string { return "onq stopped before the run finished (earlier instance)" },
+	)
 }
 
 // failRunning marks failed each running run whose process id gone accepts.
-func (d *DB) failRunning(now time.Time, gone func(pid int) bool) error {
+func (d *DB) failRunning(now time.Time, gone func(pid int) bool, reason func(pid int) string) error {
 	rows, err := d.db.Query(`SELECT id, pid FROM runs WHERE status = 'running'`)
 	if err != nil {
 		return err
@@ -208,9 +216,8 @@ func (d *DB) failRunning(now time.Time, gone func(pid int) bool) error {
 		return err
 	}
 	for i, id := range dead {
-		msg := fmt.Sprintf("onq stopped before the run finished (process %d is gone)", pids[i])
 		if _, err := d.db.Exec(`UPDATE runs SET status = 'failed', finished = ?, error = ? WHERE id = ? AND status = 'running'`,
-			formatTime(now), msg, id); err != nil {
+			formatTime(now), reason(pids[i]), id); err != nil {
 			return err
 		}
 	}

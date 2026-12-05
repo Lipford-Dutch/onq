@@ -270,6 +270,11 @@ func (d *DB) Runs(workflow string, limit int) ([]Run, error) {
 
 // List lists the runs f picks, newest first.
 func (d *DB) List(f Filter) ([]Run, error) {
+	if f.Status == "" || f.Status == out.Running || f.Status == out.Failed {
+		if err := d.reap(time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	q := `SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by FROM runs WHERE 1 = 1`
 	var args []any
 	if f.Workflow != "" {
@@ -314,6 +319,15 @@ func (d *DB) Get(id int64) (*Run, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if r.Status == out.Running {
+		if err := d.reap(time.Now()); err != nil {
+			return nil, err
+		}
+		row = d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by FROM runs WHERE id = ?`, id)
+		if r, err = scanRun(row); err != nil {
+			return nil, err
+		}
 	}
 	rows, err := d.db.Query(`SELECT step, kind, status, attempt, attempts, stopped, started, duration_ns, input, output, error
 		FROM step_results WHERE run_id = ? ORDER BY seq`, id)

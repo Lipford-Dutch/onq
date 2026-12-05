@@ -121,10 +121,15 @@ func (s *server) accounts() *users.Set {
 	return s.Users.Current()
 }
 
-// loginNeeded reports whether pages need a login: there is an account, a
-// shared password, or serve refuses the open UI.
+// sharedRetired reports whether accounts have ever existed, retiring web_password.
+func (s *server) sharedRetired() bool {
+	return s.Users != nil && s.Users.Retired()
+}
+
+// loginNeeded reports whether pages need a login: there is an account, accounts
+// were enabled, there is a shared password, or serve refuses the open UI.
 func (s *server) loginNeeded() bool {
-	return s.NeedLogin || s.Password != "" || s.accounts().Len() > 0
+	return s.NeedLogin || s.Password != "" || s.accounts().Len() > 0 || s.sharedRetired()
 }
 
 type whoKey struct{}
@@ -161,6 +166,11 @@ func (s *server) who(r *http.Request) identity {
 			return identity{}
 		}
 		return identity{in: true, account: a.Name, display: a.Shown(), role: a.Role, token: token}
+	case s.sharedRetired():
+		if token != "" {
+			s.sessions.end(token)
+		}
+		return identity{}
 	case s.Password != "":
 		if token == "" || se.account != "" {
 			return identity{}
@@ -202,11 +212,12 @@ func (s *server) allow(least level, h http.HandlerFunc) http.Handler {
 
 type loginPage struct {
 	base
-	Next     string
-	Problem  string
-	Accounts bool   // ask for a name
-	Name     string // the name typed, kept after a wrong password
-	NoWayIn  bool   // no account and no password: nobody can log in
+	Next          string
+	Problem       string
+	Accounts      bool   // ask for a name
+	Name          string // the name typed, kept after a wrong password
+	NoWayIn       bool   // no account and no usable password: nobody can log in
+	SharedRetired bool   // accounts existed before, so web_password is retired
 }
 
 // loginForm is GET /login.
@@ -225,7 +236,8 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, code int, problem
 	if p.Accounts {
 		p.Name = r.PostFormValue("name")
 	}
-	p.NoWayIn = !p.Accounts && s.Password == ""
+	p.SharedRetired = !p.Accounts && s.sharedRetired()
+	p.NoWayIn = !p.Accounts && (s.Password == "" || p.SharedRetired)
 	s.page(w, code, "login", p)
 }
 
@@ -238,7 +250,8 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr, now := s.clientAddr(r), s.Now()
-	if wait := s.lockout.Wait(addr, now); wait > 0 {
+	wait, finish := s.lockout.Reserve(addr, now)
+	if wait > 0 {
 		secs := int(wait.Round(time.Second) / time.Second)
 		w.Header().Set("Retry-After", fmt.Sprint(max(secs, 1)))
 		s.login(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords from this address. Try again in %ds.", max(secs, 1)))
@@ -248,21 +261,25 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 	if set := s.accounts(); set.Len() > 0 {
 		a, ok := set.Verify(r.PostFormValue("name"), r.PostFormValue("password"))
 		if !ok {
-			s.lockout.Fail(addr, now)
+			finish(false)
 			s.login(w, r, http.StatusUnauthorized, "That name and password do not match an account.")
 			return
 		}
 		account, st = a.Name, stamp(a)
+	} else if s.sharedRetired() {
+		finish(false)
+		s.login(w, r, http.StatusUnauthorized, "Accounts were enabled, so web_password no longer logs anyone in, and users.yaml has no accounts. Add an account with: onq users add <name>.")
+		return
 	} else {
 		got := sha256.Sum256([]byte(r.PostFormValue("password")))
 		want := sha256.Sum256([]byte(s.Password))
 		if s.Password == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-			s.lockout.Fail(addr, now)
+			finish(false)
 			s.login(w, r, http.StatusUnauthorized, "That is not the password. It is the secret web_password.")
 			return
 		}
 	}
-	s.lockout.Reset(addr)
+	finish(true)
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		s.sessions.end(c.Value)
 	}

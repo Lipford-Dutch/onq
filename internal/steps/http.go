@@ -168,10 +168,11 @@ func (h *HTTP) Run(ctx context.Context, raw any) (any, error) {
 }
 
 // redirectPolicy follows up to 10 redirects. A redirect to another host or
-// another scheme gets none of the headers named in keys: Go drops
+// another scheme gets none of the headers named in keys (Go drops
 // Authorization and Cookie only for another host, an API key in any other
 // header is as secret, and a move from https to http would send them in
-// clear text.
+// clear text) and no Referer header (which can carry a secret from the
+// previous URL's query string).
 func redirectPolicy(keys []string) func(*http.Request, []*http.Request) error {
 	return func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -181,6 +182,9 @@ func redirectPolicy(keys []string) func(*http.Request, []*http.Request) error {
 			for _, k := range keys {
 				next.Header.Del(k)
 			}
+		}
+		if prev := via[len(via)-1].URL; next.URL.Host != prev.Host || next.URL.Scheme != prev.Scheme {
+			next.Header.Del("Referer")
 		}
 		return nil
 	}

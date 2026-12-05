@@ -493,7 +493,7 @@ rules of §4 still hold except where this section says otherwise.
 - §9.3 becomes: everyone with the editor or admin role is trusted with the
   machine, because a command step runs anything.
 - The database still holds history and cursors only. Accounts live in a
-  file, `users.yaml`, beside `secrets.yaml`.
+  file, `users.yaml`, beside `secrets`.
 
 ### 11.2 M7: the shell of the web UI
 

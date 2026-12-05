@@ -9,9 +9,11 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
@@ -222,9 +224,11 @@ func runMCPServe(c *Context) int {
 		},
 	})
 	srv := mcpserver.NewServer(backend, c.Env.Version)
-	transport := &sdk.IOTransport{
-		Reader: io.NopCloser(c.Env.Stdin),
-		Writer: nopWriteCloser{c.Env.Stdout},
+	transport := &drainingTransport{
+		inner: &sdk.IOTransport{
+			Reader: io.NopCloser(c.Env.Stdin),
+			Writer: nopWriteCloser{c.Env.Stdout},
+		},
 	}
 	err := srv.Run(ctx, transport)
 	backend.Wait()
@@ -233,6 +237,93 @@ func runMCPServe(c *Context) int {
 		return exit.Error
 	}
 	return exit.OK
+}
+
+// drainingTransport wraps an MCP transport so that EOF or a read error on
+// stdin waits for responses to every JSON-RPC request already read before
+// closing the connection.
+type drainingTransport struct {
+	inner sdk.Transport
+}
+
+func (t *drainingTransport) Connect(ctx context.Context) (sdk.Connection, error) {
+	conn, err := t.inner.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	idle := make(chan struct{})
+	close(idle)
+	return &drainingConn{
+		Connection: conn,
+		pending:    map[jsonrpc.ID]int{},
+		idle:       idle,
+	}, nil
+}
+
+type drainingConn struct {
+	sdk.Connection
+	mu      sync.Mutex
+	pending map[jsonrpc.ID]int
+	idle    chan struct{} // closed whenever len(pending) == 0 or closed
+	closed  bool
+}
+
+func (c *drainingConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	msg, err := c.Connection.Read(ctx)
+	if err != nil {
+		c.mu.Lock()
+		idle := c.idle
+		closed := c.closed
+		c.mu.Unlock()
+		if !closed {
+			select {
+			case <-idle:
+			case <-ctx.Done():
+			}
+		}
+		return nil, err
+	}
+	if req, ok := msg.(*jsonrpc.Request); ok && req.ID.IsValid() {
+		c.mu.Lock()
+		if !c.closed {
+			if len(c.pending) == 0 {
+				c.idle = make(chan struct{})
+			}
+			c.pending[req.ID]++
+		}
+		c.mu.Unlock()
+	}
+	return msg, nil
+}
+
+func (c *drainingConn) Write(ctx context.Context, msg jsonrpc.Message) error {
+	err := c.Connection.Write(ctx, msg)
+	if resp, ok := msg.(*jsonrpc.Response); ok && resp.ID.IsValid() {
+		c.mu.Lock()
+		if n := c.pending[resp.ID]; n > 1 {
+			c.pending[resp.ID] = n - 1
+		} else if n == 1 {
+			delete(c.pending, resp.ID)
+			if len(c.pending) == 0 && !c.closed {
+				close(c.idle)
+			}
+		}
+		c.mu.Unlock()
+	}
+	return err
+}
+
+func (c *drainingConn) Close() error {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		if len(c.pending) > 0 {
+			c.pending = nil
+			close(c.idle)
+		}
+	}
+	c.mu.Unlock()
+	return c.Connection.Close()
 }
 
 type nopWriteCloser struct{ io.Writer }

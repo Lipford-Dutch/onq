@@ -67,6 +67,7 @@ type Runner interface {
 type Accounts interface {
 	Current() *users.Set // the accounts now; never changed once returned
 	Update(change func(*users.Set) error) (*users.Set, error)
+	Retired() bool // true once an account has ever existed, retiring web_password
 }
 
 // Redactor hides secret values. *secrets.Redactor satisfies it.

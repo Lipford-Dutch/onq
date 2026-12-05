@@ -111,3 +111,4 @@ Scratch data: `ONQ_DATA` or `--data <dir>` moves workflows, `config.yaml`,
 
 - 2026-12-03, a three-model read of main before v0.1.0 (not a run of the
   app); its fixes are on main. No skeptic round has run on v0.1 or v0.2.
+- 2026-12-05, main at 75f2dc9, worklog/reports/onq-review-2026-12-05.md, issues #34 to #41.

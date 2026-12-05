@@ -62,28 +62,35 @@ func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		auth := r.Header.Get("Authorization")
+		if auth == "" {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 		addr, now := lockout.ClientAddr(r, opts.TrustProxy), opts.Now()
-		if wait := lim.Wait(addr, now); wait > 0 {
+		wait, finish := lim.Reserve(addr, now)
+		if wait > 0 {
 			secs := max(int(wait.Round(time.Second)/time.Second), 1)
 			w.Header().Set("Retry-After", fmt.Sprint(secs))
 			http.Error(w, fmt.Sprintf("too many wrong tokens from this address; try again in %ds", secs), http.StatusTooManyRequests)
 			return
 		}
-		scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		scheme, tok, ok := strings.Cut(auth, " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") {
-			lim.Fail(addr, now)
+			finish(false)
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		gotSum := sha256.Sum256([]byte(tok))
 		if subtle.ConstantTimeCompare(gotSum[:], wantSum[:]) != 1 {
-			lim.Fail(addr, now)
+			finish(false)
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		lim.Reset(addr)
+		finish(true)
 		mcpHandler.ServeHTTP(w, r)
 	})
 }

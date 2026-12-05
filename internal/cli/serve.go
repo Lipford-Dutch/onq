@@ -103,11 +103,14 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		log.Log("users-reloaded")
 	}
 	password, _ := sec.Get(webPassword)
-	mode, problem := webAccess(ln.Addr(), password, cfg.TrustProxy, accounts.Current().Len())
+	mode, problem := webAccess(ln.Addr(), password, cfg.TrustProxy, accounts.Current().Len(), accounts.Retired())
 	if problem != "" {
 		ln.Close()
 		fmt.Fprint(c.Env.Stderr, problem)
 		return exit.Error
+	}
+	if accounts.Retired() && accounts.Current().Len() == 0 {
+		log.Log("users-empty", "note", "users.yaml has no accounts and web_password is retired; add an account with: onq users add <name>")
 	}
 	servedBackend := mcpserver.NewServedBackend(db, svc, cfg.MCPServers, func(ctx context.Context, _ secrets.Store) (context.Context, error) {
 		return steps.WithAgents(ctx, cfg.Agents), nil
@@ -219,8 +222,8 @@ const (
 // loopback address for the whole internet. With neither the UI is open
 // only when serve listens on loopback and no proxy is trusted; otherwise
 // problem is the message that stops serve from starting.
-func webAccess(addr net.Addr, password string, trustProxy bool, accounts int) (mode, problem string) {
-	if accounts > 0 {
+func webAccess(addr net.Addr, password string, trustProxy bool, accounts int, retired bool) (mode, problem string) {
+	if accounts > 0 || retired {
 		return webAccounts, ""
 	}
 	if password != "" {

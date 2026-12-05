@@ -98,7 +98,7 @@ exactly that. It answers at once, without waiting for the run:
 | `404` | No workflow listens on the path. |
 | `405` | The path is known but the method is not `POST`. |
 | `413` | The body is over 1 MiB. |
-| `429` | The workflow's queue is full (`max_queue` in `config.yaml`). Nothing is stored; the `Retry-After` header says how many seconds to wait before sending again. |
+| `429` | The workflow has as much waiting or going as it may (`max_queue` in `config.yaml`; see Overlap and catch-up). Nothing is stored; the `Retry-After` header says how many seconds to wait before sending again. |
 
 ```text
 curl -X POST http://127.0.0.1:8377/hooks/new-lead \
@@ -143,9 +143,9 @@ would otherwise be lost. Setting `overlap` always wins.
 
 | `overlap` | What happens to the new firing |
 |---|---|
-| `skip` | A schedule's or a webhook's firing is stored as a `skipped` run, with the reason as its error. A poll's item is not fired and not marked seen: `skip` on a poll means "try this item again next time", not "drop it". |
+| `skip` | A schedule's or a webhook's firing is stored as a `skipped` run, with the reason as its error. While one run goes, at most `max_queue` webhook firings are stored as `skipped`; past that a webhook is answered `429` with nothing stored. A poll's item is not fired and not marked seen: `skip` on a poll means "try this item again next time", not "drop it". |
 | `queue` | It waits, stored as `running`, and starts when the runs before it have ended, in the order they fired. At most `max_queue` (default 100) wait per workflow. Past that, a schedule's firing is stored as `skipped`, a webhook is answered `429` with nothing stored, and a poll's item is offered again next time. |
-| `allow` | It starts at once, beside the other. |
+| `allow` | It starts at once, beside the other. At most `max_runs` plus `max_queue` runs of one workflow go or wait this way; past that a webhook is answered `429` with nothing stored, a schedule's firing is stored as `skipped`, and a poll's item is offered again next time. |
 
 A schedule does not replay times it missed while OnQ was stopped. With
 `catch_up: true`, it fires once on start when its line matched since the
@@ -602,7 +602,7 @@ time=2026-11-30T09:00:00.470Z event=finished workflow=new-lead run=12 status=ok 
 |---|---|---|
 | `listen` | `127.0.0.1:8377` | The address to listen on. `--listen` wins over it. |
 | `max_runs` | `8` | How many runs execute at once, across every workflow; more wait their turn. |
-| `max_queue` | `100` | How many firings of one workflow may wait with `overlap: queue`. |
+| `max_queue` | `100` | How many firings of one workflow may wait with `overlap: queue`. It also bounds `overlap: skip` and `overlap: allow` for webhooks (see Overlap and catch-up). |
 | `shutdown_grace` | `30s` | How long running steps get to finish when `serve` is stopped. |
 | `trust_proxy` | `false` | Set it when a proxy or tunnel in front of `serve` sets `X-Forwarded-Proto` and `X-Forwarded-For`: the web UI then marks its cookies `Secure` when the proxy says the browser used HTTPS, and counts wrong passwords by the last address in `X-Forwarded-For`, the one the proxy wrote. It needs `web_password`: `serve` refuses to start with `trust_proxy` and no password. |
 

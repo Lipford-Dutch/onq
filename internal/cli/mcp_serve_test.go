@@ -454,3 +454,44 @@ steps:
 	defer hcs.Close()
 	checkValidate(t, hcs)
 }
+
+// TestMCPServeDrainsBeforeEOFAndBadLine checks that `onq mcp serve` answers
+// every valid JSON-RPC request already read from stdin before exiting on EOF
+// or on a subsequent malformed line.
+func TestMCPServeDrainsBeforeEOFAndBadLine(t *testing.T) {
+	data := t.TempDir()
+	runStdio := func(in string, args ...string) (int, string, string) {
+		var outBuf, errBuf bytes.Buffer
+		code := Run(args, Env{
+			Stdin: strings.NewReader(in), Stdout: &outBuf, Stderr: &errBuf,
+			Getenv: func(string) string { return "" }, Version: "test",
+		})
+		return code, outBuf.String(), errBuf.String()
+	}
+	if code, _, stderr := runStdio("", "init", data); code != exit.OK {
+		t.Fatalf("init failed (%d): %s", code, stderr)
+	}
+	initReq := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
+	notif := `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	callReq := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_workflows","arguments":{}}}`
+
+	// 1. Immediate EOF right after valid requests.
+	input := strings.Join([]string{initReq, notif, callReq}, "\n") + "\n"
+	code, stdout, stderr := runStdio(input, "--data", data, "mcp", "serve")
+	if code != exit.OK {
+		t.Fatalf("EOF case exited %d, stderr: %s", code, stderr)
+	}
+	if !strings.Contains(stdout, `"id":1`) || !strings.Contains(stdout, `"id":2`) || !strings.Contains(stdout, `"hello"`) {
+		t.Fatalf("EOF case dropped responses; stdout=%q stderr=%q", stdout, stderr)
+	}
+
+	// 2. Garbage line right after valid requests: earlier requests are still answered.
+	badInput := input + "garbage not json\n"
+	code, stdout, stderr = runStdio(badInput, "--data", data, "mcp", "serve")
+	if code == exit.OK {
+		t.Fatalf("bad line case exited 0, want error; stdout=%q", stdout)
+	}
+	if !strings.Contains(stdout, `"id":1`) || !strings.Contains(stdout, `"id":2`) || !strings.Contains(stdout, `"hello"`) {
+		t.Fatalf("bad line case dropped earlier responses; stdout=%q stderr=%q", stdout, stderr)
+	}
+}

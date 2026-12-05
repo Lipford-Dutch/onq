@@ -335,6 +335,51 @@ func TestDeadRunIsFailed(t *testing.T) {
 	if runs, _ = db.Runs("w", 10); runs[0].Status != out.Failed || runs[0].Finished.IsZero() {
 		t.Errorf("a run left under this process id was not reaped: %+v", runs[0])
 	}
+	if strings.Contains(runs[0].Error, "is gone") {
+		t.Errorf("ReapOwn error should not claim current pid is gone: %q", runs[0].Error)
+	}
+}
+
+// TestReapWithoutReopen checks that an already-open DB (as in onq serve)
+// notices a run whose process has exited without closing and reopening.
+func TestReapWithoutReopen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no process check")
+	}
+	dir := t.TempDir()
+	db := open(t, dir)
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	dead := cmd.Process.Pid
+	res1, err := db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, payload, pid) VALUES ('w', 'manual', 'running', ?, '{}', ?)`,
+		formatTime(time.Now()), dead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id1, _ := res1.LastInsertId()
+	// Get alone must notice the dead process without a reopen.
+	got, err := db.Get(id1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != out.Failed || !strings.Contains(got.Error, fmt.Sprintf("process %d is gone", dead)) || got.Finished.IsZero() {
+		t.Errorf("Get on dead run without reopen: %+v", got)
+	}
+
+	// List must also reap a dead process without a reopen.
+	if _, err := db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, payload, pid) VALUES ('w', 'manual', 'running', ?, '{}', ?)`,
+		formatTime(time.Now()), dead); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := db.List(Filter{Workflow: "w", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 2 || runs[0].Status != out.Failed || runs[0].Finished.IsZero() {
+		t.Errorf("List on dead run without reopen: %+v", runs)
+	}
 }
 
 // TestTwoProcessesWrite starts two copies of this test binary that each

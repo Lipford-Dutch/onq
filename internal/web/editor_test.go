@@ -408,19 +408,22 @@ func TestEditorSizeLimits(t *testing.T) {
 	}
 }
 
-func TestEditorUnredactedTextareaAndSafeSlug(t *testing.T) {
+func TestEditorRedactedTextareaAndSafeSlug(t *testing.T) {
 	const literalSecret = "literal-in-file-secret-9921"
 	sec := secrets.Map{"mine": literalSecret}
 	src := "name: Legacy\non:\n  webhook:\n    path: /hooks/legacy\nsteps:\n  - name: s\n    command:\n      argv: [echo, " + literalSecret + "]\n"
 	s := newSite(t, sec, map[string]string{"My.Flow.yaml": src})
 
-	// Existing file with capitals and dots opens, shows unredacted text in textarea, saves, and deletes.
+	// Existing file with capitals and dots opens, redacts literal secrets in textarea, saves, and deletes.
 	code, body, _ := s.get(t, "/workflows/My.Flow/edit")
 	if code != 200 {
 		t.Fatalf("GET /workflows/My.Flow/edit: %d", code)
 	}
-	if !strings.Contains(body, literalSecret) {
-		t.Error("editor textarea redacted the file's text on disk")
+	if strings.Contains(body, literalSecret) {
+		t.Error("editor textarea leaked literal secret in clear text")
+	}
+	if !strings.Contains(body, secrets.Mask+" ${secrets.mine}") {
+		t.Error("editor textarea did not show the redaction mark")
 	}
 	tok := tokenRE.FindStringSubmatch(body)[1]
 	hash := hashRE.FindStringSubmatch(body)[1]
@@ -454,6 +457,35 @@ func TestEditorUnredactedTextareaAndSafeSlug(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.folder.Dir(), "My.Flow.yaml")); !os.IsNotExist(err) {
 		t.Fatal("My.Flow.yaml was not deleted")
+	}
+}
+
+func TestEditorRefusesSymlinkSave(t *testing.T) {
+	s := newSite(t, secrets.Map{}, nil)
+	outside := filepath.Join(t.TempDir(), "outside.yaml")
+	if err := os.WriteFile(outside, []byte(validYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(s.folder.Dir(), "sym.yaml")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	code, body, _ := s.get(t, "/workflows/sym/edit")
+	if code != 200 {
+		t.Fatalf("GET /workflows/sym/edit: %d", code)
+	}
+	tok := tokenRE.FindStringSubmatch(body)[1]
+	hash := hashRE.FindStringSubmatch(body)[1]
+	updated := strings.Replace(validYAML, "name: Demo", "name: Updated", 1)
+	code, _, body = s.post(t, "/workflows/sym/edit", url.Values{
+		"csrf": {tok}, "hash": {hash}, "text": {updated}, "action": {"save"},
+	}, nil)
+	if code != http.StatusConflict || !strings.Contains(body, "symbolic link") {
+		t.Fatalf("POST save symlink: %d\n%s", code, body)
+	}
+	fi, err := os.Lstat(link)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("sym.yaml was replaced: fi=%v err=%v", fi, err)
 	}
 }
 

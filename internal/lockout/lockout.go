@@ -27,14 +27,72 @@ type Limiter struct {
 }
 
 type tries struct {
-	wrong int
-	last  time.Time // the last failure
-	until time.Time // no try before this
+	wrong   int
+	pending int
+	last    time.Time // the last failure or attempt
+	until   time.Time // no try before this
 }
 
 // New returns an empty Limiter.
 func New() *Limiter {
 	return &Limiter{byIP: map[string]*tries{}}
+}
+
+// Reserve checks whether addr may try a credential at now and holds an
+// in-flight slot so concurrent attempts cannot race past FreeTries (or past
+// a single retry after a backoff wait). When wait is 0, the caller must call
+// finish(true) on a match or finish(false) on a wrong credential.
+func (l *Limiter) Reserve(addr string, now time.Time) (time.Duration, func(ok bool)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if t := l.byIP[addr]; t != nil {
+		if now.Before(t.until) {
+			return t.until.Sub(now), nil
+		}
+		if t.pending > 0 && t.wrong+t.pending > FreeTries {
+			return backoff(t.wrong + t.pending), nil
+		}
+	}
+	l.prune(now)
+	t := l.byIP[addr]
+	if t == nil {
+		if len(l.byIP) >= MaxTracked {
+			l.forgetOldest()
+		}
+		t = &tries{}
+		l.byIP[addr] = t
+	}
+	t.pending++
+	t.last = now
+	var done bool
+	return 0, func(ok bool) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if done {
+			return
+		}
+		done = true
+		t.pending--
+		if ok {
+			t.wrong = 0
+			t.until = time.Time{}
+			if t.pending == 0 && l.byIP[addr] == t {
+				delete(l.byIP, addr)
+			}
+			return
+		}
+		t.wrong++
+		t.last = now
+		if d := backoff(t.wrong); d > 0 {
+			t.until = now.Add(d)
+		}
+		if l.byIP[addr] == nil {
+			if len(l.byIP) >= MaxTracked {
+				l.forgetOldest()
+			}
+			l.byIP[addr] = t
+		}
+	}
 }
 
 // Wait is how long addr must still wait before trying again.
@@ -51,11 +109,7 @@ func (l *Limiter) Wait(addr string, now time.Time) time.Duration {
 func (l *Limiter) Fail(addr string, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for k, t := range l.byIP {
-		if now.Sub(t.last) > time.Hour && !now.Before(t.until) {
-			delete(l.byIP, k)
-		}
-	}
+	l.prune(now)
 	t := l.byIP[addr]
 	if t == nil {
 		if len(l.byIP) >= MaxTracked {
@@ -66,12 +120,27 @@ func (l *Limiter) Fail(addr string, now time.Time) {
 	}
 	t.wrong++
 	t.last = now
-	if t.wrong > FreeTries {
-		d := FirstWait
-		for i := FreeTries + 1; i < t.wrong && d < LongestWait; i++ {
-			d *= 2
+	if d := backoff(t.wrong); d > 0 {
+		t.until = now.Add(d)
+	}
+}
+
+func backoff(wrong int) time.Duration {
+	if wrong <= FreeTries {
+		return 0
+	}
+	d := FirstWait
+	for i := FreeTries + 1; i < wrong && d < LongestWait; i++ {
+		d *= 2
+	}
+	return min(d, LongestWait)
+}
+
+func (l *Limiter) prune(now time.Time) {
+	for k, t := range l.byIP {
+		if t.pending == 0 && now.Sub(t.last) > time.Hour && !now.Before(t.until) {
+			delete(l.byIP, k)
 		}
-		t.until = now.Add(min(d, LongestWait))
 	}
 }
 
@@ -87,8 +156,15 @@ func (l *Limiter) forgetOldest() {
 	var oldest string
 	var at time.Time
 	for k, t := range l.byIP {
-		if oldest == "" || t.last.Before(at) {
+		if t.pending == 0 && (oldest == "" || t.last.Before(at)) {
 			oldest, at = k, t.last
+		}
+	}
+	if oldest == "" {
+		for k, t := range l.byIP {
+			if oldest == "" || t.last.Before(at) {
+				oldest, at = k, t.last
+			}
 		}
 	}
 	delete(l.byIP, oldest)

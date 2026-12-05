@@ -327,7 +327,7 @@ wait_for() {
 wait_for 100 grep -q 'event=listening' "$scratch/serve.log"
 base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve.log" | head -n 1)"
 wait_for 100 curl -fsS "$base/healthz"
-curl -fsS "$base/healthz" | grep -q '"workflows":2'
+grep -q '"workflows":2' <<<"$(curl -fsS "$base/healthz")"
 grep -q 'web=open-loopback' "$scratch/serve.log"
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/")" = 200
 # post <path> <secret> <word>: prints the status code; the body goes to post.json.
@@ -375,7 +375,7 @@ test "$(post /hooks/hello "$ONQ_SECRET_HOOK_TOKEN" x)" = 404
 printf 'name: Broken\non: {}\nsteps: []\n' >"$srv/workflows/hello.yaml"
 wait_for 100 grep -q 'event=invalid workflow=hello' "$scratch/serve.log"
 grep -q 'event=kept workflow=hello' "$scratch/serve.log"
-curl -fsS "$base/healthz" | grep -q '"invalid":1'
+grep -q '"invalid":1' <<<"$(curl -fsS "$base/healthz")"
 test "$(post /hooks/hello-again "$ONQ_SECRET_HOOK_TOKEN" four)" = 202
 # A second serve on the same data folder refuses and names the first.
 code=0
@@ -393,7 +393,7 @@ curl -sS -D "$scratch/ui.head" -o "$scratch/ui.html" "$base/"
 grep -q '^HTTP/1.1 200' "$scratch/ui.head"
 grep -qi "^content-security-policy: default-src 'none'" "$scratch/ui.head"
 grep -q 'Burst' "$scratch/ui.html"
-curl -fsS "$base/runs/$id" | grep -q '</svg>ok</span>'
+grep -q '</svg>ok</span>' <<<"$(curl -fsS "$base/runs/$id")"
 test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/runs/$id/rerun")" = 403
 # M7: /settings shows the version and secret names (never values), and
 # POST /theme sets onq_theme and returns to the page.
@@ -408,7 +408,7 @@ test -n "$csrf"
 test "$(curl -sS -b "$scratch/cookies.txt" -c "$scratch/cookies.txt" -o /dev/null -w '%{http_code}' \
   -X POST "$base/theme" -H "Origin: $base" -d "csrf=$csrf&theme=dark&return=/settings")" = 303
 grep -q 'onq_theme[[:space:]]dark' "$scratch/cookies.txt"
-curl -fsS -b "$scratch/cookies.txt" "$base/settings" | grep -q 'data-theme="dark"'
+grep -q 'data-theme="dark"' <<<"$(curl -fsS -b "$scratch/cookies.txt" "$base/settings")"
 # M8: create a workflow through the browser form, fire it, refuse an invalid
 # edit without touching disk, and delete it (runs stay in history).
 curl -sS -b "$scratch/cookies.txt" -c "$scratch/cookies.txt" -o "$scratch/new-wf.html" "$base/new"
@@ -421,7 +421,7 @@ test "$(curl -sS -b "$scratch/cookies.txt" -o /dev/null -w '%{http_code}' \
   --data-urlencode "csrf=$csrf" --data-urlencode "slug=browser-flow" \
   --data-urlencode "text=$browser_yaml" --data-urlencode "action=save")" = 303
 test -f "$srv/workflows/browser-flow.yaml"
-curl -fsS -b "$scratch/cookies.txt" "$base/workflows/browser-flow" | grep -q 'Browser flow'
+grep -q 'Browser flow' <<<"$(curl -fsS -b "$scratch/cookies.txt" "$base/workflows/browser-flow")"
 fire_loc="$(curl -sS -b "$scratch/cookies.txt" -D "$scratch/fire.head" -o /dev/null -w '%{http_code}' \
   -X POST "$base/workflows/browser-flow/run" -H "Origin: $base" \
   --data-urlencode "csrf=$csrf" --data-urlencode 'payload={}')"
@@ -591,15 +591,15 @@ fire_as() {
 }
 test "$(login vic wrong-password-0 "$scratch/vic.jar")" = 401
 test "$(login vic accept-viewer-pass-2 "$scratch/vic.jar")" = 303
-if curl -fsS -b "$scratch/vic.jar" "$base/workflows/burst" | grep -q 'action="/workflows/burst/run"'; then echo "a viewer is shown the fire form"; exit 1; fi
+if grep -q 'action="/workflows/burst/run"' <<<"$(curl -fsS -b "$scratch/vic.jar" "$base/workflows/burst")"; then echo "a viewer is shown the fire form"; exit 1; fi
 test "$(fire_as "$scratch/vic.jar")" = 403
 test "$(login eddie accept-editor-pass-3 "$scratch/eddie.jar")" = 303
-curl -fsS -b "$scratch/eddie.jar" "$base/" | grep -q 'Eddie E'
+grep -q 'Eddie E' <<<"$(curl -fsS -b "$scratch/eddie.jar" "$base/")"
 test "$(fire_as "$scratch/eddie.jar")" = 303
 id="$(tr -d '\r' <"$scratch/fire.head" | sed -n 's/^[Ll]ocation: \/runs\/\([0-9][0-9]*\)$/\1/p')"
 test -n "$id"
 "$bin" --data "$acc" show "$id" --json | grep -qF '"fired_by":"eddie"'
-curl -fsS -b "$scratch/eddie.jar" "$base/runs/$id" | grep -q 'manual, by eddie'
+grep -q 'manual, by eddie' <<<"$(curl -fsS -b "$scratch/eddie.jar" "$base/runs/$id")"
 # A viewer is refused the editor; an editor creates a workflow with its form.
 test "$(curl -sS -b "$scratch/vic.jar" -o /dev/null -w '%{http_code}' "$base/new")" = 403
 tok="$(form_token "$scratch/eddie.jar" /new)"

@@ -3,6 +3,8 @@ package lockout
 import (
 	"fmt"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -49,5 +51,69 @@ func TestClientAddr(t *testing.T) {
 	}
 	if got := ClientAddr(req, true); got != "203.0.113.7" {
 		t.Errorf("trustProxy=true: got %q, want 203.0.113.7", got)
+	}
+}
+
+func TestLimiterReserveConcurrent(t *testing.T) {
+	l := New()
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	const burst = 40
+	var allowed atomic.Int32
+	start := make(chan struct{})
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			wait, finish := l.Reserve("10.0.0.1", now)
+			if wait == 0 {
+				allowed.Add(1)
+				<-release
+				finish(false)
+			}
+		}()
+	}
+	close(start)
+	// Wait briefly for all goroutines to hit Reserve while allowed ones are in flight.
+	time.Sleep(10 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if got := int(allowed.Load()); got != FreeTries+1 {
+		t.Fatalf("allowed %d concurrent attempts, want %d", got, FreeTries+1)
+	}
+	if w := l.Wait("10.0.0.1", now); w != FirstWait {
+		t.Fatalf("after burst: wait %v, want %v", w, FirstWait)
+	}
+
+	// After the wait expires, only one concurrent retry is allowed at a time.
+	later := now.Add(FirstWait)
+	allowed.Store(0)
+	start2 := make(chan struct{})
+	release2 := make(chan struct{})
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start2
+			wait, finish := l.Reserve("10.0.0.1", later)
+			if wait == 0 {
+				allowed.Add(1)
+				<-release2
+				finish(true)
+			}
+		}()
+	}
+	close(start2)
+	time.Sleep(10 * time.Millisecond)
+	close(release2)
+	wg.Wait()
+	if got := int(allowed.Load()); got != 1 {
+		t.Fatalf("after backoff: allowed %d concurrent retries, want 1", got)
+	}
+	if w := l.Wait("10.0.0.1", later); w != 0 {
+		t.Fatalf("after successful retry: wait %v, want 0", w)
 	}
 }

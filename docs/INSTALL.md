@@ -368,10 +368,14 @@ Who can open it follows one rule:
 - **There is an account** (in `users.yaml`, see [Accounts](#accounts)):
   every page asks for a name and password, on any address, `127.0.0.1`
   included, and each account's role says what it may do. `web_password`
-  no longer logs anyone in.
+  no longer logs anyone in, and it stays retired: the first account leaves
+  a file named `.accounts-enabled` in the data folder, so emptying
+  `users.yaml` later locks everyone out until `onq users add <name>` adds
+  an account. Keep that file in backups.
 - **No account, and a password is set** (the secret `web_password`, at
   least 8 characters): every page asks for it, on any address. It is one
-  shared login that may do everything.
+  shared login that may do everything. `web_password` is read at start, so
+  setting or changing it takes effect after restarting `onq serve`.
 - **No account, no password and `onq serve` on `127.0.0.1`** (the default):
   no login; only this machine can reach it.
 - **No account, no password and any other address, or `trust_proxy: true`**
@@ -554,6 +558,9 @@ headers:
 printf '%s' 'choose-a-long-password' | onq secrets set web_password
 ```
 
+`web_password` is read when `onq serve` starts, so restart `onq serve` after
+setting or changing it.
+
 ```text
 trust_proxy: true      # in config.yaml; restart onq serve
 ```
@@ -654,7 +661,8 @@ To restore, put the files back in an empty data folder, name the copy
 
 1. Take a backup (above).
 2. Replace the binary with the new release's (or build the new source) and
-   restart: `sudo systemctl restart onq`, or `docker compose up -d --build`.
+   restart: `sudo systemctl restart onq`, or
+   `docker compose -f deploy/compose.yaml up -d --build`.
 3. Run `onq validate`. The history database updates itself when it is first
    opened, and an older `onq` may not open a newer database, so keep the
    backup until you are sure.

@@ -40,6 +40,7 @@ var (
 	ErrNotFound    = errors.New("no such workflow")
 	ErrExists      = errors.New("workflow already exists")
 	ErrConflict    = errors.New("workflow file changed on disk")
+	ErrSymlink     = errors.New("workflow file is a symbolic link")
 )
 
 // slugRule matches valid workflow slugs: lowercase letters, digits, hyphens
@@ -301,7 +302,10 @@ func (s *Store) Create(ctx context.Context, slug, text string) (File, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := os.Stat(path); err == nil {
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return File{}, fmt.Errorf("%s.yaml is a symbolic link; edit the linked file on disk instead: %w", slug, ErrSymlink)
+		}
 		return File{}, fmt.Errorf("workflow %q already exists: %w", slug, ErrExists)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return File{}, err
@@ -337,6 +341,9 @@ func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return File{}, fmt.Errorf("%s.yaml is a symbolic link; edit the linked file on disk instead: %w", slug, ErrSymlink)
+	}
 	cur, readErr := os.ReadFile(path)
 	if errors.Is(readErr, os.ErrNotExist) {
 		if expectedHash != "" {

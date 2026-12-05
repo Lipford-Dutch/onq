@@ -820,14 +820,14 @@ func TestEditorRoutesFollowTheRole(t *testing.T) {
 		t.Error("a viewer created a workflow")
 	}
 
-	// An editor sees and uses them; the editor shows the file as written.
+	// An editor sees and uses them; the editor redacts literal secrets too.
 	_, home = ed.do(t, "GET", "/", nil, nil)
 	_, wf = ed.do(t, "GET", "/workflows/w", nil, nil)
 	if !strings.Contains(home, `href="/new"`) || !strings.Contains(wf, `/workflows/w/edit"`) || !strings.Contains(wf, `/workflows/w/delete"`) {
 		t.Error("an editor is not shown New, Edit and Delete")
 	}
-	if resp, page := ed.do(t, "GET", "/workflows/w/edit", nil, nil); resp.StatusCode != 200 || !strings.Contains(page, planted) {
-		t.Errorf("editor GET edit: %d", resp.StatusCode)
+	if resp, page := ed.do(t, "GET", "/workflows/w/edit", nil, nil); resp.StatusCode != 200 || strings.Contains(page, planted) {
+		t.Errorf("editor GET edit: %d (leaked secret=%v)", resp.StatusCode, strings.Contains(page, planted))
 	}
 	if resp, _ := ed.do(t, "GET", "/settings", nil, nil); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("editor GET /settings: %d", resp.StatusCode)
@@ -837,5 +837,90 @@ func TestEditorRoutesFollowTheRole(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(folder.Dir(), "made-by-editor.yaml")); err != nil {
 		t.Error("the editor's workflow was not written")
+	}
+}
+
+// TestConcurrentLoginLockout checks that a burst of concurrent wrong-password
+// logins cannot race past the lockout threshold during slow PBKDF2 checks.
+func TestConcurrentLoginLockout(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true})
+	const n = 20
+	codes := make([]int, n)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			c := newClient(a.URL)
+			// Prime the CSRF cookie before the burst.
+			c.do(t, "GET", "/login", nil, nil)
+			<-start
+			resp, _ := c.post(t, "/login", url.Values{"name": {"ad"}, "password": {"wrong-password-123"}})
+			codes[i] = resp.StatusCode
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	var n401, n429 int
+	for _, code := range codes {
+		switch code {
+		case http.StatusUnauthorized:
+			n401++
+		case http.StatusTooManyRequests:
+			n429++
+		default:
+			t.Errorf("unexpected status %d", code)
+		}
+	}
+	if n401 > freeTries+1 {
+		t.Errorf("got %d 401s and %d 429s; at most %d attempts may pass before lockout", n401, n429, freeTries+1)
+	}
+	if n429 == 0 {
+		t.Errorf("got no 429 responses out of %d concurrent wrong logins", n)
+	}
+}
+
+// TestSharedPasswordStaysRetiredAfterEmptyUsers checks that once an account
+// has existed, emptying users.yaml does not bring back web_password (or open
+// loopback access), either live or after restarting on the same data folder.
+func TestSharedPasswordStaysRetiredAfterEmptyUsers(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true, password: testPassword})
+	// Empty users.yaml while serve is running.
+	if err := os.WriteFile(a.live.Path(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(a.URL)
+	// Must not fall back to open UI on loopback.
+	if resp, _ := c.do(t, "GET", "/", nil, nil); !toLogin(resp) {
+		t.Fatalf("GET / after emptying users.yaml: %d, want redirect to /login", resp.StatusCode)
+	}
+	// Shared web_password must be refused.
+	resp, page := c.post(t, "/login", url.Values{"password": {testPassword}})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("POST /login with web_password after emptying users.yaml: %d, want 401", resp.StatusCode)
+	}
+	if !strings.Contains(page, "onq users add") {
+		t.Errorf("login page does not say how to add an account:\n%s", plain(page))
+	}
+
+	// Reopening the same folder (as on serve restart) must still remember.
+	reopened, err := users.OpenLive(a.live.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2 := &accountSite{live: reopened}
+	srv2 := httptest.NewServer(New(Options{
+		History: &fakeHistory{}, Workflows: fakeWorkflows{}, Runner: a.runner,
+		Redactor: secrets.NewRedactor(secrets.Map{}), Users: reopened, Password: testPassword,
+	}))
+	defer srv2.Close()
+	a2.Server = srv2
+	c2 := newClient(srv2.URL)
+	if resp, _ := c2.do(t, "GET", "/", nil, nil); !toLogin(resp) {
+		t.Fatalf("GET / after restart with emptied users.yaml: %d, want redirect to /login", resp.StatusCode)
+	}
+	if resp, _ := c2.post(t, "/login", url.Values{"password": {testPassword}}); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("POST /login with web_password after restart: %d, want 401", resp.StatusCode)
 	}
 }

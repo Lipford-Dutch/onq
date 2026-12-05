@@ -6,6 +6,8 @@
   </div>
   {{- if .Accounts}}
   <p class="hint">Log in with your OnQ account. An admin manages accounts on the Users page or with <code>onq users</code>.</p>
+  {{- else if .SharedRetired}}
+  <p class="hint">Accounts were enabled on this OnQ, so <code>web_password</code> no longer logs anyone in, and <code>users.yaml</code> has no accounts. On the machine, add an account with <code>onq users add &lt;name&gt;</code>.</p>
   {{- else if .NoWayIn}}
   <p class="hint">This OnQ has no account and no password, so nobody can log in. On the machine, add an account with <code>onq users add &lt;name&gt;</code>, or set the secret <code>web_password</code>.</p>
   {{- else}}

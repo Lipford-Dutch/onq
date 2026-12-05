@@ -244,7 +244,7 @@ func TestWebAccess(t *testing.T) {
 		{"beyond, an account, a password and a proxy", beyond, "pw", true, 1, "accounts", ""},
 	}
 	for _, c := range cases {
-		mode, problem := webAccess(c.addr, c.password, c.proxy, c.accounts)
+		mode, problem := webAccess(c.addr, c.password, c.proxy, c.accounts, false)
 		if mode != c.mode || (c.problem == "") != (problem == "") || !strings.Contains(problem, c.problem) {
 			t.Errorf("%s: mode %q problem %q, want %q and %q", c.name, mode, problem, c.mode, c.problem)
 		}
@@ -253,6 +253,23 @@ func TestWebAccess(t *testing.T) {
 		}
 		if problem != "" && !strings.Contains(problem, "onq users add") {
 			t.Errorf("%s: the message does not say how to add an account: %s", c.name, problem)
+		}
+	}
+	// Once accounts were enabled, emptying users.yaml never brings back web_password or open-loopback.
+	for _, c := range []struct {
+		name     string
+		addr     net.Addr
+		password string
+		proxy    bool
+	}{
+		{"retired, loopback, no password", loop, "", false},
+		{"retired, loopback, password", loop, "pw", false},
+		{"retired, beyond, password", beyond, "pw", false},
+		{"retired, beyond, no password", beyond, "", true},
+	} {
+		mode, problem := webAccess(c.addr, c.password, c.proxy, 0, true)
+		if mode != webAccounts || problem != "" {
+			t.Errorf("%s: mode %q problem %q, want %q and empty", c.name, mode, problem, webAccounts)
 		}
 	}
 }

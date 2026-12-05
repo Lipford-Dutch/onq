@@ -87,15 +87,17 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr, now := s.clientAddr(r), s.Now()
-	if s.lockout.Wait(addr, now) > 0 {
+	wait, finish := s.lockout.Reserve(addr, now)
+	if wait > 0 {
 		s.profilePage(w, r, http.StatusTooManyRequests, "Too many wrong passwords from this address. Try again later.")
 		return
 	}
 	if _, ok := s.accounts().Verify(id.account, r.PostFormValue("current")); !ok {
-		s.lockout.Fail(addr, now)
+		finish(false)
 		s.profilePage(w, r, http.StatusUnauthorized, "The current password is not right, so the password was not changed.")
 		return
 	}
+	finish(true)
 	if r.PostFormValue("new") != r.PostFormValue("again") {
 		s.profilePage(w, r, http.StatusBadRequest, "The two new passwords differ, so the password was not changed.")
 		return

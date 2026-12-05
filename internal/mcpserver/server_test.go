@@ -593,6 +593,14 @@ func TestHTTPHandlerAuthLockoutAndLimits(t *testing.T) {
 		}
 		return r
 	}
+	// Missing Authorization header must return 401 and never count toward lockout.
+	for i := 0; i < lockout.FreeTries+3; i++ {
+		r := post("", []byte(`{}`))
+		r.Body.Close()
+		if r.StatusCode != http.StatusUnauthorized || r.Header.Get("WWW-Authenticate") != "Bearer" {
+			t.Fatalf("missing auth %d: %d %q", i+1, r.StatusCode, r.Header.Get("WWW-Authenticate"))
+		}
+	}
 	for i := 0; i < lockout.FreeTries; i++ {
 		r := post("Bearer wrong", []byte(`{}`))
 		r.Body.Close()
