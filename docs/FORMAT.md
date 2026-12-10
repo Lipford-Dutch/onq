@@ -281,6 +281,7 @@ below). `onq mcp list <server>` shows its tools and their arguments.
 | `server` | yes | The server's name under `mcp_servers` in `config.yaml`. Written out, not an expression. |
 | `tool` | yes | The tool's name, as `onq mcp list <server>` shows it. Written out, not an expression. |
 | `arguments` | no | A map of argument name to value, sent to the tool as JSON. Values may be expressions of any type. |
+| `allow_failure` | no | `true` lets the step succeed with `is_error: true` when the tool reports an error instead of failing the step. Written out, not an expression. |
 
 | Output | Type | What it is |
 |---|---|---|
@@ -289,9 +290,9 @@ below). `onq mcp list <server>` shows its tools and their arguments.
 | `structured` | any | The result's structured content, when the tool gives one; else null. |
 | `is_error` | true or false | Whether the tool reported an error. |
 
-A result the tool marks as an error fails the step, with the tool's text as
+A result the tool marks as an error fails the step (unless `allow_failure: true`), with the tool's text as
 the error. So does a server that will not start, does not finish starting
-within 30 seconds, or exits during the call; the error names the server.
+within 30 seconds (or its configured `start_timeout`), or exits during the call; the error names the server.
 A server is started (or connected to) the first time a step needs it and
 kept for the rest of the run; one that has died is started again on the next
 call. A failed attempt is tried again as the step's `retry` says. When an
@@ -312,11 +313,16 @@ steps after it. OnQ needs no agent and ships none; a workflow without an
 | `input` | no | Any value, appended to the prompt as JSON: the prompt, a blank line, then the value indented by two spaces. |
 | `system` | no | A system prompt, as text. A `command` agent gets it before the prompt, with a blank line between. |
 | `json` | no | `true` asks for an answer in JSON and parses it into the `json` output. Written out, not an expression. |
+| `schema` | no | A JSON Schema object. Implies `json: true` and validates the parsed JSON answer against the schema; a mismatch fails the step. |
+| `model` | no | Override the `url` agent's configured `model` for this step. |
+| `temperature` | no | Sampling temperature sent to a `url` agent. |
+| `max_tokens` | no | Maximum output tokens sent to a `url` agent. |
 
 | Output | Type | What it is |
 |---|---|---|
 | `text` | text | The answer, with whitespace at its end trimmed. |
-| `json` | any | With `json: true`, the answer parsed: `steps.triage.json.urgent`. Otherwise null. |
+| `json` | any | With `json: true` or `schema`, the answer parsed: `steps.triage.json.urgent`. Otherwise null. |
+| `usage` | map | Token usage reported by a `url` agent (`input_tokens`, `output_tokens`, `total_tokens`), or null. |
 
 With `json: true` an answer that is not JSON fails the step, and the error
 quotes its first 200 characters. An answer wrapped in one fenced block
@@ -331,9 +337,9 @@ than 0 fails the step, with the end of what it printed on standard error
 in the error; an answer over 1 MiB fails it too. A cancelled or timed-out
 step kills the program and everything it started.
 
-A `url` agent is sent one `POST` to `<url>/chat/completions` with the
-`model` and the messages (the `system` prompt, when given, then the
-prompt), and the answer is `choices[0].message.content`. An answer with
+A `url` agent defaults to `protocol: openai` (`POST <url>/chat/completions`),
+and also supports `protocol: anthropic` (`POST <url>/messages` with `x-api-key`)
+and `protocol: responses` (`POST <url>/responses`). An answer with
 no text there (`null`, as an API gives for a refusal) fails the step, and
 so does a status outside 200 to 299, with the status and the start of the
 response in the error. Redirects are followed, as an `http` step's are; a

@@ -11,6 +11,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Lipford-Dutch/onq/internal/lockout"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
 )
 
 // DefaultMaxBody caps incoming POST /mcp request bodies at 1 MiB.
@@ -18,8 +19,11 @@ const DefaultMaxBody int64 = 1 << 20
 
 // HTTPOptions configures the streamable HTTP MCP handler for `POST /mcp`.
 type HTTPOptions struct {
-	// Token is the bearer secret (`mcp_token`). When empty, every request gets 404.
+	// Token is a static bearer secret (legacy `mcp_token` or tests).
+	// Prefer Auth for live-reloaded scoped tokens + legacy fallback.
 	Token string
+	// Auth authenticates scoped tokens and optional live legacy mcp_token.
+	Auth *tokens.Authenticator
 	// TrustProxy honors the last X-Forwarded-For entry for rate limiting and
 	// allows proxied Host headers.
 	TrustProxy bool
@@ -32,11 +36,12 @@ type HTTPOptions struct {
 }
 
 // NewHTTPHandler returns an http.Handler for `/mcp`. It serves stateless
-// streamable HTTP with JSON responses when opts.Token is non-empty; otherwise
-// it answers 404. Only POST is allowed; wrong bearer tokens are slowed by
-// client address using the same lockout policy as the web UI login.
+// streamable HTTP with JSON responses when at least one token is configured;
+// otherwise it answers 404. Only POST is allowed; wrong bearer tokens are
+// slowed by client address, while valid authenticated concurrent bursts never
+// trigger lockout.
 func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
-	if opts.Token == "" {
+	if opts.Auth == nil && opts.Token == "" {
 		return http.NotFoundHandler()
 	}
 	if opts.Now == nil {
@@ -54,9 +59,16 @@ func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
 		DisableLocalhostProtection: opts.TrustProxy,
 	})
 	lim := lockout.New()
-	wantSum := sha256.Sum256([]byte(opts.Token))
+	var wantSum [32]byte
+	if opts.Token != "" {
+		wantSum = sha256.Sum256([]byte(opts.Token))
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opts.Auth != nil && !opts.Auth.Enabled() && opts.Token == "" {
+			http.NotFound(w, r)
+			return
+		}
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -69,28 +81,44 @@ func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
 			return
 		}
 		addr, now := lockout.ClientAddr(r, opts.TrustProxy), opts.Now()
-		wait, finish := lim.Reserve(addr, now)
-		if wait > 0 {
+		if wait := lim.Wait(addr, now); wait > 0 {
 			secs := max(int(wait.Round(time.Second)/time.Second), 1)
 			w.Header().Set("Retry-After", fmt.Sprint(secs))
 			http.Error(w, fmt.Sprintf("too many wrong tokens from this address; try again in %ds", secs), http.StatusTooManyRequests)
 			return
 		}
 		scheme, tok, ok := strings.Cut(auth, " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") {
-			finish(false)
+		if !ok || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(tok) == "" {
+			lim.Fail(addr, now)
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		gotSum := sha256.Sum256([]byte(tok))
-		if subtle.ConstantTimeCompare(gotSum[:], wantSum[:]) != 1 {
-			finish(false)
+		tok = strings.TrimSpace(tok)
+		var principal tokens.Principal
+		var authed bool
+		if opts.Auth != nil {
+			principal, authed = opts.Auth.Authenticate(tok, now)
+		}
+		if !authed && opts.Token != "" {
+			gotSum := sha256.Sum256([]byte(tok))
+			if subtle.ConstantTimeCompare(gotSum[:], wantSum[:]) == 1 {
+				principal = tokens.Principal{
+					ID:     "legacy",
+					Name:   "mcp_token",
+					Scopes: []tokens.Scope{tokens.ScopeRead, tokens.ScopeRun, tokens.ScopeEdit, tokens.ScopeAdmin},
+					Legacy: true,
+				}
+				authed = true
+			}
+		}
+		if !authed {
+			lim.Fail(addr, now)
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		finish(true)
-		mcpHandler.ServeHTTP(w, r)
+		lim.Reset(addr)
+		mcpHandler.ServeHTTP(w, r.WithContext(tokens.WithPrincipal(r.Context(), principal)))
 	})
 }

@@ -69,6 +69,9 @@ func (s *server) routes() []route {
 		{"POST /workflows/{slug}/delete", editor, s.workflowDelete},
 
 		{"GET /settings", admin, s.settings},
+		{"GET /tokens", admin, s.tokensPage},
+		{"POST /tokens", admin, s.createToken},
+		{"POST /tokens/{id}/revoke", admin, s.revokeToken},
 		{"GET /users", admin, s.usersPage},
 		{"POST /users", admin, s.addUser},
 		{"POST /users/{name}/role", admin, s.setUserRole},

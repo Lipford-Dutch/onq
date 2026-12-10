@@ -1,0 +1,248 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OnQ API",
+    "version": "0.3.0",
+    "description": "Self-hosted workflow automation REST API for agents, CLIs, and integrations."
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Scoped OnQ token (onq_tk_...) or legacy mcp_token."
+      }
+    },
+    "schemas": {
+      "Problem": {
+        "type": "object",
+        "required": ["type", "title", "status"],
+        "properties": {
+          "type": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "detail": { "type": "string" },
+          "code": { "type": "string" },
+          "errors": {}
+        }
+      },
+      "WorkflowSummary": {
+        "type": "object",
+        "required": ["slug", "file", "name", "enabled", "trigger", "steps", "valid"],
+        "properties": {
+          "slug": { "type": "string" },
+          "file": { "type": "string" },
+          "name": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "trigger": { "type": "string" },
+          "detail": { "type": "string" },
+          "steps": { "type": "integer" },
+          "valid": { "type": "boolean" },
+          "errors": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "WorkflowDetail": {
+        "type": "object",
+        "required": ["slug", "file", "text", "hash"],
+        "properties": {
+          "slug": { "type": "string" },
+          "file": { "type": "string" },
+          "text": { "type": "string" },
+          "hash": { "type": "string" }
+        }
+      },
+      "RunSummary": {
+        "type": "object",
+        "required": ["id", "workflow", "trigger", "status", "started"],
+        "properties": {
+          "id": { "type": "integer" },
+          "workflow": { "type": "string" },
+          "trigger": { "type": "string" },
+          "status": { "type": "string" },
+          "started": { "type": "string", "format": "date-time" },
+          "finished": { "type": ["string", "null"], "format": "date-time" },
+          "duration_ms": { "type": ["integer", "null"] },
+          "error": { "type": "string" },
+          "rerun_of": { "type": ["integer", "null"] },
+          "fired_by": { "type": "string" }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "required": ["seq", "type", "created_at"],
+        "properties": {
+          "seq": { "type": "integer" },
+          "type": { "type": "string" },
+          "workflow": { "type": "string" },
+          "run_id": { "type": "integer" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "data": {}
+        }
+      },
+      "Token": {
+        "type": "object",
+        "required": ["id", "name", "scopes", "created_at"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "scopes": { "type": "array", "items": { "type": "string" } },
+          "workflows": { "type": "array", "items": { "type": "string" } },
+          "created_at": { "type": "string", "format": "date-time" },
+          "expires_at": { "type": ["string", "null"], "format": "date-time" },
+          "created_by": { "type": "string" }
+        }
+      }
+    }
+  },
+  "security": [{ "bearerAuth": [] }],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Instance health and workflow counts",
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "OpenAPI 3.1 specification",
+        "security": [],
+        "responses": { "200": { "description": "OpenAPI document" } }
+      }
+    },
+    "/skill.md": {
+      "get": {
+        "summary": "Dynamic agent handbook for this OnQ instance",
+        "responses": { "200": { "description": "Markdown handbook" } }
+      }
+    },
+    "/workflows": {
+      "get": {
+        "summary": "List workflows",
+        "responses": { "200": { "description": "Workflow list" } }
+      },
+      "post": {
+        "summary": "Create a workflow",
+        "responses": { "201": { "description": "Created" }, "409": { "description": "Already exists" }, "422": { "description": "Validation failed" } }
+      }
+    },
+    "/workflows/validate": {
+      "post": {
+        "summary": "Validate workflow YAML",
+        "responses": { "200": { "description": "Validation result" } }
+      }
+    },
+    "/workflows/{slug}": {
+      "get": {
+        "summary": "Read a workflow YAML and ETag",
+        "responses": { "200": { "description": "Workflow file" }, "404": { "description": "Not found" } }
+      },
+      "put": {
+        "summary": "Create or replace a workflow (supports If-Match ETag)",
+        "responses": { "200": { "description": "Saved" }, "412": { "description": "Conflict" }, "422": { "description": "Validation failed" } }
+      },
+      "delete": {
+        "summary": "Delete a workflow",
+        "responses": { "200": { "description": "Deleted" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/workflows/{slug}/validate": {
+      "post": {
+        "summary": "Validate a workflow by slug or provided YAML",
+        "responses": { "200": { "description": "Validation result" } }
+      }
+    },
+    "/workflows/{slug}/run": {
+      "post": {
+        "summary": "Run a workflow (supports wait, wait_timeout_ms, Idempotency-Key)",
+        "responses": { "200": { "description": "Completed" }, "202": { "description": "Accepted" }, "409": { "description": "Idempotency conflict" } }
+      }
+    },
+    "/workflows/{slug}/pause": {
+      "post": {
+        "summary": "Pause a workflow (enabled: false)",
+        "responses": { "200": { "description": "Paused" } }
+      }
+    },
+    "/workflows/{slug}/resume": {
+      "post": {
+        "summary": "Resume a workflow (enabled: true)",
+        "responses": { "200": { "description": "Resumed" } }
+      }
+    },
+    "/runs": {
+      "get": {
+        "summary": "List runs with keyset cursor pagination",
+        "responses": { "200": { "description": "Run list" } }
+      }
+    },
+    "/runs/{id}": {
+      "get": {
+        "summary": "Get run details and step attempts",
+        "responses": { "200": { "description": "Run detail" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/runs/{id}/rerun": {
+      "post": {
+        "summary": "Rerun a past run (supports wait, wait_timeout_ms, Idempotency-Key)",
+        "responses": { "200": { "description": "Completed" }, "202": { "description": "Accepted" } }
+      }
+    },
+    "/runs/{id}/cancel": {
+      "post": {
+        "summary": "Cancel a running or queued run",
+        "responses": { "200": { "description": "Cancel result" } }
+      }
+    },
+    "/events": {
+      "get": {
+        "summary": "Poll events (?after=<seq>) or stream via SSE (Accept: text/event-stream)",
+        "responses": { "200": { "description": "Events JSON or SSE stream" } }
+      }
+    },
+    "/secrets": {
+      "get": {
+        "summary": "List configured secret names (never values)",
+        "responses": { "200": { "description": "Secret names" } }
+      }
+    },
+    "/mcp-servers": {
+      "get": {
+        "summary": "List configured MCP servers",
+        "responses": { "200": { "description": "MCP servers" } }
+      }
+    },
+    "/mcp-servers/{name}/tools": {
+      "get": {
+        "summary": "List tools exposed by an MCP server",
+        "responses": { "200": { "description": "MCP tools" } }
+      }
+    },
+    "/agents": {
+      "get": {
+        "summary": "List configured agents",
+        "responses": { "200": { "description": "Agents" } }
+      }
+    },
+    "/tokens": {
+      "get": {
+        "summary": "List API tokens (admin)",
+        "responses": { "200": { "description": "Tokens" } }
+      },
+      "post": {
+        "summary": "Create a scoped API token (admin)",
+        "responses": { "201": { "description": "Token created with one-time plaintext" } }
+      }
+    },
+    "/tokens/{id}": {
+      "delete": {
+        "summary": "Revoke an API token by id or name (admin)",
+        "responses": { "200": { "description": "Revoked" } }
+      }
+    }
+  }
+}

@@ -179,7 +179,8 @@ func TestRouteTable(t *testing.T) {
 		"POST /runs/{id}/rerun": editor, "POST /runs/{id}/cancel": editor,
 		"GET /new": editor, "POST /workflows": editor, "GET /workflows/{slug}/edit": editor,
 		"POST /workflows/{slug}/edit": editor, "GET /workflows/{slug}/delete": editor, "POST /workflows/{slug}/delete": editor,
-		"GET /settings": admin, "GET /users": admin, "POST /users": admin, "POST /users/{name}/role": admin,
+		"GET /settings": admin, "GET /tokens": admin, "POST /tokens": admin, "POST /tokens/{id}/revoke": admin,
+		"GET /users": admin, "POST /users": admin, "POST /users/{name}/role": admin,
 		"POST /users/{name}/password": admin, "GET /users/{name}/remove": admin, "POST /users/{name}/remove": admin,
 	}
 	for _, rt := range routes {

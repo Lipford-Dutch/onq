@@ -6,14 +6,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -22,23 +26,36 @@ import (
 // TriggerMCP is the trigger word recorded on runs started through MCP.
 const TriggerMCP = "mcp"
 
+// HealthInfo summarizes instance health for get_health and onq://capabilities.
+type HealthInfo struct {
+	OK         bool   `json:"ok"`
+	Version    string `json:"version"`
+	Workflows  int    `json:"workflows"`
+	Paused     int    `json:"paused"`
+	Invalid    int    `json:"invalid"`
+	PollErrors int    `json:"poll_errors"`
+	Running    int    `json:"running"`
+}
+
 // ServedBackend adapts a live `onq serve` to the MCP server. Writes reload
 // the Service before returning, and runs fire through serve's Runner with
 // trigger "mcp". Construct with NewServedBackend.
 type ServedBackend struct {
-	db      *store.DB
-	service *triggers.Service
-	files   *wfiles.Store
+	db         *store.DB
+	service    *triggers.Service
+	files      *wfiles.Store
+	mcpServers map[string]config.MCPServer
+	mcpMgr     *mcp.Manager
+	agents     map[string]config.Agent
 }
 
 // NewServedBackend constructs a ServedBackend with its workflow file store
 // initialized upfront so concurrent tool calls share one store and mutex.
-// linkCtx optionally enriches the validation link context (e.g. with
-// configured agents from config.yaml).
 func NewServedBackend(db *store.DB, svc *triggers.Service, mcpServers map[string]config.MCPServer, linkCtx func(context.Context, secrets.Store) (context.Context, error)) *ServedBackend {
 	return &ServedBackend{
-		db:      db,
-		service: svc,
+		db:         db,
+		service:    svc,
+		mcpServers: mcpServers,
 		files: wfiles.New(wfiles.Options{
 			Dir: svc.Dir(),
 			Secrets: func() (secrets.Store, error) {
@@ -52,30 +69,48 @@ func NewServedBackend(db *store.DB, svc *triggers.Service, mcpServers map[string
 	}
 }
 
+// SetMCP wires serve's shared MCP manager for list_mcp_tools.
+func (s *ServedBackend) SetMCP(m *mcp.Manager) { s.mcpMgr = m }
+
+// SetAgents wires serve's configured agents for list_agents.
+func (s *ServedBackend) SetAgents(a map[string]config.Agent) { s.agents = a }
+
 // Files returns the workflow file store backed by serve's folder and secrets.
 func (s *ServedBackend) Files() *wfiles.Store { return s.files }
 
 // ListWorkflows lists the workflows serve currently has loaded.
 func (s *ServedBackend) ListWorkflows(_ context.Context) ([]WorkflowSummary, error) {
 	loaded := s.service.Loaded()
-	out := make([]WorkflowSummary, 0, len(loaded))
+	res := make([]WorkflowSummary, 0, len(loaded))
 	for _, l := range loaded {
 		wf := l.Workflow
 		if wf == nil {
 			src, _ := os.ReadFile(filepath.Join(s.service.Dir(), l.File))
 			wf, _ = workflow.Parse(l.File, src, s.service.Secrets())
 		}
-		out = append(out, WorkflowSummary{
-			Slug:    wf.Slug,
+		enabled := true
+		name, trig, detail, nsteps := "", "", "", 0
+		slug := workflow.Slug(l.File)
+		if wf != nil {
+			slug = wf.Slug
+			enabled = wf.Enabled()
+			name = wf.Name
+			trig = wf.Trigger.Kind
+			detail = wf.Trigger.Detail()
+			nsteps = len(wf.Steps)
+		}
+		res = append(res, WorkflowSummary{
+			Slug:    slug,
 			File:    l.File,
-			Name:    wf.Name,
-			Trigger: wf.Trigger.Kind,
-			Detail:  wf.Trigger.Detail(),
-			Steps:   len(wf.Steps),
+			Name:    name,
+			Enabled: enabled,
+			Trigger: trig,
+			Detail:  detail,
+			Steps:   nsteps,
 			Valid:   len(l.Invalid) == 0 && l.Workflow != nil,
 		})
 	}
-	return out, nil
+	return res, nil
 }
 
 // AfterChange synchronously rescans serve's workflows folder so a subsequent
@@ -85,9 +120,13 @@ func (s *ServedBackend) AfterChange() {
 }
 
 // RunWorkflow fires slug through serve's runner with trigger "mcp".
-func (s *ServedBackend) RunWorkflow(_ context.Context, slug string, payload any, rerunOf int64) (RunResult, error) {
+func (s *ServedBackend) RunWorkflow(ctx context.Context, slug string, payload any, rerunOf int64) (RunResult, error) {
 	if err := wfiles.SafeSlug(slug); err != nil {
 		return RunResult{}, err
+	}
+	firedBy := ""
+	if p, ok := tokens.PrincipalFrom(ctx); ok {
+		firedBy = p.FiredBy()
 	}
 	for _, l := range s.service.Loaded() {
 		if workflow.Slug(l.File) != slug {
@@ -96,7 +135,11 @@ func (s *ServedBackend) RunWorkflow(_ context.Context, slug string, payload any,
 		if l.Workflow == nil {
 			return RunResult{}, errors.New(strings.Join(l.Invalid, "\n"))
 		}
-		f, err := s.service.Runner().FireMeta(l.Workflow, store.Meta{Trigger: TriggerMCP, RerunOf: rerunOf}, payload)
+		f, err := s.service.Runner().FireMeta(l.Workflow, store.Meta{
+			Trigger: TriggerMCP,
+			RerunOf: rerunOf,
+			FiredBy: firedBy,
+		}, payload)
 		if err != nil {
 			return RunResult{}, err
 		}
@@ -115,23 +158,70 @@ func (s *ServedBackend) Redactor() (*secrets.Redactor, error) {
 	return secrets.NewRedactor(s.service.Secrets()), nil
 }
 
+func (s *ServedBackend) CancelRun(id int64) (bool, error) {
+	if _, err := s.db.Get(id); err != nil {
+		return false, err
+	}
+	return s.service.Runner().Cancel(id), nil
+}
+
+func (s *ServedBackend) WaitRun(ctx context.Context, runID int64, timeoutMS int) (*store.Run, bool) {
+	return waitForRunDB(ctx, s.db, runID, timeoutMS)
+}
+
+func (s *ServedBackend) IdempotencyDB() (*store.DB, func(), error) {
+	return s.db, func() {}, nil
+}
+
+func (s *ServedBackend) SecretNames() ([]string, error) {
+	names := s.service.Secrets().Names()
+	sort.Strings(names)
+	return names, nil
+}
+
+func (s *ServedBackend) MCPServers() (map[string]config.MCPServer, error) {
+	return s.mcpServers, nil
+}
+
+func (s *ServedBackend) ListMCPTools(ctx context.Context, server string) ([]mcp.Tool, error) {
+	if _, ok := s.mcpServers[server]; !ok {
+		return nil, fmt.Errorf("MCP server %q is not in %s", server, config.FileName)
+	}
+	if s.mcpMgr != nil {
+		return s.mcpMgr.Tools(ctx, server)
+	}
+	m := mcp.NewManager(s.mcpServers, s.service.Secrets())
+	defer m.Close()
+	return m.Tools(ctx, server)
+}
+
+func (s *ServedBackend) Agents() (map[string]config.Agent, error) {
+	return s.agents, nil
+}
+
+func (s *ServedBackend) Health(version string) HealthInfo {
+	h := s.service.Health()
+	return HealthInfo{
+		OK:         true,
+		Version:    version,
+		Workflows:  h.Workflows,
+		Paused:     h.Paused,
+		Invalid:    h.Invalid,
+		PollErrors: h.PollErrors,
+		Running:    s.service.Runner().Running(),
+	}
+}
+
 // FolderOptions configures a FolderBackend.
 type FolderOptions struct {
 	DataDir     string
 	LoadSecrets func() (secrets.Store, error)
 	Clock       engine.Clock    // nil: the real clock
 	RunContext  context.Context // cancelled only on process shutdown (SIGINT/SIGTERM); nil: context.Background()
-	// StepContext optionally attaches everything step linkers and runners
-	// need from config.yaml (MCP servers, agents) to ctx, returning a close
-	// function for any resources created. When nil, FolderBackend attaches
-	// MCP servers from config.yaml.
 	StepContext func(ctx context.Context, sec secrets.Store) (context.Context, func(), error)
 }
 
-// FolderBackend operates directly on a data folder, for `onq mcp serve` over
-// stdio. Runs execute on RunContext (detached from per-request cancellation
-// and stdin EOF) and are tracked so Wait lets in-flight runs finish before
-// the process exits. Construct with NewFolderBackend.
+// FolderBackend operates directly on a data folder, for `onq mcp serve` over stdio.
 type FolderBackend struct {
 	dataDir     string
 	loadSecrets func() (secrets.Store, error)
@@ -142,8 +232,7 @@ type FolderBackend struct {
 	wg          sync.WaitGroup
 }
 
-// NewFolderBackend constructs a FolderBackend with its workflow file store
-// initialized upfront so concurrent tool calls share one store and mutex.
+// NewFolderBackend constructs a FolderBackend with its workflow file store initialized upfront.
 func NewFolderBackend(opts FolderOptions) *FolderBackend {
 	runCtx := opts.RunContext
 	if runCtx == nil {
@@ -162,7 +251,6 @@ func NewFolderBackend(opts FolderOptions) *FolderBackend {
 	}
 	if opts.StepContext != nil {
 		wopts.LinkContext = func(ctx context.Context, sec secrets.Store) (context.Context, error) {
-			// Offline link checks start no processes, so the cleanup function is a no-op.
 			sctx, _, err := opts.StepContext(ctx, sec)
 			return sctx, err
 		}
@@ -188,14 +276,9 @@ func (f *FolderBackend) mcpServers() (map[string]config.MCPServer, error) {
 	return cfg.MCPServers, nil
 }
 
-// Files returns the workflow file store for DataDir/workflows.
 func (f *FolderBackend) Files() *wfiles.Store { return f.files }
+func (f *FolderBackend) Wait()                { f.wg.Wait() }
 
-// Wait blocks until every run started through RunWorkflow has finished.
-func (f *FolderBackend) Wait() { f.wg.Wait() }
-
-// ListWorkflows reads and validates every .yaml file in DataDir/workflows,
-// matching what `onq list` loads.
 func (f *FolderBackend) ListWorkflows(ctx context.Context) ([]WorkflowSummary, error) {
 	slugs, err := f.files.List()
 	if errors.Is(err, os.ErrNotExist) {
@@ -204,7 +287,7 @@ func (f *FolderBackend) ListWorkflows(ctx context.Context) ([]WorkflowSummary, e
 	if err != nil {
 		return nil, err
 	}
-	out := make([]WorkflowSummary, 0, len(slugs))
+	res := make([]WorkflowSummary, 0, len(slugs))
 	for _, slug := range slugs {
 		raw, err := os.ReadFile(filepath.Join(f.files.Dir(), slug+".yaml"))
 		if err != nil {
@@ -215,26 +298,23 @@ func (f *FolderBackend) ListWorkflows(ctx context.Context) ([]WorkflowSummary, e
 			return nil, err
 		}
 		wf := v.Workflow
-		out = append(out, WorkflowSummary{
+		res = append(res, WorkflowSummary{
 			Slug:    wf.Slug,
 			File:    wf.File,
 			Name:    wf.Name,
+			Enabled: wf.Enabled(),
 			Trigger: wf.Trigger.Kind,
 			Detail:  wf.Trigger.Detail(),
 			Steps:   len(wf.Steps),
 			Valid:   v.OK,
 		})
 	}
-	return out, nil
+	return res, nil
 }
 
 func (f *FolderBackend) AfterChange() {}
 
-// RunWorkflow validates, links and executes slug synchronously, recording the
-// run into the data folder's SQLite history with trigger "mcp". The run uses
-// RunContext rather than the tool request's context so a cancelled tool call
-// or closed stdin does not abort a run in flight.
-func (f *FolderBackend) RunWorkflow(_ context.Context, slug string, payload any, rerunOf int64) (RunResult, error) {
+func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload any, rerunOf int64) (RunResult, error) {
 	f.wg.Add(1)
 	defer f.wg.Done()
 
@@ -275,22 +355,26 @@ func (f *FolderBackend) RunWorkflow(_ context.Context, slug string, payload any,
 		return RunResult{}, fmt.Errorf("history: %v", err)
 	}
 	defer db.Close()
+	firedBy := ""
+	if p, ok := tokens.PrincipalFrom(ctx); ok {
+		firedBy = p.FiredBy()
+	}
 	red := secrets.NewRedactor(sec)
-	rec := db.Recorder(red, store.Meta{Trigger: TriggerMCP, RerunOf: rerunOf})
+	rec := db.Recorder(red, store.Meta{Trigger: TriggerMCP, RerunOf: rerunOf, FiredBy: firedBy})
 	res := engine.Run(rctx, wf, payload, engine.Options{Secrets: sec, Recorder: rec, Clock: f.clock})
 	if err := rec.Err(); err != nil {
 		return RunResult{}, err
 	}
-	out := RunResult{
+	outRes := RunResult{
 		RunID:    res.ID,
 		Workflow: res.Workflow,
 		Status:   res.Status,
 		Error:    red.String(res.Error),
 	}
 	if rerunOf != 0 {
-		out.RerunOf = &rerunOf
+		outRes.RerunOf = &rerunOf
 	}
-	return out, nil
+	return outRes, nil
 }
 
 func (f *FolderBackend) ListRuns(filter store.Filter) ([]store.Run, error) {
@@ -317,4 +401,117 @@ func (f *FolderBackend) Redactor() (*secrets.Redactor, error) {
 		return nil, err
 	}
 	return secrets.NewRedactor(sec), nil
+}
+
+func (f *FolderBackend) CancelRun(id int64) (bool, error) {
+	db, err := store.Open(f.dataDir)
+	if err != nil {
+		return false, fmt.Errorf("history: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Get(id); err != nil {
+		return false, err
+	}
+	// FolderBackend executes synchronously without a background runner.
+	return false, nil
+}
+
+func (f *FolderBackend) WaitRun(ctx context.Context, runID int64, timeoutMS int) (*store.Run, bool) {
+	db, err := store.Open(f.dataDir)
+	if err != nil {
+		return nil, false
+	}
+	defer db.Close()
+	return waitForRunDB(ctx, db, runID, timeoutMS)
+}
+
+func (f *FolderBackend) IdempotencyDB() (*store.DB, func(), error) {
+	db, err := store.Open(f.dataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return db, func() { db.Close() }, nil
+}
+
+func (f *FolderBackend) SecretNames() ([]string, error) {
+	sec, err := f.secrets()
+	if err != nil {
+		return nil, err
+	}
+	names := sec.Names()
+	sort.Strings(names)
+	return names, nil
+}
+
+func (f *FolderBackend) MCPServers() (map[string]config.MCPServer, error) {
+	return f.mcpServers()
+}
+
+func (f *FolderBackend) ListMCPTools(ctx context.Context, server string) ([]mcp.Tool, error) {
+	servers, err := f.mcpServers()
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := servers[server]; !ok {
+		return nil, fmt.Errorf("MCP server %q is not in %s", server, config.FileName)
+	}
+	sec, err := f.secrets()
+	if err != nil {
+		return nil, err
+	}
+	m := mcp.NewManager(servers, sec)
+	defer m.Close()
+	return m.Tools(ctx, server)
+}
+
+func (f *FolderBackend) Agents() (map[string]config.Agent, error) {
+	cfg, err := config.Load(f.dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.Agents, nil
+}
+
+func (f *FolderBackend) Health(version string) HealthInfo {
+	wfs, _ := f.ListWorkflows(context.Background())
+	h := HealthInfo{OK: true, Version: version}
+	for _, w := range wfs {
+		if w.Valid {
+			h.Workflows++
+			if !w.Enabled {
+				h.Paused++
+			}
+		} else {
+			h.Invalid++
+		}
+	}
+	return h
+}
+
+func waitForRunDB(ctx context.Context, db *store.DB, runID int64, timeoutMS int) (*store.Run, bool) {
+	timeout := 30 * time.Second
+	if timeoutMS > 0 {
+		timeout = min(time.Duration(timeoutMS)*time.Millisecond, 5*time.Minute)
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ch, unsub := db.SubscribeEvents()
+	defer unsub()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		run, err := db.Get(runID)
+		if err == nil && run.Status != out.Running && run.Status != out.Queued {
+			return run, true
+		}
+		select {
+		case <-ctx.Done():
+			return run, false
+		case <-deadline.C:
+			return run, false
+		case <-ch:
+		case <-ticker.C:
+		}
+	}
 }

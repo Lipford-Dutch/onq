@@ -1,0 +1,107 @@
+{{define "title"}}Tokens{{end}}
+{{define "main"}}
+<div class="page-heading">
+  <div>
+    <div class="page-heading__title"><h1>API &amp; Agent Tokens</h1></div>
+    <div class="page-heading__facts">
+      <span class="page-heading__note">Scoped bearer tokens for <code>/api/v1</code>, <code>POST /mcp</code>, and remote <code>onq</code> CLI. Stored hashed in <code>tokens.yaml</code>.</span>
+    </div>
+  </div>
+</div>
+{{- if .Problem}}
+<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Problem}}</p></div></div>
+{{- end}}
+{{- if .Notice}}
+<div class="notice" role="status">{{icon "key"}}<p>{{.Notice}}</p></div>
+{{- end}}
+{{- if .CreatedPlaintext}}
+<section class="section">
+  <h2>Token created: {{.CreatedName}}</h2>
+  <div class="notice" role="status">{{icon "key"}}<p>Copy this token now. It is shown once and stored only as a SHA-256 hash.</p></div>
+  <div class="panel">
+    <p><strong>Token</strong></p>
+    <pre tabindex="0">{{.CreatedPlaintext}}</pre>
+    <p><strong>Claude Code (Streamable HTTP MCP)</strong></p>
+    <pre tabindex="0">{{.SnippetClaude}}</pre>
+    <p><strong>Codex / OpenCode / MCP JSON</strong></p>
+    <pre tabindex="0">{{.SnippetCodex}}</pre>
+    <p><strong>Remote OnQ CLI</strong></p>
+    <pre tabindex="0">{{.SnippetCLI}}</pre>
+    <p><strong>curl (REST API v1)</strong></p>
+    <pre tabindex="0">{{.SnippetCurl}}</pre>
+  </div>
+</section>
+{{- end}}
+{{- if .Tokens}}
+<section class="section">
+  <h2>Active tokens</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">ID</th>
+          <th scope="col">Scopes</th>
+          <th scope="col">Workflows</th>
+          <th scope="col">Created</th>
+          <th scope="col">Expires</th>
+          <th scope="col"><span class="visually-hidden">Revoke</span></th>
+        </tr>
+      </thead>
+      <tbody>
+      {{- range .Tokens}}
+        <tr>
+          <td class="data">{{.Name}}{{if .Expired}} <span class="muted">(expired)</span>{{end}}</td>
+          <td class="data">{{.ID}}</td>
+          <td class="data">{{.Scopes}}</td>
+          <td class="data">{{.Workflows}}</td>
+          <td class="data">{{.Created}}</td>
+          <td class="data">{{.Expires}}</td>
+          <td class="table__end">
+            <form class="inline-form" method="post" action="/tokens/{{.ID}}/revoke">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <button class="button button--quiet link--danger" type="submit">Revoke</button>
+            </form>
+          </td>
+        </tr>
+      {{- end}}
+      </tbody>
+    </table>
+  </div>
+</section>
+{{- end}}
+<section class="section">
+  <h2>Create a token</h2>
+  {{- if .Available}}
+  <div class="panel">
+    <form method="post" action="/tokens">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="form-row">
+        <div class="field">
+          <label for="tok-name">Name</label>
+          <input id="tok-name" name="name" type="text" maxlength="64" pattern="[a-z0-9][a-z0-9_\-]*" autocapitalize="none" spellcheck="false" value="{{.Name}}" placeholder="claude-agent" required>
+        </div>
+        <div class="field">
+          <label for="tok-workflows">Workflows (optional, comma-separated)</label>
+          <input id="tok-workflows" name="workflows" type="text" autocapitalize="none" spellcheck="false" value="{{.Workflows}}" placeholder="all workflows">
+        </div>
+        <div class="field">
+          <label for="tok-expires">Expires (optional: e.g. 30d, 24h)</label>
+          <input id="tok-expires" name="expires" type="text" autocapitalize="none" spellcheck="false" value="{{.Expires}}" placeholder="never">
+        </div>
+      </div>
+      <fieldset class="field">
+        <legend>Scopes</legend>
+        <label><input type="checkbox" name="scopes" value="read" checked> <code>read</code> — read workflows, runs, events, secret names</label>
+        <label><input type="checkbox" name="scopes" value="run"> <code>run</code> — trigger, rerun, cancel runs</label>
+        <label><input type="checkbox" name="scopes" value="edit"> <code>edit</code> — create, edit, pause, resume, delete workflows</label>
+        <label><input type="checkbox" name="scopes" value="admin"> <code>admin</code> — full access including token management</label>
+      </fieldset>
+      <div class="actions"><button class="button" type="submit">{{icon "key"}}Create token</button></div>
+    </form>
+  </div>
+  {{- else}}
+  <div class="panel"><p>Token management is not enabled in this preview. Run <code>onq serve</code> or use <code>onq tokens create</code>.</p></div>
+  {{- end}}
+</section>
+{{end}}

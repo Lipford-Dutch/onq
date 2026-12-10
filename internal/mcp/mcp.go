@@ -381,7 +381,10 @@ func (c *conn) acquire(ctx context.Context, m *Manager) (*link, error) {
 			c.shutdown(stale)
 		}
 	}
-	timeout := m.StartTimeout
+	timeout := c.cfg.StartTimeoutDuration()
+	if timeout <= 0 {
+		timeout = m.StartTimeout
+	}
 	if timeout <= 0 {
 		timeout = DefaultStartTimeout
 	}

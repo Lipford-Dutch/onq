@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
@@ -37,11 +39,15 @@ type Agent struct {
 }
 
 var agentFields = map[string]Field{
-	"use":    {Type: Text, Required: true},
-	"prompt": {Type: Text, Required: true},
-	"system": {Type: Text},
-	"input":  {Type: Any},
-	"json":   {Type: Bool},
+	"use":         {Type: Text, Required: true},
+	"prompt":      {Type: Text, Required: true},
+	"system":      {Type: Text},
+	"input":       {Type: Any},
+	"json":        {Type: Bool},
+	"schema":      {Type: Map},
+	"model":       {Type: Text},
+	"temperature": {Type: Float},
+	"max_tokens":  {Type: Int},
 }
 
 type agentsKey struct{}
@@ -79,13 +85,20 @@ func (a *Agent) Check(cfg *Node) []FieldError {
 			errs = append(errs, errorf("prompt", n.Line, "must not be empty"))
 		}
 	}
+	if n, ok := cfg.Map["schema"]; ok && n.Kind == MapNode && n.Expr == nil {
+		if raw, ok := literalValue(n); ok {
+			if _, err := resolveJSONSchema(raw); err != nil {
+				errs = append(errs, errorf("schema", n.Line, "invalid JSON Schema: %v", err))
+			}
+		}
+	}
 	return errs
 }
 
 // Outputs declares what an agent step gives. json is null unless the step
-// sets json: true.
+// sets json: true or schema:. usage is null when the backend reports none.
 func (a *Agent) Outputs() map[string]Type {
-	return map[string]Type{"text": Text, "json": Any}
+	return map[string]Type{"text": Text, "json": Any, "usage": Any}
 }
 
 // DefaultTimeout is the time an agent step gets when it sets none.
@@ -148,6 +161,55 @@ func (a *Agent) Run(ctx context.Context, raw any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	modelOverride, err := in.text("model")
+	if err != nil {
+		return nil, err
+	}
+	var tempOverride *float64
+	if v, ok := in.m["temperature"]; ok && v != nil {
+		switch t := v.(type) {
+		case float64:
+			tempOverride = &t
+		case int64:
+			f := float64(t)
+			tempOverride = &f
+		case int:
+			f := float64(t)
+			tempOverride = &f
+		default:
+			return nil, fmt.Errorf("temperature: must be a number, got %s", typeWord(v))
+		}
+	}
+	var maxTokensOverride *int64
+	if v, ok := in.m["max_tokens"]; ok && v != nil {
+		switch t := v.(type) {
+		case int64:
+			maxTokensOverride = &t
+		case int:
+			n := int64(t)
+			maxTokensOverride = &n
+		case float64:
+			n := int64(t)
+			maxTokensOverride = &n
+		default:
+			return nil, fmt.Errorf("max_tokens: must be an integer, got %s", typeWord(v))
+		}
+	}
+	var schemaMap map[string]any
+	var resolvedSchema *jsonschema.Resolved
+	if v, ok := in.m["schema"]; ok && v != nil {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("schema: must be a map, got %s", typeWord(v))
+		}
+		rs, err := resolveJSONSchema(m)
+		if err != nil {
+			return nil, fmt.Errorf("schema: invalid JSON Schema: %v", err)
+		}
+		schemaMap = m
+		resolvedSchema = rs
+		wantJSON = true
+	}
 	if in.has("input") {
 		data, err := indentJSON(in.m["input"])
 		if err != nil {
@@ -168,8 +230,17 @@ func (a *Agent) Run(ctx context.Context, raw any) (any, error) {
 		store = secrets.Map{}
 	}
 	var answer string
+	var usage map[string]any
 	if cfg.URL != "" {
-		answer, err = a.ask(ctx, name, cfg, system, prompt, wantJSON, store)
+		answer, usage, err = a.ask(ctx, name, cfg, askOptions{
+			system:      system,
+			prompt:      prompt,
+			wantJSON:    wantJSON,
+			schema:      schemaMap,
+			model:       modelOverride,
+			temperature: tempOverride,
+			maxTokens:   maxTokensOverride,
+		}, store)
 	} else {
 		answer, err = a.start(ctx, name, cfg, system, prompt, store)
 	}
@@ -177,13 +248,18 @@ func (a *Agent) Run(ctx context.Context, raw any) (any, error) {
 		return nil, err
 	}
 	text := strings.TrimRight(answer, " \t\r\n")
-	out := map[string]any{"text": text, "json": nil}
+	out := map[string]any{"text": text, "json": nil, "usage": usage}
 	if wantJSON {
 		v, err := parseAnswer(text)
 		if err != nil {
 			return out, fmt.Errorf("agent %q: %v", name, err)
 		}
 		out["json"] = v
+		if resolvedSchema != nil {
+			if err := resolvedSchema.Validate(toJSONCompatible(v)); err != nil {
+				return out, fmt.Errorf("agent %q: answer did not match schema: %v", name, err)
+			}
+		}
 	}
 	return out, nil
 }
@@ -250,47 +326,118 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
-// ask sends one chat completions request to a url agent and returns
-// choices[0].message.content.
-func (a *Agent) ask(ctx context.Context, name string, cfg config.Agent, system, prompt string, wantJSON bool, store secrets.Store) (string, error) {
+// askOptions holds per-step options for a URL agent request.
+type askOptions struct {
+	system      string
+	prompt      string
+	wantJSON    bool
+	schema      map[string]any
+	model       string
+	temperature *float64
+	maxTokens   *int64
+}
+
+// ask sends a request to a URL agent using its configured protocol
+// (openai default, anthropic, or responses) and returns text and usage.
+func (a *Agent) ask(ctx context.Context, name string, cfg config.Agent, opts askOptions, store secrets.Store) (string, map[string]any, error) {
 	red := secrets.NewRedactor(store)
 	base, err := config.Expand(cfg.URL, store.Get)
 	if err != nil {
-		return "", fmt.Errorf("agent %q: url: %v", name, err)
+		return "", nil, fmt.Errorf("agent %q: url: %v", name, err)
 	}
 	if msg := checkURL(base); msg != "" {
-		return "", fmt.Errorf("agent %q: url: %s", name, red.String(msg))
+		return "", nil, fmt.Errorf("agent %q: url: %s", name, red.String(msg))
 	}
 	headers := map[string]string{}
 	for k, v := range cfg.Headers {
 		if headers[k], err = config.Expand(v, store.Get); err != nil {
-			return "", fmt.Errorf("agent %q: headers.%s: %v", name, k, err)
+			return "", nil, fmt.Errorf("agent %q: headers.%s: %v", name, k, err)
 		}
+	}
+	protocol := cfg.Protocol
+	if protocol == "" {
+		protocol = "openai"
 	}
 	if cfg.APIKey != "" {
 		key, ok := store.Get(cfg.APIKey)
 		if !ok {
-			return "", fmt.Errorf("agent %q: api_key: secret %q is not defined", name, cfg.APIKey)
+			return "", nil, fmt.Errorf("agent %q: api_key: secret %q is not defined", name, cfg.APIKey)
 		}
-		headers["Authorization"] = "Bearer " + key
+		if protocol == "anthropic" {
+			headers["x-api-key"] = key
+		} else {
+			headers["Authorization"] = "Bearer " + key
+		}
+	}
+	model := cfg.Model
+	if opts.model != "" {
+		model = opts.model
 	}
 
-	var messages []chatMessage
-	if system != "" {
-		messages = append(messages, chatMessage{"system", system})
+	var endpoint string
+	var body map[string]any
+	switch protocol {
+	case "anthropic":
+		endpoint = strings.TrimRight(base, "/") + "/messages"
+		if _, hasVer := headers["anthropic-version"]; !hasVer {
+			headers["anthropic-version"] = "2023-06-01"
+		}
+		maxTok := int64(4096)
+		if opts.maxTokens != nil && *opts.maxTokens > 0 {
+			maxTok = *opts.maxTokens
+		}
+		body = map[string]any{
+			"model":      model,
+			"max_tokens": maxTok,
+			"messages":   []chatMessage{{"user", opts.prompt}},
+		}
+		if opts.system != "" {
+			body["system"] = opts.system
+		}
+		if opts.temperature != nil {
+			body["temperature"] = *opts.temperature
+		}
+	case "responses":
+		endpoint = strings.TrimRight(base, "/") + "/responses"
+		body = map[string]any{
+			"model": model,
+			"input": opts.prompt,
+		}
+		if opts.system != "" {
+			body["instructions"] = opts.system
+		}
+		if opts.temperature != nil {
+			body["temperature"] = *opts.temperature
+		}
+		if opts.maxTokens != nil && *opts.maxTokens > 0 {
+			body["max_output_tokens"] = *opts.maxTokens
+		}
+	default: // openai
+		endpoint = strings.TrimRight(base, "/") + "/chat/completions"
+		var messages []chatMessage
+		if opts.system != "" {
+			messages = append(messages, chatMessage{"system", opts.system})
+		}
+		messages = append(messages, chatMessage{"user", opts.prompt})
+		body = map[string]any{"model": model, "messages": messages}
+		if opts.wantJSON {
+			body["response_format"] = map[string]string{"type": "json_object"}
+		}
+		if opts.temperature != nil {
+			body["temperature"] = *opts.temperature
+		}
+		if opts.maxTokens != nil && *opts.maxTokens > 0 {
+			body["max_tokens"] = *opts.maxTokens
+		}
 	}
-	messages = append(messages, chatMessage{"user", prompt})
-	body := map[string]any{"model": cfg.Model, "messages": messages}
-	if wantJSON {
-		body["response_format"] = map[string]string{"type": "json_object"}
-	}
+
 	b, err := MarshalJSON(body)
 	if err != nil {
-		return "", fmt.Errorf("agent %q: %v", name, err)
+		return "", nil, fmt.Errorf("agent %q: %v", name, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/chat/completions", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
 	if err != nil {
-		return "", fmt.Errorf("agent %q: %v", name, red.String(err.Error()))
+		return "", nil, fmt.Errorf("agent %q: %v", name, red.String(err.Error()))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -301,51 +448,201 @@ func (a *Agent) ask(ctx context.Context, name string, cfg config.Agent, system, 
 	if client == nil {
 		client = http.DefaultClient
 	}
-	// A redirect to another host or scheme gets none of the agent's
-	// headers, the key above all.
 	c := *client
 	c.CheckRedirect = redirectPolicy(sortedText(headers))
 	resp, err := c.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", fmt.Errorf("stopped: %v", context.Cause(ctx))
+			return "", nil, fmt.Errorf("stopped: %v", context.Cause(ctx))
 		}
-		return "", fmt.Errorf("agent %q: %v", name, red.String(err.Error()))
+		return "", nil, fmt.Errorf("agent %q: %v", name, red.String(err.Error()))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, a.MaxBody+1))
 	if err != nil {
-		return "", fmt.Errorf("agent %q: reading the response: %v", name, err)
+		return "", nil, fmt.Errorf("agent %q: reading the response: %v", name, err)
 	}
 	if int64(len(data)) > a.MaxBody {
-		return "", fmt.Errorf("agent %q: the response is over the %s limit", name, byteSize(a.MaxBody))
+		return "", nil, fmt.Errorf("agent %q: the response is over the %s limit", name, byteSize(a.MaxBody))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		msg := clip(red.String(strings.TrimSpace(string(data))), 500, false)
 		if msg != "" {
 			msg = ": " + msg
 		}
-		return "", fmt.Errorf("agent %q: status %s%s", name, resp.Status, msg)
+		return "", nil, fmt.Errorf("agent %q: status %s%s", name, resp.Status, msg)
 	}
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
+
+	var text string
+	var usage map[string]any
+	switch protocol {
+	case "anthropic":
+		var parsed struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			Usage *struct {
+				InputTokens  int64 `json:"input_tokens"`
+				OutputTokens int64 `json:"output_tokens"`
+			} `json:"usage"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return "", nil, fmt.Errorf("agent %q: the response is not Anthropic messages JSON: %s", name, clip(red.String(string(data)), 200, false))
+		}
+		var parts []string
+		for _, c := range parsed.Content {
+			if c.Type == "text" {
+				parts = append(parts, c.Text)
+			}
+		}
+		if len(parts) == 0 {
+			return "", nil, fmt.Errorf("agent %q: the response has no text in content", name)
+		}
+		text = strings.Join(parts, "")
+		if parsed.Usage != nil {
+			usage = map[string]any{
+				"input_tokens":  parsed.Usage.InputTokens,
+				"output_tokens": parsed.Usage.OutputTokens,
+				"total_tokens":  parsed.Usage.InputTokens + parsed.Usage.OutputTokens,
+			}
+		}
+	case "responses":
+		var parsed struct {
+			OutputText string `json:"output_text"`
+			Output     []struct {
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"output"`
+			Usage *struct {
+				InputTokens  int64 `json:"input_tokens"`
+				OutputTokens int64 `json:"output_tokens"`
+				TotalTokens  int64 `json:"total_tokens"`
+			} `json:"usage"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return "", nil, fmt.Errorf("agent %q: the response is not Responses API JSON: %s", name, clip(red.String(string(data)), 200, false))
+		}
+		text = parsed.OutputText
+		if text == "" {
+			var parts []string
+			for _, o := range parsed.Output {
+				for _, c := range o.Content {
+					if c.Text != "" {
+						parts = append(parts, c.Text)
+					}
+				}
+			}
+			text = strings.Join(parts, "")
+		}
+		if text == "" {
+			return "", nil, fmt.Errorf("agent %q: the response has no text in output", name)
+		}
+		if parsed.Usage != nil {
+			tot := parsed.Usage.TotalTokens
+			if tot == 0 {
+				tot = parsed.Usage.InputTokens + parsed.Usage.OutputTokens
+			}
+			usage = map[string]any{
+				"input_tokens":  parsed.Usage.InputTokens,
+				"output_tokens": parsed.Usage.OutputTokens,
+				"total_tokens":  tot,
+			}
+		}
+	default: // openai
+		var parsed struct {
+			Choices []struct {
+				Message struct {
+					Content json.RawMessage `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+			Usage *struct {
+				PromptTokens     int64 `json:"prompt_tokens"`
+				CompletionTokens int64 `json:"completion_tokens"`
+				TotalTokens      int64 `json:"total_tokens"`
+			} `json:"usage"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return "", nil, fmt.Errorf("agent %q: the response is not chat completions JSON: %s", name, clip(red.String(string(data)), 200, false))
+		}
+		var content *string
+		if len(parsed.Choices) == 0 || json.Unmarshal(parsed.Choices[0].Message.Content, &content) != nil || content == nil {
+			return "", nil, fmt.Errorf("agent %q: the response has no text in choices[0].message.content", name)
+		}
+		text = *content
+		if parsed.Usage != nil {
+			tot := parsed.Usage.TotalTokens
+			if tot == 0 {
+				tot = parsed.Usage.PromptTokens + parsed.Usage.CompletionTokens
+			}
+			usage = map[string]any{
+				"input_tokens":  parsed.Usage.PromptTokens,
+				"output_tokens": parsed.Usage.CompletionTokens,
+				"total_tokens":  tot,
+			}
+		}
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return "", fmt.Errorf("agent %q: the response is not chat completions JSON: %s", name, clip(red.String(string(data)), 200, false))
+	if len(text) > a.MaxAnswer {
+		return "", nil, fmt.Errorf("agent %q: the answer is over the %s limit", name, byteSize(int64(a.MaxAnswer)))
 	}
-	// A null content (a refusal, a tool call) leaves content nil.
-	var content *string
-	if len(parsed.Choices) == 0 || json.Unmarshal(parsed.Choices[0].Message.Content, &content) != nil || content == nil {
-		return "", fmt.Errorf("agent %q: the response has no text in choices[0].message.content", name)
+	return text, usage, nil
+}
+
+func resolveJSONSchema(raw any) (*jsonschema.Resolved, error) {
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
 	}
-	if len(*content) > a.MaxAnswer {
-		return "", fmt.Errorf("agent %q: the answer is over the %s limit", name, byteSize(int64(a.MaxAnswer)))
+	var s jsonschema.Schema
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, err
 	}
-	return *content, nil
+	return s.Resolve(nil)
+}
+
+func toJSONCompatible(v any) any {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var out any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return v
+	}
+	return out
+}
+
+func literalValue(n *Node) (any, bool) {
+	if n == nil || n.Expr != nil {
+		return nil, false
+	}
+	switch n.Kind {
+	case ScalarNode:
+		return n.Value, true
+	case ListNode:
+		out := make([]any, len(n.List))
+		for i, c := range n.List {
+			v, ok := literalValue(c)
+			if !ok {
+				return nil, false
+			}
+			out[i] = v
+		}
+		return out, true
+	case MapNode:
+		out := make(map[string]any, len(n.Map))
+		for k, c := range n.Map {
+			v, ok := literalValue(c)
+			if !ok {
+				return nil, false
+			}
+			out[k] = v
+		}
+		return out, true
+	}
+	return nil, false
 }
 
 // indentJSON writes v as JSON indented by two spaces.

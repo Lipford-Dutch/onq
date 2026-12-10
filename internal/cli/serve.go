@@ -13,12 +13,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/mcpserver"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
 	"github.com/Lipford-Dutch/onq/internal/users"
 	"github.com/Lipford-Dutch/onq/internal/web"
@@ -102,6 +104,26 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		}
 		log.Log("users-reloaded")
 	}
+	tokLive, err := tokens.OpenLive(filepath.Join(dir, tokens.FileName))
+	if err != nil {
+		ln.Close()
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Error
+	}
+	tokLive.OnReload = func(err error) {
+		if err != nil {
+			log.Log("tokens-invalid", "error", err.Error())
+			return
+		}
+		log.Log("tokens-reloaded")
+	}
+	tokAuth := &tokens.Authenticator{
+		Live: tokLive,
+		LegacyToken: func() string {
+			v, _ := svc.Secrets().Get(mcpToken)
+			return v
+		},
+	}
 	password, _ := sec.Get(webPassword)
 	mode, problem := webAccess(ln.Addr(), password, cfg.TrustProxy, accounts.Current().Len(), accounts.Retired())
 	if problem != "" {
@@ -115,10 +137,12 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	servedBackend := mcpserver.NewServedBackend(db, svc, cfg.MCPServers, func(ctx context.Context, _ secrets.Store) (context.Context, error) {
 		return steps.WithAgents(ctx, cfg.Agents), nil
 	})
+	servedBackend.SetMCP(m)
+	servedBackend.SetAgents(cfg.Agents)
 	fromServe := &web.Served{DB: db, Service: svc, Files: servedBackend.Files()}
 	ui := web.New(web.Options{
 		History: fromServe, Workflows: fromServe, Editor: fromServe, Runner: fromServe, Redactor: fromServe,
-		Users: accounts, Password: password, TrustProxy: cfg.TrustProxy,
+		Users: accounts, Tokens: tokLive, Password: password, TrustProxy: cfg.TrustProxy,
 		NeedLogin: !isLoopback(ln.Addr()) || cfg.TrustProxy,
 		Settings: web.Settings{
 			Version:       c.Env.Version,
@@ -135,18 +159,30 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 			SecretNames:   func() []string { return svc.Secrets().Names() },
 		},
 	})
-	var mcpHandler http.Handler
+	apiHandler := api.New(api.Options{
+		Version:      c.Env.Version,
+		DB:           db,
+		Service:      svc,
+		Files:        servedBackend.Files(),
+		MCP:          m,
+		MCPServers:   cfg.MCPServers,
+		Agents:       cfg.Agents,
+		Tokens:       tokLive,
+		Auth:         tokAuth,
+		OpenLoopback: mode == webOpen,
+		TrustProxy:   cfg.TrustProxy,
+	})
 	mcpMode := "off"
-	if tok, _ := sec.Get(mcpToken); tok != "" {
+	if tokAuth.Enabled() {
 		mcpMode = "on"
-		mcpHandler = mcpserver.NewHTTPHandler(
-			servedBackend,
-			mcpserver.HTTPOptions{
-				Token: tok, TrustProxy: cfg.TrustProxy, Version: c.Env.Version,
-			},
-		)
 	}
-	srv := newHTTPServer(newMux(svc, c.Env.Version, ui, mcpHandler))
+	mcpHandler := mcpserver.NewHTTPHandler(
+		servedBackend,
+		mcpserver.HTTPOptions{
+			Auth: tokAuth, TrustProxy: cfg.TrustProxy, Version: c.Env.Version,
+		},
+	)
+	srv := newHTTPServer(newMux(svc, c.Env.Version, ui, mcpHandler, apiHandler))
 	svc.Start()
 	pruneCtx, stopPruning := context.WithCancel(context.Background())
 	pruned := make(chan struct{})
@@ -277,14 +313,19 @@ func newHTTPServer(h http.Handler) *http.Server {
 	}
 }
 
-// newMux is serve's one router: the webhooks, /mcp and /healthz, outside the
-// login and the form checks, and the web UI at / for everything else.
-func newMux(svc *triggers.Service, version string, ui, mcpHandler http.Handler) *http.ServeMux {
+// newMux is serve's one router: the webhooks, /api/v1, discovery endpoints,
+// /mcp and /healthz, outside the login and form checks, and the web UI at / for everything else.
+func newMux(svc *triggers.Service, version string, ui, mcpHandler http.Handler, apiHandler *api.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	if ui != nil {
 		mux.Handle("/", ui)
 	}
 	mux.Handle("/hooks/", svc.Hooks())
+	if apiHandler != nil {
+		mux.Handle("/api/v1/", apiHandler)
+		mux.HandleFunc("GET /llms.txt", apiHandler.HandleLLMsTxt)
+		mux.HandleFunc("GET /.well-known/onq.json", apiHandler.HandleWellKnown)
+	}
 	if mcpHandler != nil {
 		mux.Handle("/mcp", mcpHandler)
 	} else {

@@ -96,6 +96,12 @@ func (r *Recorder) ReserveQueued(workflow string, payload any, fired time.Time) 
 	defer r.mu.Unlock()
 	id, err := r.insert(workflow, out.Queued, fired, time.Time{}, payload, "")
 	r.id = id
+	if err == nil {
+		_, _ = r.db.AppendEvent("run.queued", workflow, id, map[string]any{
+			"trigger":  r.meta.Trigger,
+			"fired_by": r.meta.FiredBy,
+		}, r.red)
+	}
 	return id, err
 }
 
@@ -112,6 +118,16 @@ func (r *Recorder) Abandon(at time.Time, reason string) error {
 	defer r.mu.Unlock()
 	_, err := r.db.db.Exec(`UPDATE runs SET status = 'failed', finished = ?, error = ? WHERE id = ?`,
 		formatTime(at), r.text(reason), r.id)
+	if err == nil && r.id != 0 {
+		var wf string
+		_ = r.db.db.QueryRow(`SELECT workflow FROM runs WHERE id = ?`, r.id).Scan(&wf)
+		_, _ = r.db.AppendEvent("run.finished", wf, r.id, map[string]any{
+			"status":   out.Failed,
+			"error":    r.text(reason),
+			"trigger":  r.meta.Trigger,
+			"fired_by": r.meta.FiredBy,
+		}, r.red)
+	}
 	return err
 }
 
@@ -143,7 +159,12 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 		res.ID = r.id
 		if _, err := r.db.db.Exec(`UPDATE runs SET status = ?, started = ? WHERE id = ?`, out.Running, formatTime(res.Started), r.id); err != nil {
 			r.err = fmt.Errorf("history: %v", err)
+			return
 		}
+		_, _ = r.db.AppendEvent("run.started", res.Workflow, res.ID, map[string]any{
+			"trigger":  r.meta.Trigger,
+			"fired_by": r.meta.FiredBy,
+		}, r.red)
 		return
 	}
 	var rerun any
@@ -158,6 +179,12 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 		return
 	}
 	res.ID, r.err = resID.LastInsertId()
+	if r.err == nil {
+		_, _ = r.db.AppendEvent("run.started", res.Workflow, res.ID, map[string]any{
+			"trigger":  r.meta.Trigger,
+			"fired_by": r.meta.FiredBy,
+		}, r.red)
+	}
 }
 
 // StepStarted records that a step attempt has begun, so live views can
@@ -233,7 +260,15 @@ func (r *Recorder) RunFinished(res *engine.Result) {
 		res.Status, formatTime(res.Finished), r.text(res.Error), res.ID)
 	if err != nil {
 		r.err = fmt.Errorf("history: %v", err)
+		return
 	}
+	_, _ = r.db.AppendEvent("run.finished", res.Workflow, res.ID, map[string]any{
+		"status":      res.Status,
+		"error":       r.text(res.Error),
+		"duration_ms": res.Finished.Sub(res.Started).Milliseconds(),
+		"trigger":     r.meta.Trigger,
+		"fired_by":    r.meta.FiredBy,
+	}, r.red)
 }
 
 // encode redacts v, truncates it and returns it as JSON.
@@ -307,6 +342,7 @@ func size(n int64) string {
 type Filter struct {
 	Workflow string
 	Status   string
+	FiredBy  string
 	Before   int64 // only runs with a smaller id: the next page
 	Limit    int   // at most this many; 0 means 100
 }
@@ -332,6 +368,10 @@ func (d *DB) List(f Filter) ([]Run, error) {
 	if f.Status != "" {
 		q += ` AND status = ?`
 		args = append(args, f.Status)
+	}
+	if f.FiredBy != "" {
+		q += ` AND fired_by = ?`
+		args = append(args, f.FiredBy)
 	}
 	if f.Before > 0 {
 		q += ` AND id < ?`

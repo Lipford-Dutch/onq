@@ -35,6 +35,15 @@ func runValidate(c *Context) int {
 	if err != nil || len(args) > 1 {
 		return usage(c, "validate [<workflow>] [--online]")
 	}
+	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
+		return code
+	} else if isRemote {
+		target := ""
+		if len(args) == 1 {
+			target = args[0]
+		}
+		return c.remoteValidate(rc, target, online)
+	}
 	var files []string
 	if len(args) == 1 {
 		path, code := c.workflowPath(args[0])

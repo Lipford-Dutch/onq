@@ -226,10 +226,46 @@ func (s *Store) Read(slug string) (File, error) {
 	}, nil
 }
 
+// SetEnabled sets or inserts a top-level `enabled: true|false` line while
+// preserving the rest of the workflow YAML file verbatim.
+func SetEnabled(src string, enable bool) string {
+	val := "false"
+	if enable {
+		val = "true"
+	}
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\r", "\n"), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "enabled:") {
+			rest := strings.TrimPrefix(line, "enabled:")
+			comment := ""
+			if idx := strings.Index(rest, " #"); idx >= 0 {
+				comment = rest[idx:]
+			}
+			lines[i] = "enabled: " + val + comment
+			return strings.Join(lines, "\n")
+		}
+	}
+	for i, line := range lines {
+		if strings.HasPrefix(line, "name:") {
+			out := make([]string, 0, len(lines)+1)
+			out = append(out, lines[:i+1]...)
+			out = append(out, "enabled: "+val)
+			out = append(out, lines[i+1:]...)
+			return strings.Join(out, "\n")
+		}
+	}
+	return "enabled: " + val + "\n" + src
+}
+
 // Validate parses and links text the way `onq validate` does (without
 // --online) and returns structured errors and their text form. Nothing is
 // written to disk. name may be a slug, a file name ending in .yaml, or "".
 func (s *Store) Validate(ctx context.Context, name, text string) (Validation, error) {
+	return s.ValidateOnline(ctx, name, text, false)
+}
+
+// ValidateOnline is Validate with optional online MCP server tool/schema checks.
+func (s *Store) ValidateOnline(ctx context.Context, name, text string, online bool) (Validation, error) {
 	fileName := strings.TrimSpace(name)
 	if fileName == "" {
 		fileName = "workflow.yaml"
@@ -251,14 +287,18 @@ func (s *Store) Validate(ctx context.Context, name, text string) (Validation, er
 	if lctx == nil {
 		lctx = context.Background()
 	}
+	var closeMgr func()
 	if s.mcpServers != nil {
 		servers, err := s.mcpServers()
 		if err != nil {
 			return Validation{}, err
 		}
-		// Offline link checks inspect the server table and secret names only;
-		// no MCP server process is started.
-		lctx = mcp.WithManager(lctx, mcp.NewManager(servers, sec))
+		m := mcp.NewManager(servers, sec)
+		if online {
+			closeMgr = func() { _ = m.Close() }
+			defer closeMgr()
+		}
+		lctx = mcp.WithManager(lctx, m)
 	}
 	if s.linkContext != nil {
 		var err error
@@ -268,7 +308,7 @@ func (s *Store) Validate(ctx context.Context, name, text string) (Validation, er
 		}
 	}
 	wf, errs := workflow.Parse(fileName, []byte(text), sec)
-	errs = workflow.Merge(errs, workflow.Link(lctx, wf, false))
+	errs = workflow.Merge(errs, workflow.Link(lctx, wf, online))
 	if line := redactionMarkLine(text); line > 0 {
 		errs = workflow.Merge(errs, []workflow.Error{{
 			File:    fileName,

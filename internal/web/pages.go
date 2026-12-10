@@ -44,7 +44,7 @@ func parsePages() map[string]*template.Template {
 		}
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"workflows", "workflow", "editor", "delete", "runs", "run", "settings", "error", "login", "profile", "users", "user-remove"} {
+	for _, name := range []string{"workflows", "workflow", "editor", "delete", "runs", "run", "settings", "error", "login", "profile", "users", "user-remove", "tokens"} {
 		files := []string{"templates/layout.html", "templates/" + name + ".html"}
 		for _, f := range files {
 			b, err := templateFiles.ReadFile(f)

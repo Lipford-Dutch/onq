@@ -30,6 +30,25 @@ func runRun(c *Context) int {
 	if err != nil || len(args) != 1 {
 		return usage(c, "run <workflow> [--payload <file>]")
 	}
+	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
+		return code
+	} else if isRemote {
+		var payload any = map[string]any{}
+		if payloadFile != "" {
+			f, err := os.Open(payloadFile)
+			if err != nil {
+				fmt.Fprintf(c.Env.Stderr, "onq: payload: %v\n", err)
+				return exit.Error
+			}
+			payload, err = steps.DecodeJSON(f)
+			f.Close()
+			if err != nil {
+				fmt.Fprintf(c.Env.Stderr, "onq: payload %s is not valid JSON: %v\n", payloadFile, err)
+				return exit.Error
+			}
+		}
+		return c.remoteRun(rc, args[0], payload, true)
+	}
 	path, code := c.workflowPath(args[0])
 	if code != exit.OK {
 		return code

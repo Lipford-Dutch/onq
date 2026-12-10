@@ -12,12 +12,13 @@ import (
 // chat completions API (URL and Model). Command, Env and Headers values may
 // refer to a secret as ${secrets.<name>}; APIKey is a secret's name.
 type Agent struct {
-	Command []string          `yaml:"command"` // the program and its arguments
-	Env     map[string]string `yaml:"env"`     // command: added to the environment
-	URL     string            `yaml:"url"`     // the API's base address; the step posts to <url>/chat/completions
-	Model   string            `yaml:"model"`   // url: the model to ask
-	APIKey  string            `yaml:"api_key"` // url: the name of the secret sent as Authorization: Bearer
-	Headers map[string]string `yaml:"headers"` // url: sent with the request
+	Command  []string          `yaml:"command"`  // the program and its arguments
+	Env      map[string]string `yaml:"env"`      // command: added to the environment
+	URL      string            `yaml:"url"`      // the API's base address
+	Protocol string            `yaml:"protocol"` // url: openai (default), anthropic, or responses
+	Model    string            `yaml:"model"`    // url: the model to ask
+	APIKey   string            `yaml:"api_key"`  // url: the name of the secret sent as auth
+	Headers  map[string]string `yaml:"headers"`  // url: sent with the request
 }
 
 // Kind names how OnQ reaches the agent: command or url.
@@ -58,10 +59,14 @@ func checkAgent(name string, a Agent) error {
 		return fmt.Errorf("%s.command[0]: must name a program to run", at)
 	case isCommand && (a.Model != "" || a.APIKey != "" || len(a.Headers) > 0):
 		return fmt.Errorf("%s: model, api_key and headers are for a url; a command agent takes env", at)
+	case isCommand && a.Protocol != "":
+		return fmt.Errorf("%s.protocol: protocol is for a url; a command agent takes env", at)
 	case isURL && len(a.Env) > 0:
 		return fmt.Errorf("%s: env is for a command; a url agent takes model, api_key and headers", at)
 	case isURL && strings.TrimSpace(a.Model) == "":
 		return fmt.Errorf("%s.model: is required with url; name the model to ask, like llama3.2", at)
+	case isURL && a.Protocol != "" && a.Protocol != "openai" && a.Protocol != "anthropic" && a.Protocol != "responses":
+		return fmt.Errorf("%s.protocol: %q is not supported; use openai, anthropic or responses", at, a.Protocol)
 	}
 	var fields, values []string
 	add := func(field, v string) { fields, values = append(fields, field), append(values, v) }
