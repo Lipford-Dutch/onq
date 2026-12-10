@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="{{.CSS}}">
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to main content</a>
 <header class="app-header">
   <div class="app-header__inner">
     <a class="app-header__brand" href="/">{{mark}}OnQ</a>
@@ -27,12 +28,14 @@
       <a href="{{.DocsURL}}" target="_blank" rel="noopener noreferrer">Docs{{icon "external-link"}}</a>
     </nav>
     <div class="app-header__tools">
+      {{- if not .HideTheme}}
       <form class="app-header__theme" method="post" action="/theme">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <input type="hidden" name="return" value="{{.Return}}">
         <input type="hidden" name="theme" value="{{.NextTheme}}">
         <button class="button button--quiet theme-toggle" type="submit" aria-label="Theme: {{.ThemeLabel}}. Switch to {{.NextThemeLabel}}" title="Theme: {{.ThemeLabel}} (switch to {{.NextThemeLabel}})">{{icon .ThemeIcon}}<span class="theme-toggle__label">{{.ThemeLabel}}</span></button>
       </form>
+      {{- end}}
       {{- if .Account}}
       <a class="app-header__account" href="/profile"{{if eq .Nav "profile"}} aria-current="page"{{end}} title="Your profile">{{icon "user"}}<span>{{.Account}}</span></a>
       {{- end}}
@@ -46,7 +49,7 @@
     {{- end}}
   </div>
 </header>
-<main class="page">
+<main id="main" class="page">
 {{template "main" .}}
 </main>
 </body>
@@ -102,5 +105,5 @@
 {{end}}
 
 {{define "problem"}}
-<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>invalid: <code>onq validate</code> says{{if .Active}}; the earlier version is still active{{end}}</p><ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul></div></div>
+<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>invalid: <code>onq validate</code> says{{if .Active}}; the earlier version is still active{{end}}</p><ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul></div></div>
 {{end}}

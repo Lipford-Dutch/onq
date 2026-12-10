@@ -4,18 +4,27 @@
   <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/">{{icon "arrow-left"}}Workflows</a></nav>
   <div class="page-heading">
     <div>
-      <div class="page-heading__title"><h1>{{if .WF.Name}}{{.WF.Name}}{{else}}{{.WF.Slug}}{{end}}</h1></div>
+      <div class="page-heading__title"><h1>{{if .WF.Name}}{{.WF.Name}}{{else}}{{.WF.Slug}}{{end}}</h1>{{if .WF.Paused}}<span class="status status--paused">Paused</span>{{end}}</div>
       <div class="page-heading__facts">
         <span class="data">{{.WF.Slug}}</span>
         {{- if .WF.Active}}
         <span class="trigger" title="{{.WF.Trigger}}">{{icon (triggerIcon .WF.Kind)}}<span class="trigger__kind">{{.WF.TriggerKind}}</span>{{if .WF.TriggerDetail}} <span class="trigger__detail data">{{.WF.TriggerDetail}}</span>{{end}}</span>
         {{- end}}
+        {{- if .WF.NextFire}}<span class="data">{{icon "clock"}}next {{.WF.NextFire}}</span>{{end}}
+        {{- if .WF.LastPoll}}<span class="data">last poll {{.WF.LastPoll}}</span>{{end}}
         <span class="file-path">{{icon "file-text"}}{{.WF.Path}}</span>
       </div>
     </div>
     {{- if .CanEdit}}
     <div class="page-heading__actions">
-      <a class="button button--primary" href="/workflows/{{.WF.Slug}}/edit">Edit</a>
+      {{- if .WF.Valid}}
+      <form method="post" action="/workflows/{{.WF.Slug}}/toggle">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="enabled" value="{{if .WF.Paused}}true{{else}}false{{end}}">
+        <button class="button" type="submit">{{if .WF.Paused}}Resume{{else}}Pause{{end}}</button>
+      </form>
+      {{- end}}
+      <a class="button" href="/workflows/{{.WF.Slug}}/edit">Edit</a>
       <a class="button button--quiet" href="/workflows/{{.WF.Slug}}/delete">Delete</a>
     </div>
     {{- end}}
@@ -23,6 +32,9 @@
 </div>
 
 {{if not .WF.Valid}}{{template "problem" .WF}}{{end}}
+{{if .WF.LastPollErr}}
+<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>Last poll failed ({{.WF.LastPoll}}): {{.WF.LastPollErr}}</p></div></div>
+{{end}}
 
 <div class="{{if .WF.Active}}workflow-grid{{else}}workflow-main{{end}}">
   <div class="workflow-main">
@@ -31,6 +43,26 @@
       <h2>Steps</h2>
       <ol class="steps">
         {{- range .Steps}}
+        <li class="step">
+          <div class="step__head">
+            <span class="step__name">{{.Name}}</span>
+            <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
+            {{- if .If}}<span class="step__cond data" title="Runs when {{.If}}">if {{.If}}</span>{{end}}
+          </div>
+          {{- if .Summary}}
+          <div class="step__summary data">{{.Summary}}</div>
+          {{- end}}
+        </li>
+        {{- end}}
+      </ol>
+    </section>
+    {{end}}
+
+    {{if .OnFailure}}
+    <section class="section">
+      <h2>On failure</h2>
+      <ol class="steps">
+        {{- range .OnFailure}}
         <li class="step">
           <div class="step__head">
             <span class="step__name">{{.Name}}</span>
@@ -78,10 +110,23 @@
           {{- end}}
         </div>
         <div class="actions">
-          <button class="button" type="submit">{{icon "play"}}Run {{.WF.Slug}}</button>
+          <button class="button button--primary" type="submit">{{icon "play"}}Run {{.WF.Slug}}</button>
         </div>
       </form>
     </section>
+    {{- if .WebhookURL}}
+    <section class="section panel">
+      <h2>Webhook</h2>
+      <div class="field">
+        <label for="webhook-url">Endpoint URL</label>
+        <input id="webhook-url" type="text" class="data" value="{{.WebhookURL}}" readonly>
+      </div>
+      <div class="payload">
+        <div class="payload__label">Example curl</div>
+        <pre tabindex="0">{{.WebhookCurl}}</pre>
+      </div>
+    </section>
+    {{- end}}
   </aside>
   {{end}}
 </div>

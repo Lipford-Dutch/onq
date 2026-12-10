@@ -46,6 +46,12 @@ type Recorder interface {
 	RunFinished(run *Result)
 }
 
+// StepStarter is an optional interface a Recorder may implement to be told
+// when a step attempt starts, so live views can show the active step as running.
+type StepStarter interface {
+	StepStarted(run *Result, step StepResult)
+}
+
 // Options are what a run needs besides the workflow and its payload.
 type Options struct {
 	Secrets  secrets.Store // nil: no secrets
@@ -105,10 +111,22 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	res := &Result{Workflow: wf.Slug, Status: out.Running, Payload: payload, Started: clock.Now()}
 	rec.RunStarted(res)
 
-	vars := workflow.Vars{Trigger: payload, Steps: map[string]any{}, Secrets: store}
+	vars := workflow.Vars{
+		Trigger:     payload,
+		Steps:       map[string]any{},
+		Secrets:     store,
+		RunID:       res.ID,
+		RunWorkflow: wf.Slug,
+	}
+	onStart := func(sr StepResult) {
+		if starter, ok := rec.(StepStarter); ok {
+			starter.StepStarted(res, sr)
+		}
+	}
 	worked, failed := false, false
+	failedStep := ""
 	for _, st := range wf.Steps {
-		sr := runStep(ctx, st, vars, clock, func(sr StepResult) {
+		sr := runStep(ctx, st, vars, clock, onStart, func(sr StepResult) {
 			res.Steps = append(res.Steps, sr)
 			rec.StepFinished(res, sr)
 		})
@@ -117,6 +135,7 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		}
 		if sr.Status == out.Failed {
 			failed = true
+			failedStep = sr.Name
 			res.Error = fmt.Sprintf("step %q: %s", sr.Name, sr.Error)
 			break
 		}
@@ -125,6 +144,25 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		}
 		if sr.Status == out.OK {
 			worked = true
+		}
+	}
+	if failed && len(wf.OnFailure) > 0 {
+		// Run on_failure steps once (never recursively) with a non-cancelled
+		// context so cleanup/notification runs even after cancellation or timeout.
+		vars.RunError = res.Error
+		vars.RunFailedStep = failedStep
+		fctx := context.WithoutCancel(ctx)
+		for _, st := range wf.OnFailure {
+			sr := runStep(fctx, st, vars, clock, onStart, func(sr StepResult) {
+				res.Steps = append(res.Steps, sr)
+				rec.StepFinished(res, sr)
+			})
+			if sr.Status == out.OK && sr.Output != nil {
+				vars.Steps[st.Name] = sr.Output
+			}
+			if sr.Status == out.Failed || sr.Stopped {
+				break
+			}
 		}
 	}
 	switch {
@@ -140,10 +178,61 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	return res
 }
 
+// RunOnFailure runs a workflow's on_failure steps for a run that failed before
+// its main steps started (e.g. cancelled while queued or abandoned on shutdown).
+// It never recurses.
+func RunOnFailure(ctx context.Context, wf *workflow.Workflow, res *Result, opts Options) {
+	if len(wf.OnFailure) == 0 {
+		return
+	}
+	clock := opts.Clock
+	if clock == nil {
+		clock = realClock{}
+	}
+	rec := opts.Recorder
+	if rec == nil {
+		rec = nopRecorder{}
+	}
+	store := opts.Secrets
+	if store == nil {
+		store = secrets.FromEnv(nil)
+	}
+	payload := res.Payload
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	fctx := secrets.WithStore(context.WithoutCancel(ctx), store)
+	vars := workflow.Vars{
+		Trigger:     payload,
+		Steps:       map[string]any{},
+		Secrets:     store,
+		RunID:       res.ID,
+		RunWorkflow: wf.Slug,
+		RunError:    res.Error,
+	}
+	onStart := func(sr StepResult) {
+		if starter, ok := rec.(StepStarter); ok {
+			starter.StepStarted(res, sr)
+		}
+	}
+	for _, st := range wf.OnFailure {
+		sr := runStep(fctx, st, vars, clock, onStart, func(sr StepResult) {
+			res.Steps = append(res.Steps, sr)
+			rec.StepFinished(res, sr)
+		})
+		if sr.Status == out.OK && sr.Output != nil {
+			vars.Steps[st.Name] = sr.Output
+		}
+		if sr.Status == out.Failed || sr.Stopped {
+			break
+		}
+	}
+}
+
 // runStep evaluates the step's if, resolves its config and runs it, again
 // after a wait while it fails and its retry allows. emit is called once per
 // attempt, or once for a skipped step; runStep returns the last attempt.
-func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock Clock, emit func(StepResult)) StepResult {
+func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock Clock, onStart, emit func(StepResult)) StepResult {
 	attempts := 1
 	if st.Retry != nil {
 		attempts = st.Retry.Attempts
@@ -198,7 +287,10 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 		if n > 1 {
 			started = clock.Now()
 		}
-		sr = StepResult{Name: st.Name, Kind: st.Kind, Attempt: n, Attempts: attempts, Started: started, Input: in}
+		sr = StepResult{Name: st.Name, Kind: st.Kind, Status: out.Running, Attempt: n, Attempts: attempts, Started: started, Input: in}
+		if onStart != nil {
+			onStart(sr)
+		}
 		output, err := runAttempt(ctx, kind, in, timeout)
 		sr.Output = output
 		if errors.Is(err, steps.ErrStop) {

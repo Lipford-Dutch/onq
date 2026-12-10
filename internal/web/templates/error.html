@@ -3,11 +3,19 @@
 <div class="page-heading">
   <div class="page-heading__title"><h1>{{.Title}}</h1></div>
 </div>
-<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Message}}</p>
+<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Message}}</p>
   {{- if .Errors}}
   <ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul>
   {{- end}}
 </div></div>
+{{- if .SavedText}}
+<section class="section">
+  <div class="field">
+    <label for="saved-text">Your unsaved workflow YAML (copy before navigating away)</label>
+    <textarea id="saved-text" class="editor" rows="16" readonly spellcheck="false" wrap="off">{{.SavedText}}</textarea>
+  </div>
+</section>
+{{- end}}
 <div class="actions">
   <a class="button" href="/">{{icon "arrow-left"}}Back to workflows</a>
   <a class="button button--quiet" href="/runs">View runs</a>

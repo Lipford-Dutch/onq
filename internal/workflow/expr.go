@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -16,6 +17,7 @@ import (
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
+	"cel.dev/cel-go/ext"
 
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -25,6 +27,7 @@ import (
 const (
 	costLimit      = 1_000_000 // CEL's unit of work, checked as it evaluates
 	maxExprSize    = 4096      // characters in one ${...}
+	maxJSONBytes   = 1 << 20   // 1 MiB cap for parse_json / to_json
 	interruptEvery = 100       // comprehension steps between context checks
 )
 
@@ -128,12 +131,76 @@ func (s *scope) allows(name string) bool {
 // responseFields are the fields of a poll response.
 var responseFields = map[string]steps.Type{"status": steps.Int, "headers": steps.Map, "body": steps.Any, "ok": steps.Bool}
 
+// runFields are the fields of run in step scope.
+var runFields = map[string]steps.Type{
+	"id":          steps.Int,
+	"workflow":    steps.Text,
+	"error":       steps.Text,
+	"failed_step": steps.Text,
+}
+
+// extNamespaces are CEL extension namespaces (e.g. base64.encode, math.floor)
+// that look like receiver identifiers in the parsed AST.
+var extNamespaces = map[string]bool{
+	"base64": true,
+	"math":   true,
+}
+
 var baseEnv = mustEnv()
 
 func mustEnv(opts ...cel.EnvOption) *cel.Env {
 	opts = append([]cel.EnvOption{
 		cel.CrossTypeNumericComparisons(true),
 		cel.ParserExpressionSizeLimit(maxExprSize),
+		ext.Strings(),
+		ext.Encoders(),
+		ext.Math(),
+		cel.Function("parse_json",
+			cel.Overload("parse_json_string",
+				[]*cel.Type{cel.StringType}, cel.DynType,
+				cel.UnaryBinding(func(v ref.Val) ref.Val {
+					s, ok := v.(types.String)
+					if !ok {
+						return types.NewErr("parse_json: expected string")
+					}
+					if len(s) > maxJSONBytes {
+						return types.NewErr("parse_json: input exceeds %d bytes", maxJSONBytes)
+					}
+					var out any
+					if err := json.Unmarshal([]byte(s), &out); err != nil {
+						return types.NewErr("parse_json: %v", err)
+					}
+					return types.DefaultTypeAdapter.NativeToValue(out)
+				}),
+			),
+		),
+		cel.Function("to_json",
+			cel.Overload("to_json_dyn",
+				[]*cel.Type{cel.DynType}, cel.StringType,
+				cel.UnaryBinding(func(v ref.Val) ref.Val {
+					goVal, err := native(v)
+					if err != nil {
+						return types.NewErr("to_json: %v", err)
+					}
+					b, err := json.Marshal(goVal)
+					if err != nil {
+						return types.NewErr("to_json: %v", err)
+					}
+					if len(b) > maxJSONBytes {
+						return types.NewErr("to_json: output exceeds %d bytes", maxJSONBytes)
+					}
+					return types.String(b)
+				}),
+			),
+		),
+		cel.Function("now",
+			cel.Overload("now_utc",
+				nil, cel.StringType,
+				cel.FunctionBinding(func(...ref.Val) ref.Val {
+					return types.String(time.Now().UTC().Format(time.RFC3339))
+				}),
+			),
+		),
 	}, opts...)
 	env, err := cel.NewEnv(opts...)
 	if err != nil {
@@ -152,6 +219,11 @@ func (s *scope) env() (*cel.Env, error) {
 			opts = append(opts, cel.Variable(r, cel.DynType))
 		case "secrets":
 			opts = append(opts, cel.Variable(r, cel.MapType(cel.StringType, cel.StringType)))
+		case "run":
+			opts = append(opts, cel.Variable("run", cel.MapType(cel.StringType, cel.DynType)))
+			for f, t := range runFields {
+				opts = append(opts, cel.Variable("run."+f, celType(t)))
+			}
 		}
 	}
 	if s.allows("steps") {
@@ -299,7 +371,10 @@ func (sc *scope) refs(e celast.Expr, bound map[string]bool, msgs *[]string) {
 	case celast.CallKind:
 		c := e.AsCall()
 		if c.IsMemberFunction() {
-			sc.refs(c.Target(), bound, msgs)
+			t := c.Target()
+			if t.Kind() != celast.IdentKind || !extNamespaces[t.AsIdent()] || bound[t.AsIdent()] {
+				sc.refs(t, bound, msgs)
+			}
 		}
 		for _, a := range c.Args() {
 			sc.refs(a, bound, msgs)
@@ -366,6 +441,12 @@ func (sc *scope) root(name string, chain []string, msgs *[]string) {
 		if len(chain) > 0 {
 			if _, ok := responseFields[chain[0]]; !ok {
 				add("the response has no field %q%s; it has status, headers, body and ok", chain[0], steps.Suggest(chain[0], []string{"status", "headers", "body", "ok"}))
+			}
+		}
+	case "run":
+		if len(chain) > 0 {
+			if _, ok := runFields[chain[0]]; !ok {
+				add("run has no field %q%s; it has id, workflow, error and failed_step", chain[0], steps.Suggest(chain[0], []string{"id", "workflow", "error", "failed_step"}))
 			}
 		}
 	case "steps":
@@ -437,7 +518,7 @@ func parseMessage(src string, errs []*cel.Error) string {
 		msg += " (" + strings.TrimPrefix(first, "Syntax error: ") + ")"
 	}
 	msg += "; write $${ for a literal ${"
-	if name := leadingName.FindString(src); name != "" && name != "trigger" && name != "steps" && name != "secrets" {
+	if name := leadingName.FindString(src); name != "" && name != "trigger" && name != "steps" && name != "secrets" && name != "run" {
 		msg += ", or use $" + name + " without braces"
 	}
 	return msg
@@ -508,11 +589,15 @@ func celTypeWord(t string) string {
 
 // Vars are the values the names stand for in one run.
 type Vars struct {
-	Trigger  any
-	Steps    map[string]any // outputs of the steps that have run
-	Secrets  secrets.Store
-	Response any // poll items only
-	Item     any // poll key only
+	Trigger       any
+	Steps         map[string]any // outputs of the steps that have run
+	Secrets       secrets.Store
+	Response      any // poll items only
+	Item          any // poll key only
+	RunID         int64
+	RunWorkflow   string
+	RunError      string
+	RunFailedStep string
 }
 
 func (v Vars) activation() map[string]any {
@@ -526,7 +611,23 @@ func (v Vars) activation() map[string]any {
 	if trigger == nil {
 		trigger = map[string]any{}
 	}
-	act := map[string]any{"trigger": trigger, "secrets": sec, "response": v.Response, "item": v.Item}
+	runMap := map[string]any{
+		"id":          v.RunID,
+		"workflow":    v.RunWorkflow,
+		"error":       v.RunError,
+		"failed_step": v.RunFailedStep,
+	}
+	act := map[string]any{
+		"trigger":         trigger,
+		"secrets":         sec,
+		"response":        v.Response,
+		"item":            v.Item,
+		"run":             runMap,
+		"run.id":          v.RunID,
+		"run.workflow":    v.RunWorkflow,
+		"run.error":       v.RunError,
+		"run.failed_step": v.RunFailedStep,
+	}
 	for name, out := range v.Steps {
 		act["steps."+name] = out
 		if m, ok := out.(map[string]any); ok {

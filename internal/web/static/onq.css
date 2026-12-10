@@ -11,7 +11,7 @@
   --surface-200: #f0f2f4;
   --surface-300: #e5e8ec;
   --line: #dfe3e8;
-  --line-strong: #9ca3af;
+  --line-strong: #737b86;
   --ink: #141619;
   --ink-muted: #525860;
   --cue: #f2b705;
@@ -60,7 +60,7 @@
   --surface-200: #1b1e22;
   --surface-300: #23272d;
   --line: #272b30;
-  --line-strong: #6b7280;
+  --line-strong: #7b8391;
   --ink: #eceef0;
   --ink-muted: #9da3ae;
   --cue: #f5c518;
@@ -87,7 +87,7 @@
     --surface-200: #1b1e22;
     --surface-300: #23272d;
     --line: #272b30;
-    --line-strong: #6b7280;
+    --line-strong: #7b8391;
     --ink: #eceef0;
     --ink-muted: #9da3ae;
     --cue: #f5c518;
@@ -255,11 +255,13 @@ code { font-size: 12px; line-height: 16px; }
   font: 500 12px/1 var(--font-sans); letter-spacing: 0; text-transform: capitalize; white-space: nowrap;
 }
 .status .icon { width: 12px; height: 12px; }
+.status--queued { color: var(--running); background: var(--running-surface); border-color: var(--running-border); }
 .status--running { color: var(--running); background: var(--running-surface); border-color: var(--running-border); }
 .status--running .icon { animation: onq-spin 1.4s linear infinite; }
 .status--ok { color: var(--ok); background: var(--ok-surface); border-color: var(--ok-border); text-transform: uppercase; }
 .status--failed { color: var(--failed); background: var(--failed-surface); border-color: var(--failed-border); }
 .status--skipped { color: var(--skipped); background: var(--skipped-surface); border-color: var(--skipped-border); }
+.status--paused { color: var(--ink-muted); background: var(--surface-200); border-color: var(--line-strong); }
 
 /* Tables of workflows and runs. */
 .table-wrap { position: relative; max-width: 100%; overflow-x: auto; background: var(--surface-panel); border: 1px solid var(--line); border-radius: var(--radius-lg); }
@@ -287,12 +289,17 @@ code { font-size: 12px; line-height: 16px; }
 }
 .chain__marker .icon { width: 14px; height: 14px; stroke-width: 3; }
 .chain__step--trigger .chain__marker { border-color: var(--cue); background: var(--cue); color: var(--on-cue); }
+.chain__step--queued .chain__marker { border-color: var(--running); border-style: dotted; color: var(--running); }
 .chain__step--running .chain__marker { border-color: var(--running); background: var(--running); color: var(--surface-100); }
 .chain__step--ok .chain__marker { border-color: var(--ok); background: var(--ok); color: var(--surface-100); }
 .chain__step--failed .chain__marker { border-color: var(--failed); background: var(--failed); color: var(--surface-100); }
 .chain__step--skipped .chain__marker { border-style: dashed; color: var(--ink-muted); }
 .chain--small .chain__marker { width: 12px; height: 12px; border-radius: var(--radius-sm); }
 .chain--small .chain__marker .icon { display: none; }
+.chain--small .chain__step--ok .chain__marker { border-radius: 50%; }
+.chain--small .chain__step--failed .chain__marker { border-radius: 1px; transform: rotate(45deg) scale(0.82); }
+.chain--small .chain__step--running .chain__marker { border-radius: 50%; border-style: double; border-width: 3px; }
+.chain--small .chain__step--queued .chain__marker { border-radius: 50%; border-style: dotted; }
 .chain--small .chain__step + .chain__step::before { width: var(--space-2); }
 
 /* A run's steps, one under the other, each with what went in and out. */
@@ -359,6 +366,13 @@ code { font-size: 12px; line-height: 16px; }
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
+.skip-link {
+  position: absolute; left: -9999px; top: 0; z-index: 100;
+  padding: var(--space-2) var(--space-4);
+  background: var(--cue); color: var(--on-cue);
+  font-weight: 600; text-decoration: none; border-radius: var(--radius-md);
+}
+.skip-link:focus { left: var(--space-4); top: var(--space-2); }
 .table__slug { display: block; color: var(--ink-muted); }
 .table__time { font-weight: 400; color: var(--ink-muted); }
 a.table__time { text-decoration-color: var(--line); }
@@ -411,12 +425,12 @@ a.chain__node:hover { background: var(--surface-200); }
 .problem p + ul { margin-top: var(--space-2); }
 .problem__body { min-width: 0; overflow-wrap: anywhere; }
 .notice {
-  display: flex; gap: var(--space-2); padding: var(--space-3);
+  display: flex; gap: var(--space-2); align-items: flex-start; padding: var(--space-3);
   background: var(--ok-surface);
   border: 1px solid var(--ok-border); border-left: 3px solid var(--ok); border-radius: var(--radius-md);
   color: var(--ok);
 }
-.notice .icon { margin-top: 2px; }
+.notice .icon { color: var(--ok); flex: none; margin-top: 2px; }
 .notice__body { min-width: 0; overflow-wrap: anywhere; }
 .payload pre { max-height: 32em; overflow-y: auto; }
 
@@ -439,6 +453,11 @@ details[open] > summary { margin-bottom: var(--space-2); }
 .field label { color: var(--ink-muted); font: 600 12px/16px var(--font-sans); }
 .field + .actions { margin-top: var(--space-3); }
 .field + .field { margin-top: var(--space-3); }
+.form-row + .hint { margin-top: var(--space-3); }
+.hint + .actions { margin-top: var(--space-3); }
+.link--danger { color: var(--failed); text-decoration-color: var(--failed-border); }
+.link--danger:hover { text-decoration-color: var(--failed); }
+.workflow-side > * + * { margin-top: var(--space-4); }
 input, select, textarea {
   min-height: 32px; padding: 0 var(--space-2);
   border: 1px solid var(--line-strong); border-radius: var(--radius-md);
@@ -516,12 +535,11 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 .form-row input, .form-row select { width: 100%; }
 .inline-form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
 .inline-form input { width: 160px; }
-.notice {
-  display: flex; gap: var(--space-2); align-items: flex-start;
-  padding: var(--space-3); border: 1px solid var(--ok-border); border-radius: var(--radius-md);
-  background: var(--ok-surface); color: var(--ink);
+
+@media (pointer: coarse) {
+  .button, input, select, .segmented__item { min-height: 44px; }
+  .app-nav a { min-height: 44px; }
 }
-.notice .icon { color: var(--ok); flex: none; }
 
 @media (max-width: 900px) {
   .workflow-grid { grid-template-columns: minmax(0, 1fr); }
@@ -554,4 +572,5 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
   .step__facts { margin-left: 0; }
   .payload pre { max-height: 20em; }
   .kv__row { grid-template-columns: 1fr; gap: var(--space-1); }
+  .col-file { display: none; }
 }

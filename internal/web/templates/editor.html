@@ -21,15 +21,15 @@
 </div>
 
 {{if .ProblemNote}}
-<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.ProblemNote}}</p></div></div>
+<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.ProblemNote}}</p></div></div>
 {{end}}
 
 {{if .Errors}}
-<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>invalid: <code>onq validate</code> says</p><ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul></div></div>
+<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>invalid: <code>onq validate</code> says</p><ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul></div></div>
 {{end}}
 
 {{if .ValidMessage}}
-<div class="notice">{{icon "circle-check"}}<div class="notice__body"><p>{{.ValidMessage}}</p></div></div>
+<div class="notice" role="status">{{icon "circle-check"}}<div class="notice__body"><p>{{.ValidMessage}}</p></div></div>
 {{end}}
 
 {{if .ReadOnly}}

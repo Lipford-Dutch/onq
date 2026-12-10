@@ -183,12 +183,12 @@ func TestPages(t *testing.T) {
 		{"/", 200, []string{
 			"<h1>Workflows</h1>", `href="/workflows/retry-fails"`, "schedule 0 7 * * * (Europe/London)", "webhook /hooks/contact",
 			"poll https://api.example.com/issues every ", `<span class="status status--skipped">skipped</span>`, "no runs yet",
-			`<div class="problem"><div class="problem__body"><p>invalid: <code>onq validate</code> says</p>`, `broken.yaml: step &#34;post&#34;: http.url: secret &#34;chat&#34; is not defined`,
+			`<div class="problem" role="alert"><div class="problem__body"><p>invalid: <code>onq validate</code> says</p>`, `broken.yaml: step &#34;post&#34;: http.url: secret &#34;chat&#34; is not defined`,
 			filepath.Join("workflows", "early-stop.yaml"),
 		}},
 		{"/workflows/retry-fails", 200, []string{
 			"A step that keeps failing", `action="/workflows/retry-fails/run"`, `<textarea id="payload" name="payload"`,
-			`<button class="button" type="submit">Run retry-fails</button>`, `href="/runs/1"`, "The file",
+			`<button class="button button--primary" type="submit">Run retry-fails</button>`, `href="/runs/1"`, "The file",
 		}},
 		{"/workflows/broken", 200, []string{"invalid", "is not defined"}},
 		{"/workflows/nope", 404, []string{"There is no workflow &#34;nope&#34;"}},

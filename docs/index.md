@@ -25,7 +25,7 @@ and Re-run. Workflows are plain YAML files, editable on disk or in the browser.
 
 - **Write a workflow**
 
-    Everything a workflow file can say, and eight workflows to copy.
+    Everything a workflow file can say, and nine workflows to copy.
 
     [The workflow format](FORMAT.md) · [Examples](examples.md)
 

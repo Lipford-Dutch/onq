@@ -12,12 +12,12 @@
   </div>
 </div>
 {{- if .Problem}}
-<div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Problem}}</p></div></div>
+<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Problem}}</p></div></div>
 {{- end}}
 {{- if eq .Done "display"}}
-<div class="notice">{{icon "check"}}<p>The display name is saved.</p></div>
+<div class="notice" role="status">{{icon "check"}}<p>The display name is saved.</p></div>
 {{- else if eq .Done "password"}}
-<div class="notice">{{icon "check"}}<p>The password is changed. Every other browser logged in to this account is logged out.</p></div>
+<div class="notice" role="status">{{icon "check"}}<p>The password is changed. Every other browser logged in to this account is logged out.</p></div>
 {{- end}}
 {{- if .HasAccount}}
 <section class="section">

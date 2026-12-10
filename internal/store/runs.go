@@ -60,10 +60,11 @@ type Recorder struct {
 	red  *secrets.Redactor
 	meta Meta
 
-	mu  sync.Mutex
-	id  int64 // set by Reserve
-	seq int
-	err error
+	mu        sync.Mutex
+	id        int64 // set by Reserve or ReserveQueued
+	seq       int
+	activeSeq int // non-zero while a step attempt row is in 'running' state
+	err       error
 }
 
 // Recorder returns a recorder for one run.
@@ -84,6 +85,16 @@ func (r *Recorder) Reserve(workflow string, payload any, fired time.Time) (int64
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id, err := r.insert(workflow, out.Running, fired, time.Time{}, payload, "")
+	r.id = id
+	return id, err
+}
+
+// ReserveQueued stores a run that is waiting in a queue, as queued,
+// and returns its id; RunStarted later transitions it to running.
+func (r *Recorder) ReserveQueued(workflow string, payload any, fired time.Time) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, err := r.insert(workflow, out.Queued, fired, time.Time{}, payload, "")
 	r.id = id
 	return id, err
 }
@@ -130,7 +141,7 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 	defer r.mu.Unlock()
 	if r.id != 0 {
 		res.ID = r.id
-		if _, err := r.db.db.Exec(`UPDATE runs SET started = ? WHERE id = ?`, formatTime(res.Started), r.id); err != nil {
+		if _, err := r.db.db.Exec(`UPDATE runs SET status = ?, started = ? WHERE id = ?`, out.Running, formatTime(res.Started), r.id); err != nil {
 			r.err = fmt.Errorf("history: %v", err)
 		}
 		return
@@ -149,14 +160,38 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 	res.ID, r.err = resID.LastInsertId()
 }
 
-// StepFinished stores one attempt.
-func (r *Recorder) StepFinished(res *engine.Result, s engine.StepResult) {
+// StepStarted records that a step attempt has begun, so live views can
+// show the active step as running.
+func (r *Recorder) StepStarted(res *engine.Result, s engine.StepResult) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.err != nil || res.ID == 0 {
 		return
 	}
 	r.seq++
+	input := "null"
+	if s.Input != nil {
+		input = r.encode(s.Input)
+	}
+	_, err := r.db.db.Exec(`INSERT INTO step_results
+		(run_id, seq, step, kind, status, attempt, attempts, stopped, started, duration_ns, input, output, error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		res.ID, r.seq, s.Name, s.Kind, out.Running, s.Attempt, s.Attempts, false,
+		formatTime(s.Started), int64(0), input, "null", "")
+	if err != nil {
+		r.err = fmt.Errorf("history: %v", err)
+		return
+	}
+	r.activeSeq = r.seq
+}
+
+// StepFinished stores one attempt (updating the running row if StepStarted was called).
+func (r *Recorder) StepFinished(res *engine.Result, s engine.StepResult) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil || res.ID == 0 {
+		return
+	}
 	input, output := "null", "null"
 	if s.Input != nil {
 		input = r.encode(s.Input)
@@ -164,6 +199,19 @@ func (r *Recorder) StepFinished(res *engine.Result, s engine.StepResult) {
 	if s.Output != nil {
 		output = r.encode(s.Output)
 	}
+	if r.activeSeq > 0 {
+		seq := r.activeSeq
+		r.activeSeq = 0
+		_, err := r.db.db.Exec(`UPDATE step_results
+			SET status = ?, stopped = ?, duration_ns = ?, input = ?, output = ?, error = ?
+			WHERE run_id = ? AND seq = ?`,
+			s.Status, s.Stopped, int64(s.Duration), input, output, r.text(s.Error), res.ID, seq)
+		if err != nil {
+			r.err = fmt.Errorf("history: %v", err)
+		}
+		return
+	}
+	r.seq++
 	_, err := r.db.db.Exec(`INSERT INTO step_results
 		(run_id, seq, step, kind, status, attempt, attempts, stopped, started, duration_ns, input, output, error)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -270,7 +318,7 @@ func (d *DB) Runs(workflow string, limit int) ([]Run, error) {
 
 // List lists the runs f picks, newest first.
 func (d *DB) List(f Filter) ([]Run, error) {
-	if f.Status == "" || f.Status == out.Running || f.Status == out.Failed {
+	if f.Status == "" || f.Status == out.Running || f.Status == out.Queued || f.Status == out.Failed {
 		if err := d.reap(time.Now()); err != nil {
 			return nil, err
 		}
@@ -320,7 +368,7 @@ func (d *DB) Get(id int64) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.Status == out.Running {
+	if r.Status == out.Running || r.Status == out.Queued {
 		if err := d.reap(time.Now()); err != nil {
 			return nil, err
 		}

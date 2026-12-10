@@ -2,9 +2,13 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"text/tabwriter"
+	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -12,13 +16,17 @@ func init() { Register("list", runList) }
 
 // listEntry is one workflow in list's --json output.
 type listEntry struct {
-	Slug    string `json:"slug"`
-	File    string `json:"file"`
-	Name    string `json:"name"`
-	Trigger string `json:"trigger"` // schedule, webhook or poll; "" when invalid
-	Detail  string `json:"detail"`  // the cron line, the path or the URL
-	Steps   int    `json:"steps"`
-	Valid   bool   `json:"valid"`
+	Slug        string `json:"slug"`
+	File        string `json:"file"`
+	Name        string `json:"name"`
+	Enabled     bool   `json:"enabled"`
+	Trigger     string `json:"trigger"` // schedule, webhook, poll or run; "" when invalid
+	Detail      string `json:"detail"`  // the cron line, the path or the URL
+	Steps       int    `json:"steps"`
+	Valid       bool   `json:"valid"`
+	LastPoll    string `json:"last_poll,omitempty"`
+	LastPollErr string `json:"last_poll_error,omitempty"`
+	NextFire    string `json:"next_fire,omitempty"`
 }
 
 // runList lists the workflows in the data folder and their triggers.
@@ -31,18 +39,36 @@ func runList(c *Context) int {
 	if code != exit.OK {
 		return code
 	}
-	store, code := c.Secrets()
+	sec, code := c.Secrets()
 	if code != exit.OK {
 		return code
 	}
+	var healths map[string]store.TriggerHealth
+	if _, err := os.Stat(filepath.Join(c.DataDir(), store.FileName)); err == nil {
+		if db, err := store.Open(c.DataDir()); err == nil {
+			healths, _ = db.TriggerHealths()
+			db.Close()
+		}
+	}
 	entries := []listEntry{}
 	for _, f := range files {
-		wf, errs := workflow.LoadFile(f, store)
-		entries = append(entries, listEntry{
+		wf, errs := workflow.LoadFile(f, sec)
+		e := listEntry{
 			Slug: wf.Slug, File: wf.File, Name: wf.Name,
+			Enabled: wf.Enabled(),
 			Trigger: wf.Trigger.Kind, Detail: wf.Trigger.Detail(),
 			Steps: len(wf.Steps), Valid: len(errs) == 0,
-		})
+		}
+		if h, ok := healths[wf.Slug]; ok {
+			if !h.LastPoll.IsZero() {
+				e.LastPoll = h.LastPoll.UTC().Format(time.RFC3339)
+			}
+			e.LastPollErr = h.LastPollErr
+			if !h.NextFire.IsZero() {
+				e.NextFire = h.NextFire.UTC().Format(time.RFC3339)
+			}
+		}
+		entries = append(entries, e)
 	}
 	if c.JSON {
 		c.writeJSON(map[string]any{"workflows": entries})

@@ -18,8 +18,13 @@ const maxPollWait = time.Minute
 // poll fetches wf's URL now and then every interval until ctx is done.
 func (s *Service) poll(ctx context.Context, wf *workflow.Workflow) {
 	for {
-		if _, err := s.pollOnce(ctx, wf); err != nil && ctx.Err() == nil {
-			s.log.Log("poll-failed", "workflow", wf.Slug, "error", err)
+		_, err := s.pollOnce(ctx, wf)
+		if ctx.Err() == nil {
+			now := s.clock.Now()
+			s.recordPoll(wf.Slug, now, err, now.Add(wf.Trigger.Every))
+			if err != nil {
+				s.log.Log("poll-failed", "workflow", wf.Slug, "error", err)
+			}
 		}
 		select {
 		case <-ctx.Done():

@@ -233,7 +233,7 @@ func (f *fixture) waitRuns(slug string, n int) []store.Run {
 			return false
 		}
 		for _, r := range rs {
-			if r.Status == "running" {
+			if r.Status == "running" || r.Status == "queued" {
 				return false
 			}
 		}

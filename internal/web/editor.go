@@ -16,11 +16,12 @@ const (
 	maxEditorBody   = 4 << 20 // 4 MiB URL-encoded form body for editor POSTs
 )
 
-// newWorkflowSample is the starter YAML shown on GET /new, matching
-// the sample `onq init` writes.
+// newWorkflowSample is the starter YAML shown on GET /new. It starts with
+// enabled: false so saving a draft does not immediately activate triggers.
 const newWorkflowSample = `# A sample workflow. Run it by hand: onq run hello
 # Every key is described in docs/FORMAT.md.
 name: Hello
+enabled: false
 on:
   schedule:
     cron: "0 9 * * 1-5"
@@ -113,8 +114,10 @@ func (s *server) workflowNew(w http.ResponseWriter, r *http.Request) {
 	if s.requireEditor(w, r) == nil {
 		return
 	}
+	b := s.base(w, r, "workflows")
+	b.HideTheme = true
 	p := editorPage{
-		base:          s.base(w, r, "workflows"),
+		base:          b,
 		Create:        true,
 		Dir:           s.clean(s.Workflows.Dir()),
 		Text:          newWorkflowSample,
@@ -133,8 +136,10 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 	text := normalizeNewlines(r.PostFormValue("text"))
 	action := r.PostFormValue("action")
 
+	b := s.base(w, r, "workflows")
+	b.HideTheme = true
 	p := editorPage{
-		base:          s.base(w, r, "workflows"),
+		base:          b,
 		Create:        true,
 		Slug:          s.clean(slug),
 		Dir:           s.clean(s.Workflows.Dir()),
@@ -235,8 +240,10 @@ func (s *server) workflowEdit(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
+	b := s.base(w, r, "workflows")
+	b.HideTheme = true
 	p := editorPage{
-		base:          s.base(w, r, "workflows"),
+		base:          b,
 		Slug:          s.clean(f.Slug),
 		Path:          s.clean(f.Path),
 		FormatDocsURL: s.formatDocsURL(),
@@ -287,8 +294,10 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		path = cur.Path
 	}
 
+	b := s.base(w, r, "workflows")
+	b.HideTheme = true
 	p := editorPage{
-		base:          s.base(w, r, "workflows"),
+		base:          b,
 		Slug:          s.clean(slug),
 		Path:          s.clean(path),
 		Text:          s.clean(strings.ToValidUTF8(text, "")),
@@ -515,4 +524,71 @@ func (s *server) workflowDelete(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}
+}
+
+// workflowToggle is POST /workflows/{slug}/toggle: atomically toggle enabled:
+// true|false in the workflow file and redirect back to /workflows/{slug}.
+func (s *server) workflowToggle(w http.ResponseWriter, r *http.Request) {
+	ed := s.requireEditor(w, r)
+	if ed == nil {
+		return
+	}
+	slug := r.PathValue("slug")
+	f, err := ed.Read(slug)
+	if errors.Is(err, wfiles.ErrNotFound) || errors.Is(err, wfiles.ErrInvalidSlug) {
+		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		return
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	enable := r.PostFormValue("enabled") == "true"
+	updated := toggleEnabledYAML(normalizeNewlines(f.Text), enable)
+	_, err = ed.Save(r.Context(), slug, updated, f.Hash)
+	var inv *wfiles.InvalidError
+	switch {
+	case errors.Is(err, wfiles.ErrConflict):
+		s.fail(w, r, http.StatusConflict, "Changed on disk", "This workflow changed on disk before it could be updated. Reload the page and try again.", nil)
+	case errors.Is(err, wfiles.ErrSymlink):
+		s.fail(w, r, http.StatusConflict, "Refused", fmt.Sprintf("%s.yaml is a symbolic link, so nothing was written.", slug), nil)
+	case errors.As(err, &inv):
+		s.fail(w, r, http.StatusUnprocessableEntity, "Invalid workflow", "The workflow file has validation errors and could not be toggled:", s.cleanSlice(inv.Messages()))
+	case err != nil:
+		s.serverError(w, r, err)
+	default:
+		http.Redirect(w, r, "/workflows/"+url.PathEscape(slug), http.StatusSeeOther)
+	}
+}
+
+// toggleEnabledYAML sets or inserts a top-level `enabled: true|false` line
+// while preserving the rest of the workflow file verbatim.
+func toggleEnabledYAML(src string, enable bool) string {
+	val := "false"
+	if enable {
+		val = "true"
+	}
+	lines := strings.Split(src, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "enabled:") {
+			rest := strings.TrimPrefix(line, "enabled:")
+			comment := ""
+			if idx := strings.Index(rest, " #"); idx >= 0 {
+				comment = rest[idx:]
+			}
+			lines[i] = "enabled: " + val + comment
+			return strings.Join(lines, "\n")
+		}
+	}
+	// Insert after top-level name: line if present, else at top.
+	for i, line := range lines {
+		if strings.HasPrefix(line, "name:") {
+			out := make([]string, 0, len(lines)+1)
+			out = append(out, lines[:i+1]...)
+			out = append(out, "enabled: "+val)
+			out = append(out, lines[i+1:]...)
+			return strings.Join(out, "\n")
+		}
+	}
+	return "enabled: " + val + "\n" + src
 }

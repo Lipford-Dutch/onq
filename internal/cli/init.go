@@ -16,8 +16,8 @@ func init() { Register("init", runInit) }
 //go:embed sample/hello.yaml
 var sampleWorkflow []byte
 
-// sampleConfig is all comments: every key is optional, and docs/FORMAT.md
-// describes them.
+// sampleConfig sets a sensible 90-day retention default for new installs;
+// every other key is commented out and optional (see docs/FORMAT.md).
 const sampleConfig = `# OnQ settings. Every key is optional; docs/FORMAT.md describes them.
 # Changes need a restart of onq serve.
 #
@@ -25,6 +25,11 @@ const sampleConfig = `# OnQ settings. Every key is optional; docs/FORMAT.md desc
 # max_runs: 8                   # runs executing at once
 # max_queue: 100                # firings of one workflow that may wait
 # shutdown_grace: 30s           # how long running steps get when serve stops
+#
+# Keep run history for 90 days on new installs. Remove or comment out
+# retention to keep runs forever.
+retention:
+  max_age: 90d
 #
 # MCP servers that mcp steps may call:
 # mcp_servers:

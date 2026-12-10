@@ -48,6 +48,8 @@ type Runner struct {
 	mu       sync.Mutex
 	sec      secrets.Store
 	busy     map[string]*busy // by workflow slug
+	cancels  map[int64]context.CancelFunc
+	onFinish func(wf *workflow.Workflow, kind string, res *engine.Result)
 	stopping bool
 }
 
@@ -93,7 +95,14 @@ func NewRunner(base context.Context, db *store.DB, m *mcp.Manager, sec secrets.S
 	}
 	ctx, cancel := context.WithCancel(mcp.WithManager(base, m))
 	return &Runner{db: db, mcp: m, log: log, clock: clock, slots: make(chan struct{}, maxRuns), queue: maxQueue,
-		ctx: ctx, cancel: cancel, sec: sec, busy: map[string]*busy{}}
+		ctx: ctx, cancel: cancel, sec: sec, busy: map[string]*busy{}, cancels: map[int64]context.CancelFunc{}}
+}
+
+// SetOnFinish sets a callback invoked whenever a run finishes (or is abandoned).
+func (r *Runner) SetOnFinish(fn func(wf *workflow.Workflow, kind string, res *engine.Result)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onFinish = fn
 }
 
 // SetSecrets swaps the secrets later runs use.
@@ -168,19 +177,57 @@ func (r *Runner) FireMeta(wf *workflow.Workflow, meta store.Meta, payload any) (
 		r.log.Log("skipped", "workflow", wf.Slug, "trigger", kind, "run", id, "reason", reason)
 		return Fired{id, out.Skipped}, nil
 	}
+	if b.active > 0 && wf.Overlap == workflow.OverlapQueue {
+		id, err := rec.ReserveQueued(wf.Slug, payload, r.now())
+		if err != nil {
+			return Fired{}, err
+		}
+		f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id}
+		b.queue = append(b.queue, f)
+		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
+		return Fired{id, Queued}, nil
+	}
 	id, err := rec.Reserve(wf.Slug, payload, r.now())
 	if err != nil {
 		return Fired{}, err
 	}
 	f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id}
-	if b.active > 0 && wf.Overlap == workflow.OverlapQueue {
-		b.queue = append(b.queue, f)
-		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
-		return Fired{id, Queued}, nil
-	}
 	b.active++
 	r.start(f)
 	return Fired{id, out.Running}, nil
+}
+
+// Cancel stops a running or queued run by id. It returns true if the run was
+// found and cancelled (active process groups are killed via context cancel;
+// queued runs are removed from the queue and marked failed).
+func (r *Runner) Cancel(runID int64) bool {
+	r.mu.Lock()
+	if cancel, ok := r.cancels[runID]; ok {
+		r.mu.Unlock()
+		cancel()
+		return true
+	}
+	var removed *firing
+	var sec secrets.Store
+	for _, b := range r.busy {
+		for i, f := range b.queue {
+			if f.id == runID {
+				removed = f
+				b.queue = append(b.queue[:i], b.queue[i+1:]...)
+				sec = r.sec
+				break
+			}
+		}
+		if removed != nil {
+			break
+		}
+	}
+	r.mu.Unlock()
+	if removed != nil {
+		r.abandonWithReason(removed, sec, "cancelled by user")
+		return true
+	}
+	return false
 }
 
 // start runs f in its own goroutine. r.mu is held.
@@ -197,14 +244,28 @@ func (r *Runner) start(f *firing) {
 
 // execute waits for a free slot, then runs f through the engine.
 func (r *Runner) execute(f *firing, sec secrets.Store) {
+	runCtx, runCancel := context.WithCancel(r.ctx)
+	r.mu.Lock()
+	r.cancels[f.id] = runCancel
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.cancels, f.id)
+		r.mu.Unlock()
+		runCancel()
+	}()
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
-	case <-r.ctx.Done():
-		r.abandon(f)
+	case <-runCtx.Done():
+		reason := "onq stopped before the run started"
+		if r.ctx.Err() == nil {
+			reason = "cancelled by user"
+		}
+		r.abandonWithReason(f, sec, reason)
 		return
 	}
-	res := engine.Run(r.ctx, f.wf, f.payload, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
+	res := engine.Run(runCtx, f.wf, f.payload, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
 	kv := []any{"workflow", f.wf.Slug, "run", f.id, "status", res.Status, "duration", res.Finished.Sub(res.Started)}
 	if res.Error != "" {
 		kv = append(kv, "error", res.Error)
@@ -212,6 +273,16 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 	r.log.Log("finished", kv...)
 	if err := f.rec.Err(); err != nil {
 		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
+	}
+	r.notifyFinished(f.wf, f.kind, res)
+}
+
+func (r *Runner) notifyFinished(wf *workflow.Workflow, kind string, res *engine.Result) {
+	r.mu.Lock()
+	fn := r.onFinish
+	r.mu.Unlock()
+	if fn != nil {
+		fn(wf, kind, res)
 	}
 }
 
@@ -233,11 +304,31 @@ func (r *Runner) done(slug string) {
 
 // abandon records a firing that never started as failed.
 func (r *Runner) abandon(f *firing) {
-	reason := "onq stopped before the run started"
-	if err := f.rec.Abandon(r.now(), reason); err != nil {
+	r.mu.Lock()
+	sec := r.sec
+	r.mu.Unlock()
+	r.abandonWithReason(f, sec, "onq stopped before the run started")
+}
+
+func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) {
+	now := r.now()
+	res := &engine.Result{
+		ID:       f.id,
+		Workflow: f.wf.Slug,
+		Status:   out.Failed,
+		Payload:  f.payload,
+		Started:  now,
+		Finished: now,
+		Error:    reason,
+	}
+	if len(f.wf.OnFailure) > 0 {
+		engine.RunOnFailure(r.ctx, f.wf, res, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
+	}
+	if err := f.rec.Abandon(now, reason); err != nil {
 		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
 	}
 	r.log.Log("finished", "workflow", f.wf.Slug, "run", f.id, "status", out.Failed, "error", reason)
+	r.notifyFinished(f.wf, f.kind, res)
 }
 
 // Running is how many runs have started and not finished.

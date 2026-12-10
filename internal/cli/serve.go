@@ -293,7 +293,14 @@ func newMux(svc *triggers.Service, version string, ui, mcpHandler http.Handler) 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		h := svc.Health()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": version, "workflows": h.Workflows, "invalid": h.Invalid})
+		json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"version":     version,
+			"workflows":   h.Workflows,
+			"paused":      h.Paused,
+			"invalid":     h.Invalid,
+			"poll_errors": h.PollErrors,
+		})
 	})
 	return mux
 }

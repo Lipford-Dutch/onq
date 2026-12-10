@@ -8,6 +8,7 @@ import (
 
 // Status words, exactly as the UI and --json spell them.
 const (
+	Queued  = "queued"
 	Running = "running"
 	OK      = "ok"
 	Failed  = "failed"
@@ -40,6 +41,7 @@ func (p *Printer) Writer() io.Writer { return p.w }
 
 // SGR codes for the terminal's own 16 colors: blue, green, red, dim.
 var statusCode = map[string]string{
+	Queued:  "34",
 	Running: "34",
 	OK:      "32",
 	Failed:  "31",
