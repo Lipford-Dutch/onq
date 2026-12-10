@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -51,6 +53,15 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "this webhook needs its secret in the " + SecretHeader + " header"})
 			return
 		}
+	}
+	// After the secret, so only senders that know it use up the limit.
+	if wait, first := s.hookLimit.take(wf.Trigger.Path, s.clock.Now()); wait > 0 {
+		if first {
+			s.log.Log("not-fired", "workflow", wf.Slug, "trigger", workflow.Webhook, "reason", "too many requests to "+wf.Trigger.Path)
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests to this webhook; try again later"})
+		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
 	var tooBig *http.MaxBytesError

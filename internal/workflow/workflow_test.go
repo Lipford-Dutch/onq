@@ -481,3 +481,57 @@ func TestOverlapAndCatchUp(t *testing.T) {
 		t.Errorf("catch_up on a webhook: %v", errs)
 	}
 }
+
+// TestShellTakesNoExpression checks no ${...} gets into a shell line,
+// however it is written, and that $${ stays the shell's own.
+func TestShellTakesNoExpression(t *testing.T) {
+	parse := func(line string) []Error {
+		src := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: a\n    command:\n      shell: '" + line + "'\n"
+		_, errs := Parse("t.yaml", []byte(src), nil)
+		return errs
+	}
+	for _, line := range []string{
+		`echo ${trigger.body.x}`,
+		`echo ${"}" + trigger.body.x}`,
+		`echo ${{"a": trigger.body.x}["a"]}`,
+		`${"}" + trigger.body.x}`,
+		`echo $${HOME} ${"}" + trigger.body.x}`,
+	} {
+		if errs := parse(line); len(errs) != 1 || !strings.Contains(errs[0].Message, "a shell line takes no ${...} value") {
+			t.Errorf("%s: %v", line, errs)
+		}
+	}
+	for _, line := range []string{
+		`echo $HOME`, `echo $${HOME}`, `echo "$${S%%/*}"`, `echo $${trigger.body.x}`, `echo $${steps}`,
+	} {
+		if errs := parse(line); len(errs) != 0 {
+			t.Errorf("%s: %v, want no error", line, errs)
+		}
+	}
+}
+
+func TestPollKeyErrors(t *testing.T) {
+	for key, want := range map[string]string{
+		"${item.id}":                    "",
+		"${item.id}-${item.version}":    "",
+		"${string(item.id) + item.tag}": "",
+		"id":                            "must be an expression that tells one item from another",
+		"5":                             "must be an expression that tells one item from another",
+		"[a]":                           "must be an expression that tells one item from another",
+		"${response.body.id}":           "the only name here is item",
+		"${secrets.hook_token}":         "the only name here is item",
+		"${[item.id]}":                  "must give text, a number or true or false, not a list",
+		"${null}":                       "must give text, a number or true or false, not null",
+		"${item.}":                      "is not a valid expression",
+		`'${{"id": item.id}}'`:          "must give text, a number or true or false, not a map",
+	} {
+		src := "name: t\non:\n  poll:\n    url: https://example.com\n    every: 1m\n    items: ${response.body}\n    key: " + key + "\nsteps:\n  - name: a\n    command: {argv: [echo, hi]}\n"
+		wf, errs := Parse("t.yaml", []byte(src), testSecrets)
+		switch {
+		case want == "" && (len(errs) != 0 || wf.Trigger.Key == nil):
+			t.Errorf("%s: %v", key, errs)
+		case want != "" && (len(errs) != 1 || errs[0].Field != "on.poll.key" && !strings.HasPrefix(errs[0].Field, "on.poll.key[") || !strings.Contains(errs[0].Message, want)):
+			t.Errorf("%s: %v, want %q", key, errs, want)
+		}
+	}
+}

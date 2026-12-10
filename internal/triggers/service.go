@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -58,6 +59,8 @@ type Service struct {
 	hooks    map[string]*workflow.Workflow // by webhook path
 	started  bool
 	scanning sync.Mutex
+
+	hookLimit *rateLimit // by webhook path
 }
 
 // entry is one workflow file and the version of it that is running.
@@ -66,6 +69,7 @@ type entry struct {
 	sum     [32]byte           // of the running version
 	wf      *workflow.Workflow // the last good version; nil if there never was one
 	invalid []string           // the current file's errors; nil when it is valid
+	blocked bool               // invalid only because another workflow has its webhook path: tried again on every scan
 	stop    func()             // stops its schedule or poll; nil for a webhook
 }
 
@@ -99,6 +103,7 @@ func New(opts Options) *Service {
 		sec:     opts.Secrets,
 		secStat: statOf(opts.SecretsFile),
 		entries: map[string]*entry{}, hooks: map[string]*workflow.Workflow{},
+		hookLimit: newRateLimit(hookBurst, hookRate),
 	}
 }
 
@@ -256,8 +261,9 @@ func (s *Service) Scan() {
 	seen := map[string]bool{}
 	for _, name := range files {
 		seen[name] = true
-		s.load(name, force)
 	}
+	// Removed files go first, so a renamed file does not find its webhook
+	// path still held by its old name.
 	s.mu.Lock()
 	var removed []*entry
 	for name, e := range s.entries {
@@ -274,6 +280,23 @@ func (s *Service) Scan() {
 			e.stop()
 		}
 	}
+	for _, name := range files {
+		s.load(name, force)
+	}
+	// A file loaded above may have given up the path an earlier one wants.
+	for _, name := range files {
+		if s.isBlocked(name) {
+			s.load(name, false)
+		}
+	}
+}
+
+// isBlocked reports whether a file waits for another's webhook path.
+func (s *Service) isBlocked(name string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e := s.entries[name]
+	return e != nil && e.blocked
 }
 
 // files lists the .yaml files in the folder, sorted.
@@ -292,7 +315,8 @@ func (s *Service) files() ([]string, error) {
 	return names, nil
 }
 
-// load (re)loads one file when it changed, or when force is set. Entries
+// load (re)loads one file when it changed, when force is set, or while it
+// waits for another's webhook path. Entries
 // are replaced, never changed in place, so Health reads them safely.
 func (s *Service) load(name string, force bool) {
 	path := filepath.Join(s.opts.Dir, name)
@@ -301,7 +325,7 @@ func (s *Service) load(name string, force bool) {
 	old := s.entries[name]
 	catchUp := !s.started
 	s.mu.RUnlock()
-	if old != nil && old.stat == st && !force {
+	if old != nil && old.stat == st && !force && !old.blocked {
 		return
 	}
 	src, err := os.ReadFile(path)
@@ -312,7 +336,7 @@ func (s *Service) load(name string, force bool) {
 	if old != nil {
 		e = *old
 	}
-	e.stat = st
+	e.stat, e.blocked = st, false
 	sum := sha256.Sum256(src)
 	if e.wf != nil && e.invalid == nil && sum == e.sum && !force {
 		s.put(name, &e) // touched, not changed
@@ -329,9 +353,14 @@ func (s *Service) load(name string, force bool) {
 	if len(msgs) == 0 {
 		if msg := s.pathTaken(name, wf); msg != "" {
 			msgs = append(msgs, msg)
+			e.blocked = true
 		}
 	}
 	if len(msgs) > 0 {
+		if e.blocked && old != nil && old.blocked && slices.Equal(old.invalid, msgs) {
+			s.put(name, &e) // still waiting, and already logged
+			return
+		}
 		for _, m := range msgs {
 			s.log.Log("invalid", "workflow", wf.Slug, "error", m)
 		}

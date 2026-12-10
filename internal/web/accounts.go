@@ -86,13 +86,23 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.profilePage(w, r, http.StatusConflict, "There is no account to change: this login is not an account.")
 		return
 	}
+	done := s.startCheck(r.Context())
+	if done == nil {
+		w.Header().Set("Retry-After", "5")
+		s.profilePage(w, r, http.StatusServiceUnavailable, tooBusy)
+		return
+	}
+	defer done()
 	addr, now := s.clientAddr(r), s.Now()
 	wait, finish := s.lockout.Reserve(addr, now)
 	if wait > 0 {
+		done()
 		s.profilePage(w, r, http.StatusTooManyRequests, "Too many wrong passwords from this address. Try again later.")
 		return
 	}
-	if _, ok := s.accounts().Verify(id.account, r.PostFormValue("current")); !ok {
+	_, ok := s.accounts().Verify(id.account, r.PostFormValue("current"))
+	done()
+	if !ok {
 		finish(false)
 		s.profilePage(w, r, http.StatusUnauthorized, "The current password is not right, so the password was not changed.")
 		return

@@ -57,7 +57,10 @@ the least role for every route; a route added without one panics. A run
 fired by hand records `fired_by`.
 **v0.2.0 is released** (tagged 2026-12-05). `main` requires the `accept` check before a merge.
 Skeptic round 1 (2026-12-05): fixed B1–B8 (#34–#41) and bounded webhook overlap, MCP child env test, docs/CLI messages; left CI macOS gating, Pdeathsig, read-only history, and archive README links for maintainers.
-Last touched 2026-12-05.
+Issue #44 (2026-12-09): the pre-release sweep. Open loopback refuses proxied
+requests (`localOnly` in `internal/web/auth.go`), poll `key`, MCP sessions that
+drain (`internal/mcp`), `retention` and `onq runs prune` (`internal/store/prune.go`).
+Last touched 2026-12-09.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
 

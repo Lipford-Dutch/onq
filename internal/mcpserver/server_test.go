@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -680,5 +681,43 @@ func TestHTTPHandlerTrustProxyLockout(t *testing.T) {
 	}
 	if last.StatusCode != http.StatusTooManyRequests {
 		t.Errorf("trust_proxy lockout: got %d, want 429", last.StatusCode)
+	}
+}
+
+// noRedactor is a backend whose secrets cannot be read.
+type noRedactor struct{ Backend }
+
+func (noRedactor) Redactor() (*secrets.Redactor, error) {
+	return nil, errors.New("the secrets file cannot be read")
+}
+
+// TestNoRedactorReturnsNothing checks every tool that shows stored or
+// written text fails when it cannot hide the secrets in it.
+func TestNoRedactorReturnsNothing(t *testing.T) {
+	const literal = "planted-literal-5521"
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "workflows"), 0o755)
+	src := strings.ReplaceAll(greetYAML, "Greet", "Greet "+literal)
+	os.WriteFile(filepath.Join(dir, "workflows", "greet.yaml"), []byte(src), 0o644)
+	fb := NewFolderBackend(FolderOptions{DataDir: dir})
+	res, err := fb.RunWorkflow(context.Background(), "greet", map[string]any{"body": map[string]any{"name": literal}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := connectInMemory(t, noRedactor{fb})
+	for name, args := range map[string]map[string]any{
+		"list_workflows": {},
+		"read_workflow":  {"slug": "greet"},
+		"list_runs":      {},
+		"read_run":       {"id": res.RunID},
+	} {
+		got := callTool(t, cs, name, args)
+		b, _ := json.Marshal(got)
+		if !got.IsError || !strings.Contains(toolText(got), "the secrets file cannot be read") {
+			t.Errorf("%s answered without its redactor: %s", name, b)
+		}
+		if strings.Contains(string(b), literal) {
+			t.Errorf("%s leaked: %s", name, b)
+		}
 	}
 }

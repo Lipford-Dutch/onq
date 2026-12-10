@@ -148,7 +148,7 @@ func (s *scope) env() (*cel.Env, error) {
 	var opts []cel.EnvOption
 	for _, r := range s.roots {
 		switch r {
-		case "trigger", "response":
+		case "trigger", "response", "item":
 			opts = append(opts, cel.Variable(r, cel.DynType))
 		case "secrets":
 			opts = append(opts, cel.Variable(r, cel.MapType(cel.StringType, cel.StringType)))
@@ -512,6 +512,7 @@ type Vars struct {
 	Steps    map[string]any // outputs of the steps that have run
 	Secrets  secrets.Store
 	Response any // poll items only
+	Item     any // poll key only
 }
 
 func (v Vars) activation() map[string]any {
@@ -525,7 +526,7 @@ func (v Vars) activation() map[string]any {
 	if trigger == nil {
 		trigger = map[string]any{}
 	}
-	act := map[string]any{"trigger": trigger, "secrets": sec, "response": v.Response}
+	act := map[string]any{"trigger": trigger, "secrets": sec, "response": v.Response, "item": v.Item}
 	for name, out := range v.Steps {
 		act["steps."+name] = out
 		if m, ok := out.(map[string]any); ok {

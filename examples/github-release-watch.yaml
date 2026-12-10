@@ -1,8 +1,9 @@
 # GitHub release watch: every 30 minutes, reads the latest releases of a
 # public repository from the GitHub API (free, no account; 60 requests an hour
 # per address) and sends a push notification through ntfy.sh for each release
-# it has not seen before. The first poll only records what is there. Change the
-# url to the repository you follow.
+# it has not seen before. The first poll only records what is there. key says a
+# release is the same one while its id is, so its download counts, which change
+# all the time, do not make it new. Change the url to the repository you follow.
 # Triggers: poll. Steps: http.
 #
 # Needs: network, and a secret ntfy_topic as in disk-alert.yaml
@@ -15,6 +16,7 @@ on:
       Accept: application/vnd.github+json
     every: 30m
     items: ${response.body}
+    key: ${item.id}
 steps:
   - name: tell
     http:

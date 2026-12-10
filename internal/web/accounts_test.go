@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -922,5 +923,60 @@ func TestSharedPasswordStaysRetiredAfterEmptyUsers(t *testing.T) {
 	}
 	if resp, _ := c2.post(t, "/login", url.Values{"password": {testPassword}}); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("POST /login with web_password after restart: %d, want 401", resp.StatusCode)
+	}
+}
+
+// Only so many passwords are checked at once; a login past that waits a
+// little, then is told to try again, and is not counted as a wrong one.
+func TestPasswordChecksAreCapped(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true})
+	a.srv.wait = 50 * time.Millisecond
+	ed, _, _ := a.logInAs(t, "ed", pwEditor)
+	_, profile := ed.do(t, "GET", "/profile", nil, nil)
+	tok := tokenRE.FindStringSubmatch(profile)[1]
+
+	if cap(a.srv.checks) != maxChecks || maxChecks != 4 {
+		t.Fatalf("%d slots, want 4", cap(a.srv.checks))
+	}
+	for i := 0; i < maxChecks; i++ {
+		a.srv.checks <- struct{}{}
+	}
+	for i := 0; i < freeTries+2; i++ {
+		_, resp, page := a.logInAs(t, "vi", pwViewer)
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" || !strings.Contains(page, "Too many passwords are being checked") {
+			t.Fatalf("login %d with every slot taken: %d, Retry-After %q", i, resp.StatusCode, resp.Header.Get("Retry-After"))
+		}
+	}
+	resp, _ := ed.do(t, "POST", "/profile/password", url.Values{"csrf": {tok}, "current": {pwEditor}, "new": {"another-pass-99"}, "again": {"another-pass-99"}}, nil)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("a password change with every slot taken: %d", resp.StatusCode)
+	}
+
+	// A browser that gives up stops waiting.
+	a.srv.wait = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if a.srv.startCheck(ctx) != nil {
+		t.Error("a cancelled request got a slot")
+	}
+
+	// A login that is waiting goes through when a slot comes free, and gives
+	// it back, whether the password was right or wrong.
+	got := make(chan int)
+	go func() {
+		_, resp, _ := a.logInAs(t, "vi", pwViewer)
+		got <- resp.StatusCode
+	}()
+	time.Sleep(50 * time.Millisecond)
+	for i := 0; i < maxChecks; i++ {
+		<-a.srv.checks
+	}
+	if code := <-got; code != http.StatusSeeOther {
+		t.Errorf("login after a slot came free: %d (busy answers must not count as wrong passwords)", code)
+	}
+	a.logInAs(t, "vi", "wrong-password")
+	ed.do(t, "POST", "/profile/password", url.Values{"csrf": {tok}, "current": {"wrong"}}, nil)
+	if n := len(a.srv.checks); n != 0 {
+		t.Errorf("%d slots still taken", n)
 	}
 }

@@ -36,6 +36,8 @@ type Backend interface {
 	RunWorkflow(ctx context.Context, slug string, payload any, rerunOf int64) (RunResult, error)
 	ListRuns(f store.Filter) ([]store.Run, error)
 	GetRun(id int64) (*store.Run, error)
+	// Redactor hides the secrets in what the tools return. When it fails,
+	// they return its error and nothing else.
 	Redactor() (*secrets.Redactor, error)
 }
 
@@ -184,8 +186,11 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if list == nil {
 			list = []WorkflowSummary{}
 		}
-		red, rerr := b.Redactor()
-		if rerr == nil && red != nil {
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, listWorkflowsOutput{}, err
+		}
+		if red != nil {
 			for i := range list {
 				list[i].Name = red.String(list[i].Name)
 				list[i].Detail = red.String(list[i].Detail)
@@ -202,8 +207,12 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, readWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, readWorkflowOutput{}, err
+		}
 		text := f.Text
-		if red, rerr := b.Redactor(); rerr == nil && red != nil {
+		if red != nil {
 			text = red.String(text)
 		}
 		return nil, readWorkflowOutput{Slug: f.Slug, File: f.File, Text: text, Hash: f.Hash}, nil
@@ -281,7 +290,10 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, listRunsOutput{}, err
 		}
-		red, _ := b.Redactor()
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, listRunsOutput{}, err
+		}
 		list := make([]RunSummary, 0, len(runs))
 		for _, r := range runs {
 			list = append(list, summarizeRun(r, red))
@@ -303,7 +315,10 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, RunDetail{}, err
 		}
-		red, _ := b.Redactor()
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, RunDetail{}, err
+		}
 		return nil, detailRun(run, red), nil
 	})
 

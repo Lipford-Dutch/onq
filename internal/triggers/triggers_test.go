@@ -752,3 +752,138 @@ func TestWebhookOverlapAllowAndSkipBounded(t *testing.T) {
 		}
 	})
 }
+
+// Renaming a webhook's file (mv lead.yaml a.yaml) keeps its path working,
+// whichever way the new name sorts.
+func TestRenameWebhookFile(t *testing.T) {
+	for _, to := range []string{"a.yaml", "z.yaml"} {
+		t.Run(to, func(t *testing.T) {
+			f := newFixture(t, map[string]string{"lead.yaml": secretHook})
+			f.svc.Start()
+			defer f.svc.Stop(time.Second)
+			wfs := filepath.Join(f.dir, "workflows")
+			if err := os.Rename(filepath.Join(wfs, "lead.yaml"), filepath.Join(wfs, to)); err != nil {
+				t.Fatal(err)
+			}
+			f.svc.Scan()
+			if h := f.svc.Health(); h.Workflows != 1 || h.Invalid != 0 {
+				t.Errorf("health %+v after the rename\n%s", h, f.log)
+			}
+			if w := hookPost(f.svc, "/hooks/lead", "hook-token-for-tests", `{"name":"Ada"}`, nil); w.Code != 202 {
+				t.Errorf("the webhook answers %d after the rename", w.Code)
+			}
+		})
+	}
+}
+
+// A workflow refused because another has its webhook path starts by itself
+// once the other is gone or moves, and is logged once while it waits.
+func TestHookPathConflictResolves(t *testing.T) {
+	second := strings.Replace(secretHook, "Secret hook", "Same path", 1)
+	for _, how := range []string{"removed", "moved", "moved, sorts after"} {
+		t.Run(how, func(t *testing.T) {
+			owner, waits := "a.yaml", "b.yaml"
+			if how == "moved, sorts after" {
+				owner, waits = "b.yaml", "a.yaml"
+			}
+			f := newFixture(t, map[string]string{owner: secretHook})
+			f.svc.Start()
+			defer f.svc.Stop(time.Second)
+			f.write(waits, second)
+			for i := 0; i < 3; i++ {
+				f.svc.Scan()
+			}
+			if h := f.svc.Health(); h.Workflows != 1 || h.Invalid != 1 {
+				t.Fatalf("health %+v", h)
+			}
+			if n := strings.Count(f.log.String(), "is already used by "+owner); n != 1 {
+				t.Errorf("the conflict was logged %d times, want once\n%s", n, f.log)
+			}
+			want := 2
+			if how == "removed" {
+				want = 1
+				os.Remove(filepath.Join(f.dir, "workflows", owner))
+			} else {
+				f.write(owner, strings.Replace(secretHook, "/hooks/lead", "/hooks/elsewhere", 1))
+			}
+			f.svc.Scan()
+			if h := f.svc.Health(); h.Workflows != want || h.Invalid != 0 {
+				t.Fatalf("health %+v after the owner was %s\n%s", h, how, f.log)
+			}
+			if w := hookPost(f.svc, "/hooks/lead", "hook-token-for-tests", `{"name":"Ada"}`, nil); w.Code != 202 {
+				t.Errorf("the webhook answers %d", w.Code)
+			}
+			f.waitRuns(strings.TrimSuffix(waits, ".yaml"), 1)
+		})
+	}
+}
+
+// With key, an item is known by that alone: the rest of it may change
+// without another run. Adding or changing key starts with a first poll.
+func TestPollKey(t *testing.T) {
+	src := &feed{}
+	srv := httptest.NewServer(src)
+	defer srv.Close()
+	set := func(downloads int, ids ...any) {
+		src.mu.Lock()
+		defer src.mu.Unlock()
+		src.items = []map[string]any{}
+		for _, id := range ids {
+			src.items = append(src.items, map[string]any{"id": id, "downloads": downloads})
+		}
+	}
+	set(0)
+	whole := fmt.Sprintf(polled, srv.URL)
+	keyed := strings.Replace(whole, "    items: ${response.body.items}\n", "    items: ${response.body.items}\n    key: ${item.id}\n", 1)
+	if keyed == whole {
+		t.Fatal("the fixture changed")
+	}
+	f := newFixture(t, map[string]string{"feed.yaml": keyed})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+	polls := int32(0)
+	settle := func() {
+		t.Helper()
+		polls++
+		waitFor(t, "the poll", func() bool { return src.hits.Load() == polls && f.clock.pending() == 1 })
+	}
+	next := func() {
+		t.Helper()
+		f.clock.Advance(10 * time.Second)
+		settle()
+	}
+	settle() // the first poll, of an empty feed
+
+	set(1, 101, 102)
+	next()
+	f.waitRuns("feed", 2)
+	for d := 2; d < 5; d++ {
+		set(d, 101, 102)
+		next()
+	}
+	if n := len(f.runs("feed")); n != 2 {
+		t.Fatalf("a changed counter fired items again: %d runs", n)
+	}
+	set(5, 101, 102, 103, 103)
+	next()
+	rs := f.waitRuns("feed", 3)
+	if id := fmt.Sprint(rs[2].Payload.(map[string]any)["item"].(map[string]any)["id"]); id != "103" {
+		t.Errorf("fired for %s, want 103 once", id)
+	}
+
+	// An item with no key is an error, not a match for every other such item.
+	set(6, 101, nil)
+	next()
+	if !strings.Contains(f.log.String(), "event=poll-failed workflow=feed error=\"key: item 2:") {
+		t.Errorf("a null key was not refused:\n%s", f.log)
+	}
+
+	// Without the key, the items hash differently: that fires nothing.
+	set(7, 101, 102, 103)
+	f.write("feed.yaml", whole)
+	waitFor(t, "one wait", func() bool { return f.clock.pending() == 1 })
+	before := src.hits.Load()
+	f.svc.Scan()
+	waitFor(t, "the poll after the edit", func() bool { return src.hits.Load() == before+1 && f.clock.pending() >= 1 })
+	f.waitRuns("feed", 3)
+}

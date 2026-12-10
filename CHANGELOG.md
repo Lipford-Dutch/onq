@@ -3,6 +3,41 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
+## Unreleased
+
+Security:
+
+- The web UI without a login answers only its own machine. A request that
+  came through a proxy or a tunnel, or under another host name, is refused
+  with 403: before, a proxy in front of it made every visitor an admin.
+- A `shell` line that holds any `${...}` is refused; a `}` in the
+  expression hid it from the check before.
+- An `https` MCP server's headers are not sent when it redirects to `http`
+  on the same host.
+- OnQ's MCP tools fail when the secrets cannot be read, rather than answer
+  without hiding them.
+- `onq serve` drops connections that stall, a webhook path takes at most 300
+  requests at once and 10 a second after that (then 429), and at most four
+  passwords are checked at a time.
+
+Fixed:
+
+- Renaming a webhook's file keeps the webhook working, and a workflow
+  refused because another had its path starts once the path is free.
+- A call to an HTTP MCP server that restarted connects again by itself.
+- Changing a secret that an MCP server uses no longer stops the calls in
+  progress on it.
+- Following a link to OnQ no longer breaks the forms open in other tabs.
+
+Added:
+
+- `key` on a poll says what makes an item the same one, like `${item.id}`,
+  so a counter that changes inside it does not start a run again.
+- `onq runs prune` deletes old runs, and `retention` in `config.yaml` has
+  `onq serve` do it. Without it every run is kept, as before.
+
+The history database updates itself; an older `onq` does not open it after.
+
 ## 0.2.0 (2026-12-05)
 
 - Choose light, dark or the system's theme from the header of the web UI.

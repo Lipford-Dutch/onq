@@ -361,7 +361,7 @@ func TestCSRF(t *testing.T) {
 	}
 	resp.Body.Close()
 	c := resp.Cookies()
-	if len(c) != 1 || c[0].Name != csrfCookie || !c[0].HttpOnly || c[0].SameSite != http.SameSiteStrictMode {
+	if len(c) != 1 || c[0].Name != csrfCookie || !c[0].HttpOnly || c[0].SameSite != http.SameSiteLaxMode {
 		t.Errorf("cookie %+v", c)
 	}
 }
@@ -478,4 +478,25 @@ func TestPass2UX(t *testing.T) {
 			t.Errorf("/nope lacks %q", w)
 		}
 	}
+}
+
+// The form token's cookie is Lax, as the session's is: with Strict, a link
+// from another site arrived without it, so the page set a new one and every
+// form already open in another tab was refused.
+func TestCSRFCookieIsLax(t *testing.T) {
+	s := newSite(t, fixtureSecrets, nil)
+	resp, err := s.client.Get(s.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	for _, c := range resp.Cookies() {
+		if c.Name == csrfCookie {
+			if c.SameSite != http.SameSiteLaxMode || !c.HttpOnly {
+				t.Errorf("cookie %s, want HttpOnly and SameSite=Lax", c)
+			}
+			return
+		}
+	}
+	t.Error("no form token cookie")
 }
