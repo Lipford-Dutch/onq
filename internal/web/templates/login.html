@@ -11,10 +11,10 @@
   {{- else if .NoWayIn}}
   <p class="hint">This OnQ has no account and no password, so nobody can log in. On the machine, add an account with <code>onq users add &lt;name&gt;</code>, or set the secret <code>web_password</code>.</p>
   {{- else}}
-  <p class="hint">This OnQ listens beyond this machine, so it asks for its password: the secret <code>web_password</code>.</p>
+  <p class="hint">This OnQ is protected by a password: the secret <code>web_password</code>.</p>
   {{- end}}
   {{- if .Problem}}
-  <div class="problem">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Problem}}</p></div></div>
+  <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Problem}}</p></div></div>
   {{- end}}
   <form method="post" action="/login">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -38,5 +38,11 @@
       <button class="button button--primary login__submit" type="submit">{{icon "key"}}Log in</button>
     </div>
   </form>
+  {{- if .SavedText}}
+  <div class="field">
+    <label for="saved-text">Your unsaved workflow YAML</label>
+    <textarea id="saved-text" class="editor" rows="12" readonly spellcheck="false" wrap="off">{{.SavedText}}</textarea>
+  </div>
+  {{- end}}
 </div>
 {{end}}

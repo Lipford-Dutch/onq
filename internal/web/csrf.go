@@ -84,5 +84,14 @@ func (s *server) checkPost(next http.Handler) http.Handler {
 }
 
 func (s *server) refuse(w http.ResponseWriter, r *http.Request, msg string) {
-	s.fail(w, r, http.StatusForbidden, "Refused", msg, nil)
+	var saved string
+	if isEditorPost(r) {
+		saved = s.clean(strings.ToValidUTF8(normalizeNewlines(r.PostFormValue("text")), ""))
+	}
+	s.page(w, http.StatusForbidden, "error", errorPage{
+		base:      s.base(w, r, ""),
+		Title:     "Refused",
+		Message:   s.Redactor.String(msg),
+		SavedText: saved,
+	})
 }

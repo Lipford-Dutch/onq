@@ -11,18 +11,22 @@ import (
 // carrying what the kinds need. Errors are in file order.
 func Link(ctx context.Context, wf *Workflow, online bool) []Error {
 	p := &parser{file: wf.File, wf: wf}
-	for i, st := range wf.Steps {
-		if st.Config == nil {
-			continue
-		}
-		k, ok := steps.Lookup(st.Kind)
-		if !ok {
-			continue
-		}
-		if l, ok := k.(steps.Linker); ok {
-			p.fieldErrs(p.label(i, st), st.Kind, l.Link(ctx, st.Config, online), "")
+	linkList := func(list []*Step) {
+		for i, st := range list {
+			if st.Config == nil {
+				continue
+			}
+			k, ok := steps.Lookup(st.Kind)
+			if !ok {
+				continue
+			}
+			if l, ok := k.(steps.Linker); ok {
+				p.fieldErrs(p.label(i, st), st.Kind, l.Link(ctx, st.Config, online), "")
+			}
 		}
 	}
+	linkList(wf.Steps)
+	linkList(wf.OnFailure)
 	sortErrors(p.errs)
 	if p.errs == nil {
 		p.errs = []Error{}

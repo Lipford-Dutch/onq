@@ -15,6 +15,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/lockout"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/triggers"
 	"github.com/Lipford-Dutch/onq/internal/users"
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -46,11 +47,12 @@ type Editor interface {
 
 // File is one workflow file and its validation state.
 type File struct {
-	Path     string             // where the file is; shown where an edit button would be
-	Source   []byte             // the file as written
-	Workflow *workflow.Workflow // the version that runs, or as far as the file parsed; Slug is always set
-	Errors   []string           // the file's errors, as onq validate says them; empty when it is valid
-	Active   bool               // Workflow runs: the file is valid, or an earlier valid version still runs
+	Path     string                 // where the file is; shown where an edit button would be
+	Source   []byte                 // the file as written
+	Workflow *workflow.Workflow     // the version that runs, or as far as the file parsed; Slug is always set
+	Errors   []string               // the file's errors, as onq validate says them; empty when it is valid
+	Active   bool                   // Workflow runs: the file is valid, or an earlier valid version still runs
+	Health   triggers.TriggerHealth // live trigger health from serve (zero outside serve)
 }
 
 // Runner starts runs.
@@ -61,6 +63,12 @@ type Runner interface {
 	// "". It returns *InvalidError for an invalid workflow and
 	// ErrNoWorkflow for one that does not exist.
 	Start(slug string, payload any, rerunOf int64, firedBy string) (int64, error)
+}
+
+// Canceller is an optional interface a Runner may implement to cancel a
+// running or queued run by id.
+type Canceller interface {
+	Cancel(runID int64) bool
 }
 
 // Accounts are the logins in users.yaml. *users.Live satisfies it.
@@ -204,9 +212,10 @@ func (s *server) page(w http.ResponseWriter, status int, name string, data any) 
 // errorPage is the page for anything that went wrong; msg is redacted.
 type errorPage struct {
 	base
-	Title   string
-	Message string
-	Errors  []string
+	Title     string
+	Message   string
+	Errors    []string
+	SavedText string // preserved editor YAML when a POST is refused
 }
 
 func (s *server) fail(w http.ResponseWriter, r *http.Request, status int, title, msg string, errs []string) {
@@ -237,6 +246,7 @@ type base struct {
 	NextTheme      string // "light", "dark", or "system"
 	NextThemeLabel string // "Light", "Dark", or "System"
 	Return         string // same-origin path for POST /theme to return to
+	HideTheme      bool   // hide theme toggle on editor pages so a click cannot discard unsaved YAML
 	DocsURL        string // where Docs in the navigation opens
 	Bare           bool   // no navigation: not logged in
 	LoggedIn       bool   // show the log out button
@@ -278,7 +288,7 @@ func (s *server) base(w http.ResponseWriter, r *http.Request, nav string) base {
 		ThemeIcon:      tc.Icon,
 		NextTheme:      tc.Next,
 		NextThemeLabel: tc.NextLabel,
-		Return:         localPath(s.clean(r.URL.RequestURI())),
+		Return:         safeReturnPath(s.clean(r.URL.RequestURI())),
 		DocsURL:        s.docsURL(),
 	}
 	id := s.who(r)

@@ -16,14 +16,19 @@ import (
 
 // Workflow is one workflow file.
 type Workflow struct {
-	File    string // file name, e.g. new-lead.yaml
-	Slug    string // file name without .yaml
-	Name    string
-	Trigger Trigger
-	Steps   []*Step
-	Overlap string // OverlapSkip, OverlapQueue or OverlapAllow; see DefaultOverlap
-	CatchUp bool   // schedule only: one run on start for times missed while stopped
+	File      string // file name, e.g. new-lead.yaml
+	Slug      string // file name without .yaml
+	Name      string
+	Disabled  bool // true when enabled: false in YAML
+	Trigger   Trigger
+	Steps     []*Step
+	OnFailure []*Step // optional steps run when main steps fail, time out, or are cancelled
+	Overlap   string  // OverlapSkip, OverlapQueue or OverlapAllow; see DefaultOverlap
+	CatchUp   bool    // schedule only: one run on start for times missed while stopped
 }
+
+// Enabled reports whether the workflow's triggers are active.
+func (w *Workflow) Enabled() bool { return !w.Disabled }
 
 // What a workflow does when it fires while a run of it is still going.
 const (
@@ -47,7 +52,24 @@ const (
 	Schedule = "schedule"
 	Webhook  = "webhook"
 	Poll     = "poll"
+	Run      = "run"
 )
+
+// Webhook signature schemes and defaults.
+const (
+	SigHMACSHA256             = "hmac-sha256"
+	SigStandardWebhook        = "standard-webhooks"
+	DefaultSignatureTolerance = 5 * time.Minute
+)
+
+// WebhookSignature describes how an inbound webhook request is signed.
+type WebhookSignature struct {
+	Scheme    string        // SigHMACSHA256 or SigStandardWebhook
+	Header    string        // hmac-sha256: header holding the signature
+	Prefix    string        // hmac-sha256: optional prefix such as "sha256="
+	Encoding  string        // hmac-sha256: "hex" (default) or "base64"
+	Tolerance time.Duration // standard-webhooks: replay window (default 5m)
+}
 
 // Trigger is the one trigger under on:. Only the fields of its Kind are set.
 type Trigger struct {
@@ -58,14 +80,18 @@ type Trigger struct {
 	Schedule *Cron          // schedule: Cron parsed
 	Location *time.Location // schedule: Timezone loaded; time.Local when not given
 
-	Path   string // webhook
-	Secret string // webhook, optional: the name of a secret
+	Path      string            // webhook
+	Secret    string            // webhook, optional: the name of a secret
+	Signature *WebhookSignature // webhook, optional: signed payload verification
 
 	URL     *steps.Node   // poll; may use secrets
 	Headers *steps.Node   // poll, optional; may use secrets
 	Every   time.Duration // poll
 	Items   *steps.Node   // poll: an expression over response
 	Key     *steps.Node   // poll, optional: an expression over item that names it; nil to know an item by all of it
+
+	RunStatus    string   // run: status to match (e.g. "failed")
+	RunWorkflows []string // run, optional: workflow slugs to match; empty matches all
 }
 
 // Step is one step.
@@ -172,6 +198,11 @@ func (t Trigger) Detail() string {
 			return strings.TrimSpace(url + " every " + out.Interval(t.Every))
 		}
 		return url
+	case Run:
+		if len(t.RunWorkflows) > 0 {
+			return "run " + t.RunStatus + " (" + strings.Join(t.RunWorkflows, ", ") + ")"
+		}
+		return "run " + t.RunStatus
 	}
 	return ""
 }

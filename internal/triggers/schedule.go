@@ -35,6 +35,7 @@ func (s *Service) schedule(ctx context.Context, wf *workflow.Workflow, startup b
 			s.log.Log("never", "workflow", wf.Slug, "cron", t.Cron)
 			return
 		}
+		s.setNextFire(wf.Slug, next)
 		select {
 		case <-ctx.Done():
 			return

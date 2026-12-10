@@ -16,9 +16,10 @@ import (
 var (
 	nameRule    = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	hookPath    = regexp.MustCompile(`^/hooks/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$`)
-	topKeys     = []string{"catch_up", "name", "on", "overlap", "steps"}
+	topKeys     = []string{"catch_up", "enabled", "name", "on", "on_failure", "overlap", "steps"}
 	overlaps    = []string{OverlapSkip, OverlapQueue, OverlapAllow}
-	triggerKeys = []string{Poll, Schedule, Webhook}
+	triggerKeys = []string{Poll, Run, Schedule, Webhook}
+	runStatuses = []string{"failed", "ok", "skipped"}
 	commonKeys  = []string{"if", "name", "retry", "timeout"}
 )
 
@@ -84,9 +85,9 @@ func (p *parser) add(step, field string, line int, format string, a ...any) {
 
 // locate names the step and field a decode path points into.
 func (p *parser) locate(path []string) (step, field string) {
-	if len(path) >= 2 && path[0] == "steps" && p.root != nil && p.root.Kind == steps.MapNode {
+	if len(path) >= 2 && (path[0] == "steps" || path[0] == "on_failure") && p.root != nil && p.root.Kind == steps.MapNode {
 		var i int
-		if list := p.root.Map["steps"]; list != nil && list.Kind == steps.ListNode {
+		if list := p.root.Map[path[0]]; list != nil && list.Kind == steps.ListNode {
 			if _, err := fmt.Sscanf(path[1], "[%d]", &i); err == nil && i < len(list.List) {
 				if name := stepName(list.List[i]); name != "" {
 					return name, joinPath(path[2:])
@@ -117,7 +118,7 @@ func (p *parser) workflow(root *steps.Node) {
 	}
 	for _, k := range root.Keys {
 		if !contains(topKeys, k) {
-			p.add("", k, root.Map[k].Line, "unknown key %q%s; a workflow has name, on and steps, and may have overlap and catch_up", k, steps.Suggest(k, topKeys))
+			p.add("", k, root.Map[k].Line, "unknown key %q%s; a workflow has name, on and steps, and may have enabled, on_failure, overlap and catch_up", k, steps.Suggest(k, topKeys))
 		}
 	}
 	if n, ok := root.Map["name"]; !ok {
@@ -127,15 +128,26 @@ func (p *parser) workflow(root *steps.Node) {
 	} else {
 		p.wf.Name = s
 	}
+	if n, ok := root.Map["enabled"]; ok {
+		if b, ok := n.Value.(bool); !ok || n.Kind != steps.ScalarNode {
+			p.add("", "enabled", n.Line, "must be true or false")
+		} else {
+			p.wf.Disabled = !b
+		}
+	}
 	if n, ok := root.Map["on"]; ok {
 		p.trigger(n)
 	} else {
-		p.add("", "on", root.Line, "is required: add one trigger under on: schedule, webhook or poll")
+		p.add("", "on", root.Line, "is required: add one trigger under on: schedule, webhook, poll or run")
 	}
+	var sc *scope
 	if n, ok := root.Map["steps"]; ok {
-		p.steps(n)
+		sc = p.steps(n)
 	} else {
 		p.add("", "steps", root.Line, "is required: a list of steps")
+	}
+	if n, ok := root.Map["on_failure"]; ok {
+		p.onFailureSteps(n, sc)
 	}
 	p.wf.Overlap = DefaultOverlap(p.wf.Trigger.Kind)
 	if n, ok := root.Map["overlap"]; ok {
@@ -158,13 +170,13 @@ func (p *parser) workflow(root *steps.Node) {
 
 func (p *parser) trigger(on *steps.Node) {
 	if on.Kind != steps.MapNode || len(on.Keys) == 0 {
-		p.add("", "on", on.Line, "must be a map with one trigger: schedule, webhook or poll")
+		p.add("", "on", on.Line, "must be a map with one trigger: schedule, webhook, poll or run")
 		return
 	}
 	var kinds []string
 	for _, k := range on.Keys {
 		if !contains(triggerKeys, k) {
-			p.add("", "on."+k, on.Map[k].Line, "unknown trigger %q%s; use schedule, webhook or poll", k, steps.Suggest(k, triggerKeys))
+			p.add("", "on."+k, on.Map[k].Line, "unknown trigger %q%s; use schedule, webhook, poll or run", k, steps.Suggest(k, triggerKeys))
 			continue
 		}
 		kinds = append(kinds, k)
@@ -208,7 +220,7 @@ func (p *parser) trigger(on *steps.Node) {
 		}
 	case Webhook:
 		p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
-			"path": {Type: steps.Text, Required: true}, "secret": {Type: steps.Text},
+			"path": {Type: steps.Text, Required: true}, "secret": {Type: steps.Text}, "signature": {Type: steps.Map},
 		}), "webhook: {path: /hooks/new-lead}")
 		if n.Kind != steps.MapNode {
 			return
@@ -223,6 +235,12 @@ func (p *parser) trigger(on *steps.Node) {
 			t.Secret = s
 			if _, ok := p.store.Get(s); !ok {
 				p.add("", field+".secret", n.Map["secret"].Line, "secret %q is not defined", s)
+			}
+		}
+		if sig, ok := n.Map["signature"]; ok {
+			t.Signature = p.webhookSignature(field+".signature", sig)
+			if t.Secret == "" && n.Map["secret"] == nil {
+				p.add("", field+".signature", sig.Line, "requires secret to be set on the webhook trigger")
 			}
 		}
 	case Poll:
@@ -274,7 +292,86 @@ func (p *parser) trigger(on *steps.Node) {
 			}
 			t.Key = k
 		}
+	case Run:
+		p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
+			"status": {Type: steps.Text, Required: true}, "workflows": {Type: steps.TextList},
+		}), "run: {status: failed}")
+		if n.Kind != steps.MapNode {
+			return
+		}
+		if st := p.literal(field+".status", n.Map["status"]); st != "" {
+			if !contains(runStatuses, st) {
+				p.add("", field+".status", n.Map["status"].Line, "%q is not a run status; use failed, ok or skipped", st)
+			} else {
+				t.RunStatus = st
+			}
+		}
+		if wfs, ok := n.Map["workflows"]; ok && wfs.Kind == steps.ListNode {
+			for i, item := range wfs.List {
+				s := p.literal(fmt.Sprintf("%s.workflows[%d]", field, i), item)
+				if s != "" {
+					t.RunWorkflows = append(t.RunWorkflows, s)
+				}
+			}
+		}
 	}
+}
+
+func (p *parser) webhookSignature(field string, n *steps.Node) *WebhookSignature {
+	if n.Kind != steps.MapNode {
+		return nil
+	}
+	p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
+		"scheme":    {Type: steps.Text, Required: true},
+		"header":    {Type: steps.Text},
+		"prefix":    {Type: steps.Text},
+		"encoding":  {Type: steps.Text},
+		"tolerance": {Type: steps.Text},
+	}), "")
+	scheme := p.literal(field+".scheme", n.Map["scheme"])
+	if scheme == "" {
+		return nil
+	}
+	sig := &WebhookSignature{Scheme: scheme}
+	switch scheme {
+	case SigHMACSHA256:
+		sig.Encoding = "hex"
+		if h, ok := n.Map["header"]; !ok {
+			p.add("", field+".header", n.Line, "is required for hmac-sha256, e.g. X-Hub-Signature-256")
+		} else {
+			sig.Header = p.literal(field+".header", h)
+		}
+		if pref, ok := n.Map["prefix"]; ok {
+			sig.Prefix = p.literal(field+".prefix", pref)
+		}
+		if enc, ok := n.Map["encoding"]; ok {
+			e := p.literal(field+".encoding", enc)
+			if e != "" && e != "hex" && e != "base64" {
+				p.add("", field+".encoding", enc.Line, "%q must be hex or base64", e)
+			} else if e != "" {
+				sig.Encoding = e
+			}
+		}
+		if tol, ok := n.Map["tolerance"]; ok {
+			p.add("", field+".tolerance", tol.Line, "only applies to standard-webhooks")
+		}
+	case SigStandardWebhook:
+		sig.Tolerance = DefaultSignatureTolerance
+		if tol, ok := n.Map["tolerance"]; ok {
+			if d := p.duration("", field+".tolerance", tol); d > 0 {
+				sig.Tolerance = d
+			}
+		}
+		for _, k := range []string{"header", "prefix", "encoding"} {
+			if v, ok := n.Map[k]; ok {
+				p.add("", field+"."+k, v.Line, "only applies to hmac-sha256")
+			}
+		}
+	default:
+		p.add("", field+".scheme", n.Map["scheme"].Line, "%q is not a signature scheme; use hmac-sha256 or standard-webhooks", scheme)
+		return nil
+	}
+	return sig
 }
 
 // literal returns the text of n, reporting an error when n holds an
@@ -314,12 +411,12 @@ func (p *parser) fieldErrs(step, prefix string, errs []steps.FieldError, hint st
 	}
 }
 
-func (p *parser) steps(list *steps.Node) {
+func (p *parser) steps(list *steps.Node) *scope {
+	sc := &scope{roots: []string{"trigger", "steps", "secrets", "run"}, steps: map[string]int{}, secrets: p.store}
 	if list.Kind != steps.ListNode || len(list.List) == 0 {
 		p.add("", "steps", list.Line, "must be a list with at least one step")
-		return
+		return sc
 	}
-	sc := &scope{roots: []string{"trigger", "steps", "secrets"}, steps: map[string]int{}, secrets: p.store}
 	// First pass: names and kinds, so a step can be checked against all others.
 	for i, n := range list.List {
 		st := p.stepShape(i, n)
@@ -338,6 +435,46 @@ func (p *parser) steps(list *steps.Node) {
 			continue
 		}
 		sc.self = i
+		label := p.label(i, st)
+		if st.If != nil {
+			p.condition(label, st.If, sc)
+		}
+		if st.Config != nil {
+			p.expressions(label, st.Kind, st.Config, sc)
+			if k, ok := steps.Lookup(st.Kind); ok {
+				p.fieldErrs(label, st.Kind, k.Check(st.Config), "")
+			}
+		}
+	}
+	return sc
+}
+
+func (p *parser) onFailureSteps(list *steps.Node, sc *scope) {
+	if sc == nil {
+		sc = &scope{roots: []string{"trigger", "steps", "secrets", "run"}, steps: map[string]int{}, secrets: p.store}
+	}
+	if list.Kind != steps.ListNode || len(list.List) == 0 {
+		p.add("", "on_failure", list.Line, "must be a list with at least one step")
+		return
+	}
+	offset := len(sc.kinds)
+	for i, n := range list.List {
+		st := p.stepShape(i, n)
+		sc.kinds = append(sc.kinds, st.Kind)
+		if st.Name != "" {
+			if _, dup := sc.steps[st.Name]; dup {
+				p.add(st.Name, "name", n.Map["name"].Line, "step name %q is used twice; step names must be unique", st.Name)
+			} else {
+				sc.steps[st.Name] = offset + i
+			}
+		}
+		p.wf.OnFailure = append(p.wf.OnFailure, st)
+	}
+	for i, st := range p.wf.OnFailure {
+		if st.Config == nil && st.If == nil {
+			continue
+		}
+		sc.self = offset + i
 		label := p.label(i, st)
 		if st.If != nil {
 			p.condition(label, st.If, sc)

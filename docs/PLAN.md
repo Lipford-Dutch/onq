@@ -369,11 +369,16 @@ The maintainers' decisions. None is open.
      offers it again.
    - `catch_up: true` (schedule only) fires one run on start for the first
      time missed since the last scheduled run; by default nothing is replayed.
-   - A webhook secret travels as-is in the `X-OnQ-Secret` header, compared
-     in constant time: a plain `curl` and most senders can set a header,
-     which not all can do for an HMAC signature. `authorization`,
-     `proxy-authorization`, `cookie` and the secret header are dropped from
-     the stored payload. Bodies are capped at 1 MiB (413).
+   - A webhook secret travels as-is in the `X-OnQ-Secret` header by default,
+     compared in constant time. **Reversed on 2026-12-09 (issue #45):**
+     workflows may also set a `signature:` block on `on.webhook` to verify
+     signed payloads (`hmac-sha256` with configurable header/prefix/encoding,
+     or `standard-webhooks` with `webhook-id`/`webhook-timestamp`/`webhook-signature`
+     and replay tolerance) over the raw request bytes, alongside
+     `trigger.raw_body`. `authorization`, `proxy-authorization`, `cookie`,
+     `x-onq-secret` and configured signature headers are dropped from the
+     stored payload. Bodies are capped at 1 MiB (413). A webhook hitting a
+     paused (`enabled: false`) workflow returns `503 Service Unavailable`.
    - A webhook answers 202 with `{"run_id", "status"}` at once, `status`
      being `running`, `queued` or `skipped`: the run is stored as `running`
      when it fires, so a queued firing has its id too.

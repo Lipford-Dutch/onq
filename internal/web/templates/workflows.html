@@ -22,7 +22,7 @@
       <th scope="col">Workflow</th>
       <th scope="col">Trigger</th>
       <th scope="col">Last run</th>
-      <th scope="col">File</th>
+      <th scope="col" class="col-file">File</th>
     </tr>
   </thead>
   <tbody>
@@ -30,14 +30,22 @@
     <tr>
       <td>
         <a class="table__name" href="/workflows/{{.Slug}}">{{if .Name}}{{.Name}}{{else}}{{.Slug}}{{end}}</a>
+        {{- if .Paused}} <span class="status status--paused">Paused</span>{{end}}
         <span class="table__slug data">{{.Slug}}</span>
       </td>
       {{- if .Active}}
       <td{{if not .Valid}} class="table__wrap"{{end}}>
         <span class="trigger" title="{{.Trigger}}">{{icon (triggerIcon .Kind)}}<span class="trigger__kind">{{.TriggerKind}}</span>{{if .TriggerDetail}} <span class="trigger__detail data">{{.TriggerDetail}}</span>{{end}}</span>
+        {{- if .NextFire}}<span class="table__slug muted">next {{.NextFire}}</span>{{end}}
         {{- if not .Valid}}{{template "problem" .}}{{end}}
       </td>
       <td>
+        {{- if .LastPollErr}}
+        <div class="cell-run">
+          <span class="status status--failed">{{icon "circle-x"}}poll error</span>
+          <span class="muted" title="{{.LastPollErr}}">last poll {{.LastPoll}}</span>
+        </div>
+        {{- else}}
         {{- with .Last}}
         <div class="cell-run">
           {{template "status" .Status}}
@@ -45,13 +53,14 @@
           <a class="data table__time" href="/runs/{{.ID}}"><time datetime="{{.StartedISO}}">{{.Started}}</time></a>
         </div>
         {{- else}}
-        <span class="muted">no runs yet</span>
+        <span class="muted">{{if .Paused}}paused{{else}}no runs yet{{end}}</span>
+        {{- end}}
         {{- end}}
       </td>
       {{- else}}
       <td colspan="2" class="table__wrap">{{template "problem" .}}</td>
       {{- end}}
-      <td><span class="data muted" title="{{.Path}}">{{.File}}</span></td>
+      <td class="col-file"><span class="data muted" title="{{.Path}}">{{.File}}</span></td>
     </tr>
   {{- end}}
   </tbody>

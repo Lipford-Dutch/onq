@@ -9,7 +9,7 @@
   <form method="post" action="/users/{{.Name}}/remove">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <div class="actions">
-      <button class="button" type="submit">{{icon "x"}}Remove {{.Name}}</button>
+      <button class="button button--danger" type="submit">{{icon "x"}}Remove {{.Name}}</button>
       <a class="button button--quiet" href="/users">Keep it</a>
     </div>
   </form>

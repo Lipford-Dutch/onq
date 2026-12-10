@@ -18,14 +18,14 @@ and `licenses/` with the texts for the fonts (`OFL-Geist.txt`) and icons
 hashes.
 
 ```text
-VERSION=0.1.0 OS=linux ARCH=amd64        # darwin for macOS; arm64 for Apple silicon and ARM servers
+VERSION=0.2.0 OS=linux ARCH=amd64        # darwin for macOS; arm64 for Apple silicon and ARM servers
 BASE=https://github.com/Lipford-Dutch/onq/releases/download/v$VERSION
 curl -fsSLO $BASE/onq_${VERSION}_${OS}_${ARCH}.tar.gz
 curl -fsSLO $BASE/checksums.txt
 grep " onq_${VERSION}_${OS}_${ARCH}.tar.gz\$" checksums.txt | sha256sum -c -    # macOS: shasum -a 256 -c -
 tar -xzf onq_${VERSION}_${OS}_${ARCH}.tar.gz
 sudo install -m 0755 onq_${VERSION}_${OS}_${ARCH}/onq /usr/local/bin/onq
-onq version                              # onq 0.1.0
+onq version                              # onq 0.2.0
 ```
 
 `sha256sum -c` must print `OK`. The binaries are not signed or notarized.
@@ -46,7 +46,7 @@ CGO_ENABLED=0 go build -o onq ./cmd/onq
 
 Copy `onq` somewhere on your `PATH`, or use `./onq` in what follows. To
 build a release the way the maintainers do, run
-`scripts/build-release.sh 0.1.0`. `go install github.com/Lipford-Dutch/onq/cmd/onq@latest`
+`scripts/build-release.sh 0.2.0`. `go install github.com/Lipford-Dutch/onq/cmd/onq@latest`
 also works and puts `onq` in `$(go env GOPATH)/bin`.
 
 ## First run

@@ -34,7 +34,26 @@ Added:
 - `key` on a poll says what makes an item the same one, like `${item.id}`,
   so a counter that changes inside it does not start a run again.
 - `onq runs prune` deletes old runs, and `retention` in `config.yaml` has
-  `onq serve` do it. Without it every run is kept, as before.
+  `onq serve` do it. New `onq init` data folders default to `max_age: 90d`;
+  existing installs without `retention` keep every run as before.
+- `enabled: false` pauses a workflow (schedules and polls stop, webhooks
+  return `503 Service Unavailable`, manual runs still work), with a Pause /
+  Resume button in the web UI. `/new` starts drafts with `enabled: false`.
+- Cancel running or queued runs from the web UI (`POST /runs/{id}/cancel`),
+  with live `queued` run status and `running` active step status.
+- Failure handling: per-workflow `on_failure:` step lists and a global
+  `on: { run: { status: failed } }` trigger (non-recursive).
+- Signed inbound webhooks (`hmac-sha256` and `standard-webhooks`),
+  `trigger.raw_body`, and `application/x-www-form-urlencoded` body parsing
+  into `trigger.body`.
+- CEL helpers: `cel-go/ext` strings, base64 encoders and math helpers,
+  `parse_json`, `to_json`, `now()`, and `run.id` / `run.workflow` /
+  `run.error` / `run.failed_step`.
+- Trigger health tracking (last poll time, last poll error, next fire) in
+  the web UI, `onq list --json`, and `/healthz`.
+- Web UI accessibility, contrast, mobile layout, editor work preservation on
+  expired sessions, and webhook test UX (full URL, `curl` example, prefilled
+  payload).
 
 The history database updates itself; an older `onq` does not open it after.
 

@@ -45,7 +45,7 @@ func (s *Served) Workflows() ([]File, error) {
 		if wf == nil {
 			wf, _ = workflow.Parse(l.File, src, s.Service.Secrets())
 		}
-		files = append(files, File{Path: path, Source: src, Workflow: wf, Errors: l.Invalid, Active: l.Workflow != nil})
+		files = append(files, File{Path: path, Source: src, Workflow: wf, Errors: l.Invalid, Active: l.Workflow != nil, Health: l.Health})
 	}
 	return files, nil
 }
@@ -68,6 +68,11 @@ func (s *Served) Start(slug string, payload any, rerunOf int64, firedBy string) 
 		return f.ID, err
 	}
 	return 0, ErrNoWorkflow
+}
+
+// Cancel stops a running or queued run in serve's runner.
+func (s *Served) Cancel(runID int64) bool {
+	return s.Service.Runner().Cancel(runID)
 }
 
 // redactor follows the secrets serve uses, which change when the file does.

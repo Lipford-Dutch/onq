@@ -63,11 +63,11 @@ const (
 	runsPerPage   = 50
 	recentRuns    = 10
 	maxPayload    = 1 << 20 // a pasted payload, in bytes
-	runningReload = 2       // seconds between reloads of a running run's page
+	runningReload = 5       // seconds between reloads of a running/queued run's page
 )
 
 // statuses are the run statuses in the order the filter offers them.
-var statuses = []string{out.Running, out.OK, out.Failed, out.Skipped}
+var statuses = []string{out.Queued, out.Running, out.OK, out.Failed, out.Skipped}
 
 // runRow is one run as a table row or a run's header shows it.
 type runRow struct {
@@ -134,6 +134,10 @@ type wfRow struct {
 	TriggerKind, TriggerDetail      string
 	Valid                           bool // the file as it is now
 	Active                          bool // a version of it runs (Valid, or an earlier one)
+	Paused                          bool // enabled: false in YAML
+	LastPoll                        string
+	LastPollErr                     string
+	NextFire                        string
 	Errors                          []string
 	Last                            *runRow
 }
@@ -143,12 +147,20 @@ func (s *server) wfRow(f File) wfRow {
 		Slug: s.clean(f.Workflow.Slug), Name: s.clean(f.Workflow.Name),
 		Path: s.clean(f.Path), File: s.clean(filepath.Base(f.Path)),
 		Valid: len(f.Errors) == 0, Active: f.Active,
+		Paused: f.Workflow != nil && !f.Workflow.Enabled(),
 	}
 	if row.Active {
 		row.Kind = f.Workflow.Trigger.Kind
 		row.TriggerKind = s.clean(f.Workflow.Trigger.Kind)
 		row.TriggerDetail = s.clean(f.Workflow.Trigger.Detail())
 		row.Trigger = s.clean(strings.TrimSpace(f.Workflow.Trigger.Kind + " " + f.Workflow.Trigger.Detail()))
+	}
+	if !f.Health.LastPoll.IsZero() {
+		row.LastPoll = out.Time(f.Health.LastPoll)
+	}
+	row.LastPollErr = s.clean(f.Health.LastPollErr)
+	if !f.Health.NextFire.IsZero() && !row.Paused {
+		row.NextFire = out.Time(f.Health.NextFire)
 	}
 	for _, e := range f.Errors {
 		row.Errors = append(row.Errors, s.clean(e))
@@ -403,6 +415,28 @@ func (s *server) stepSummary(st *workflow.Step) (summary, cond string) {
 				raw = tool
 			}
 		}
+	case "agent":
+		if cfg.Kind == steps.MapNode {
+			var use, prompt string
+			if n, ok := cfg.Map["use"]; ok {
+				if str, ok := n.Value.(string); ok {
+					use = strings.TrimSpace(str)
+				}
+			}
+			if n, ok := cfg.Map["prompt"]; ok {
+				if str, ok := n.Value.(string); ok {
+					line, _, _ := strings.Cut(strings.TrimSpace(str), "\n")
+					prompt = strings.TrimSpace(line)
+				}
+			}
+			if use != "" && prompt != "" {
+				raw = use + " — " + prompt
+			} else if use != "" {
+				raw = use
+			} else {
+				raw = prompt
+			}
+		}
 	case "stop":
 		if cfg.Kind == steps.ScalarNode {
 			if str, ok := cfg.Value.(string); ok {
@@ -410,8 +444,8 @@ func (s *server) stepSummary(st *workflow.Step) (summary, cond string) {
 			}
 		}
 	}
-	if len(raw) > 100 {
-		raw = raw[:99] + "…"
+	if runes := []rune(raw); len(runes) > 100 {
+		raw = string(runes[:99]) + "…"
 	}
 	return s.clean(raw), cond
 }
@@ -421,11 +455,14 @@ type workflowPage struct {
 	WF           wfRow
 	CanEdit      bool
 	Steps        []stepRow
+	OnFailure    []stepRow
 	Source       []seg
 	Runs         []runRow
 	RunsTable    runsTable
 	Payload      string
 	PayloadError string
+	WebhookURL   string
+	WebhookCurl  string
 }
 
 // findWorkflow returns the file with this slug, or false.
@@ -444,7 +481,42 @@ func (s *server) findWorkflow(slug string) (File, bool, error) {
 
 // workflow is GET /workflows/<slug>.
 func (s *server) workflow(w http.ResponseWriter, r *http.Request) {
-	s.workflowPage(w, r, http.StatusOK, "{}", "")
+	s.workflowPage(w, r, http.StatusOK, "", "")
+}
+
+// webhookURL builds the full external URL for a webhook path, respecting
+// Host and X-Forwarded-Proto when trust_proxy is enabled.
+func (s *server) webhookURL(r *http.Request, path string) string {
+	scheme := "http"
+	if s.secure(r) {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		host = "127.0.0.1:8377"
+	}
+	return scheme + "://" + host + path
+}
+
+func (s *server) webhookCurl(fullURL string, t workflow.Trigger) string {
+	var b strings.Builder
+	b.WriteString("curl -X POST ")
+	b.WriteString(fullURL)
+	if t.Secret != "" {
+		if t.Signature == nil {
+			b.WriteString(" \\\n  -H \"X-OnQ-Secret: $HOOK_SECRET\"")
+		} else if t.Signature.Scheme == workflow.SigHMACSHA256 {
+			b.WriteString(" \\\n  -H \"")
+			b.WriteString(t.Signature.Header)
+			b.WriteString(": ")
+			b.WriteString(t.Signature.Prefix)
+			b.WriteString("$SIGNATURE\"")
+		} else if t.Signature.Scheme == workflow.SigStandardWebhook {
+			b.WriteString(" \\\n  -H \"webhook-id: msg_1\" -H \"webhook-timestamp: $(date +%s)\" -H \"webhook-signature: v1,$SIGNATURE\"")
+		}
+	}
+	b.WriteString(" \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"hello\": \"world\"}'")
+	return b.String()
 }
 
 // workflowPage renders a workflow's page, with the firing form holding
@@ -465,13 +537,29 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 		s.serverError(w, r, err)
 		return
 	}
+	if payload == "" {
+		payload = "{}"
+		if len(runs) > 0 && !isEmptyPayload(runs[0].Payload) {
+			if b, err := json.MarshalIndent(s.Redactor.Value(runs[0].Payload), "", "  "); err == nil {
+				payload = string(b)
+			}
+		}
+	}
 	p := workflowPage{
 		base: s.base(w, r, "workflows"), WF: s.wfRow(f), CanEdit: s.mayEdit(r), Source: segments(s.clean(string(f.Source))),
 		Payload: s.clean(payload), PayloadError: s.clean(payloadErr),
 	}
+	if f.Active && f.Workflow.Trigger.Kind == workflow.Webhook && f.Workflow.Trigger.Path != "" {
+		p.WebhookURL = s.clean(s.webhookURL(r, f.Workflow.Trigger.Path))
+		p.WebhookCurl = s.clean(s.webhookCurl(p.WebhookURL, f.Workflow.Trigger))
+	}
 	for _, st := range f.Workflow.Steps {
 		sum, cond := s.stepSummary(st)
 		p.Steps = append(p.Steps, stepRow{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Summary: sum, If: cond})
+	}
+	for _, st := range f.Workflow.OnFailure {
+		sum, cond := s.stepSummary(st)
+		p.OnFailure = append(p.OnFailure, stepRow{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Summary: sum, If: cond})
 	}
 	for _, run := range runs {
 		p.Runs = append(p.Runs, s.tableRow(run))
@@ -535,6 +623,7 @@ type runsPage struct {
 
 var statusLabels = map[string]string{
 	"":          "All",
+	out.Queued:  "Queued",
 	out.Running: "Running",
 	out.OK:      "OK",
 	out.Failed:  "Failed",
@@ -645,13 +734,17 @@ type stepView struct {
 
 type runPage struct {
 	base
-	Run          runRow
-	Error        string
-	Payload      []seg
-	EmptyPayload bool
-	Steps        []stepView
-	NotReached   []chainStep
-	Waiting      bool // the run is running: steps not reached yet are waiting
+	Run            runRow
+	Error          string
+	Payload        []seg
+	EmptyPayload   bool
+	Steps          []stepView
+	NotReached     []chainStep
+	Waiting        bool   // the run is running/queued: steps not reached yet are waiting
+	IsActive       bool   // run is currently running or queued
+	CanCancel      bool   // runner supports Cancel and user can run
+	LivePaused     bool   // ?live=0 paused the meta refresh
+	LiveToggleHref string // link to pause or resume meta refresh
 }
 
 func isEmptyPayload(v any) bool {
@@ -758,14 +851,36 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Steps = s.stepViews(run.Steps)
 	stopped := len(p.Steps) > 0 && p.Steps[len(p.Steps)-1].Stopped != ""
-	if p.Run.Status == out.Running || p.Run.Status == out.Failed || stopped {
+	p.IsActive = p.Run.Status == out.Running || p.Run.Status == out.Queued
+	if p.IsActive || p.Run.Status == out.Failed || stopped {
 		p.NotReached = s.notReached(run.Workflow, p.Steps)
 	}
-	if p.Run.Status == out.Running {
-		p.Refresh = runningReload
+	if p.IsActive {
 		p.Waiting = true
+		_, canCancel := s.Runner.(Canceller)
+		p.CanCancel = p.CanRun && canCancel
+		if r.URL.Query().Get("live") == "0" {
+			p.LivePaused = true
+			p.LiveToggleHref = fmt.Sprintf("/runs/%d", run.ID)
+		} else {
+			p.Refresh = runningReload
+			p.LiveToggleHref = fmt.Sprintf("/runs/%d?live=0", run.ID)
+		}
 	}
 	s.page(w, http.StatusOK, "run", p)
+}
+
+// cancelRun is POST /runs/<id>/cancel: cancel a running or queued run.
+func (s *server) cancelRun(w http.ResponseWriter, r *http.Request) {
+	id, ok := runID(r)
+	if !ok {
+		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("%q is not a run id.", r.PathValue("id")), nil)
+		return
+	}
+	if c, ok := s.Runner.(Canceller); ok {
+		c.Cancel(id)
+	}
+	http.Redirect(w, r, "/runs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 }
 
 // rerun is POST /runs/<id>/rerun: a new run of the same workflow with the

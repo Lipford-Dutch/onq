@@ -191,9 +191,9 @@ func (d *DB) ReapOwn() error {
 	)
 }
 
-// failRunning marks failed each running run whose process id gone accepts.
+// failRunning marks failed each running or queued run whose process id gone accepts.
 func (d *DB) failRunning(now time.Time, gone func(pid int) bool, reason func(pid int) string) error {
-	rows, err := d.db.Query(`SELECT id, pid FROM runs WHERE status = 'running'`)
+	rows, err := d.db.Query(`SELECT id, pid FROM runs WHERE status IN ('running', 'queued')`)
 	if err != nil {
 		return err
 	}
@@ -216,8 +216,13 @@ func (d *DB) failRunning(now time.Time, gone func(pid int) bool, reason func(pid
 		return err
 	}
 	for i, id := range dead {
-		if _, err := d.db.Exec(`UPDATE runs SET status = 'failed', finished = ?, error = ? WHERE id = ? AND status = 'running'`,
-			formatTime(now), reason(pids[i]), id); err != nil {
+		msg := reason(pids[i])
+		if _, err := d.db.Exec(`UPDATE runs SET status = 'failed', finished = ?, error = ? WHERE id = ? AND status IN ('running', 'queued')`,
+			formatTime(now), msg, id); err != nil {
+			return err
+		}
+		if _, err := d.db.Exec(`UPDATE step_results SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'`,
+			msg, id); err != nil {
 			return err
 		}
 	}

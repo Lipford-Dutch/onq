@@ -149,7 +149,7 @@ func TestStatusWords(t *testing.T) {
 func TestRunningRun(t *testing.T) {
 	srv := fakeSite(t, secrets.Map{}, everyStatus(), nil)
 	_, body := fetch(t, srv.URL+"/runs/4")
-	for _, w := range []string{`<meta http-equiv="refresh" content="2">`, "running for 4.00s"} {
+	for _, w := range []string{`<meta http-equiv="refresh" content="5">`, "running for 4.00s"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("running run page lacks %q", w)
 		}
@@ -482,6 +482,12 @@ func TestContrast(t *testing.T) {
 		// The primary button's edge must show on the page (3:1 for a control's boundary).
 		if r := contrast(resolve(t, tokens, "cue-text"), resolve(t, tokens, "surface-100")); r < 3 {
 			t.Errorf("%s: the cue button's edge is %.2f:1", theme, r)
+		}
+		// Input and button borders (--line-strong) must meet WCAG 3:1 non-text contrast.
+		for _, bg := range []string{"surface-100", "surface-panel", "surface-200"} {
+			if r := contrast(resolve(t, tokens, "line-strong"), resolve(t, tokens, bg)); r < 3 {
+				t.Errorf("%s: --line-strong on --%s is %.2f:1, under 3.0:1", theme, bg, r)
+			}
 		}
 	}
 	if light["ink"] == dark["ink"] {

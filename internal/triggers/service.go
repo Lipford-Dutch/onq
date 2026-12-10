@@ -57,10 +57,18 @@ type Service struct {
 	secStat  fileStat
 	entries  map[string]*entry             // by file name
 	hooks    map[string]*workflow.Workflow // by webhook path
+	health   map[string]TriggerHealth      // by workflow slug
 	started  bool
 	scanning sync.Mutex
 
 	hookLimit *rateLimit // by webhook path
+}
+
+// TriggerHealth is the live trigger state of one workflow.
+type TriggerHealth struct {
+	LastPoll    time.Time `json:"last_poll,omitempty"`
+	LastPollErr string    `json:"last_poll_error,omitempty"`
+	NextFire    time.Time `json:"next_fire,omitempty"`
 }
 
 // entry is one workflow file and the version of it that is running.
@@ -97,14 +105,16 @@ func New(opts Options) *Service {
 		base = context.Background()
 	}
 	ctx, cancel := context.WithCancel(mcp.WithManager(base, opts.MCP))
-	return &Service{
+	s := &Service{
 		opts: opts, clock: opts.Clock, log: opts.Log, ctx: ctx, cancel: cancel,
 		runner:  NewRunner(base, opts.DB, opts.MCP, opts.Secrets, opts.Log, opts.EngineClock, opts.MaxRuns, opts.MaxQueue),
 		sec:     opts.Secrets,
 		secStat: statOf(opts.SecretsFile),
-		entries: map[string]*entry{}, hooks: map[string]*workflow.Workflow{},
+		entries: map[string]*entry{}, hooks: map[string]*workflow.Workflow{}, health: map[string]TriggerHealth{},
 		hookLimit: newRateLimit(hookBurst, hookRate),
 	}
+	s.runner.SetOnFinish(s.onRunFinished)
+	return s
 }
 
 type nopWriter struct{}
@@ -165,6 +175,7 @@ type Loaded struct {
 	File     string             // the file name in the workflows folder
 	Workflow *workflow.Workflow // the version that runs; nil if the file was never valid
 	Invalid  []string           // the file's errors as it is now; nil when it is valid
+	Health   TriggerHealth      // live trigger health (last poll, error, next fire)
 }
 
 // Loaded lists every workflow file serve knows, sorted by file name.
@@ -173,7 +184,11 @@ func (s *Service) Loaded() []Loaded {
 	defer s.mu.RUnlock()
 	list := make([]Loaded, 0, len(s.entries))
 	for name, e := range s.entries {
-		list = append(list, Loaded{File: name, Workflow: e.wf, Invalid: e.invalid})
+		var h TriggerHealth
+		if e.wf != nil {
+			h = s.health[e.wf.Slug]
+		}
+		list = append(list, Loaded{File: name, Workflow: e.wf, Invalid: e.invalid, Health: h})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].File < list[j].File })
 	return list
@@ -185,10 +200,12 @@ func (s *Service) Dir() string { return s.opts.Dir }
 // Secrets is the secrets serve uses now; they change when the file does.
 func (s *Service) Secrets() secrets.Store { return s.secrets() }
 
-// Health counts the workflows running and the files that are invalid.
+// Health counts the workflows running, paused, invalid and with failing polls.
 type Health struct {
-	Workflows int `json:"workflows"`
-	Invalid   int `json:"invalid"`
+	Workflows  int `json:"workflows"`
+	Paused     int `json:"paused"`
+	Invalid    int `json:"invalid"`
+	PollErrors int `json:"poll_errors"`
 }
 
 // Health returns the counts.
@@ -199,12 +216,99 @@ func (s *Service) Health() Health {
 	for _, e := range s.entries {
 		if e.wf != nil {
 			h.Workflows++
+			if !e.wf.Enabled() {
+				h.Paused++
+			}
+			if th, ok := s.health[e.wf.Slug]; ok && th.LastPollErr != "" {
+				h.PollErrors++
+			}
 		}
 		if e.invalid != nil {
 			h.Invalid++
 		}
 	}
 	return h
+}
+
+// setNextFire records the next scheduled fire time for a workflow.
+func (s *Service) setNextFire(slug string, next time.Time) {
+	s.mu.Lock()
+	h := s.health[slug]
+	h.NextFire = next
+	s.health[slug] = h
+	s.mu.Unlock()
+	if s.opts.DB != nil {
+		_ = s.opts.DB.SetTriggerHealth(slug, store.TriggerHealth{
+			LastPoll: h.LastPoll, LastPollErr: h.LastPollErr, NextFire: h.NextFire,
+		})
+	}
+}
+
+// recordPoll records the outcome of one poll attempt and the next poll time.
+func (s *Service) recordPoll(slug string, at time.Time, err error, next time.Time) {
+	errMsg := ""
+	if err != nil {
+		errMsg = secrets.NewRedactor(s.secrets()).String(err.Error())
+	}
+	h := TriggerHealth{LastPoll: at, LastPollErr: errMsg, NextFire: next}
+	s.mu.Lock()
+	s.health[slug] = h
+	s.mu.Unlock()
+	if s.opts.DB != nil {
+		_ = s.opts.DB.SetTriggerHealth(slug, store.TriggerHealth{
+			LastPoll: h.LastPoll, LastPollErr: h.LastPollErr, NextFire: h.NextFire,
+		})
+	}
+}
+
+func (s *Service) clearHealth(slug string) {
+	s.mu.Lock()
+	delete(s.health, slug)
+	s.mu.Unlock()
+	if s.opts.DB != nil {
+		_ = s.opts.DB.ClearTriggerHealth(slug)
+	}
+}
+
+// onRunFinished fires any enabled on.run workflows matching res.Status.
+// A run that was itself triggered by on.run NEVER triggers on.run again.
+func (s *Service) onRunFinished(wf *workflow.Workflow, triggerKind string, res *engine.Result) {
+	if triggerKind == workflow.Run || wf == nil || res == nil {
+		return
+	}
+	s.mu.RLock()
+	var watchers []*workflow.Workflow
+	for _, e := range s.entries {
+		if e.wf == nil || !e.wf.Enabled() || e.wf.Trigger.Kind != workflow.Run {
+			continue
+		}
+		if e.wf.Slug == wf.Slug {
+			continue
+		}
+		if e.wf.Trigger.RunStatus != res.Status {
+			continue
+		}
+		if len(e.wf.Trigger.RunWorkflows) > 0 && !slices.Contains(e.wf.Trigger.RunWorkflows, wf.Slug) {
+			continue
+		}
+		watchers = append(watchers, e.wf)
+	}
+	s.mu.RUnlock()
+	if len(watchers) == 0 {
+		return
+	}
+	payload := map[string]any{
+		"run_id":      res.ID,
+		"workflow":    wf.Slug,
+		"status":      res.Status,
+		"error":       res.Error,
+		"trigger":     triggerKind,
+		"started_at":  res.Started.UTC().Format(time.RFC3339),
+		"finished_at": res.Finished.UTC().Format(time.RFC3339),
+	}
+	for _, w := range watchers {
+		s.fire(w, workflow.Run, payload)
+	}
 }
 
 func (s *Service) secrets() secrets.Store {
@@ -270,6 +374,7 @@ func (s *Service) Scan() {
 		if !seen[name] {
 			removed = append(removed, e)
 			delete(s.entries, name)
+			delete(s.health, workflow.Slug(name))
 			s.log.Log("removed", "workflow", workflow.Slug(name))
 		}
 	}
@@ -278,6 +383,9 @@ func (s *Service) Scan() {
 	for _, e := range removed {
 		if e.stop != nil {
 			e.stop()
+		}
+		if e.wf != nil && s.opts.DB != nil {
+			_ = s.opts.DB.ClearTriggerHealth(e.wf.Slug)
 		}
 	}
 	for _, name := range files {
@@ -383,10 +491,11 @@ func (s *Service) load(name string, force bool) {
 	if e.stop != nil {
 		e.stop()
 	}
+	s.clearHealth(wf.Slug)
 	e.wf, e.sum = wf, sum
 	e.stop = s.startTrigger(wf, catchUp)
 	s.put(name, &e)
-	s.log.Log(event, "workflow", wf.Slug, "trigger", wf.Trigger.Kind, "overlap", wf.Overlap)
+	s.log.Log(event, "workflow", wf.Slug, "trigger", wf.Trigger.Kind, "overlap", wf.Overlap, "enabled", wf.Enabled())
 }
 
 // put stores an entry and remaps the webhook paths.
@@ -433,8 +542,11 @@ func (s *Service) rebuildHooks() {
 }
 
 // startTrigger starts a schedule's or a poll's loop and returns what stops
-// it; a webhook needs no loop.
+// it; a webhook, on.run or paused workflow needs no loop.
 func (s *Service) startTrigger(wf *workflow.Workflow, startup bool) func() {
+	if !wf.Enabled() {
+		return nil
+	}
 	var loop func(context.Context)
 	switch wf.Trigger.Kind {
 	case workflow.Schedule:

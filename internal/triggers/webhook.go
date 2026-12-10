@@ -1,8 +1,11 @@
 package triggers
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +13,11 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -46,22 +51,19 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "a webhook takes POST"})
 		return
 	}
-	if name := wf.Trigger.Secret; name != "" {
+	if !wf.Enabled() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "this workflow is paused"})
+		return
+	}
+	// Static shared-secret check (when no signature block is configured) runs
+	// before reading the body or consuming rate-limit tokens.
+	if name := wf.Trigger.Secret; name != "" && wf.Trigger.Signature == nil {
 		want, ok := s.secrets().Get(name)
 		if !ok || !sameSecret(r.Header.Get(SecretHeader), want) {
 			s.log.Log("refused", "workflow", wf.Slug, "path", r.URL.Path, "reason", "wrong or missing "+SecretHeader)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "this webhook needs its secret in the " + SecretHeader + " header"})
 			return
 		}
-	}
-	// After the secret, so only senders that know it use up the limit.
-	if wait, first := s.hookLimit.take(wf.Trigger.Path, s.clock.Now()); wait > 0 {
-		if first {
-			s.log.Log("not-fired", "workflow", wf.Slug, "trigger", workflow.Webhook, "reason", "too many requests to "+wf.Trigger.Path)
-		}
-		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests to this webhook; try again later"})
-		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
 	var tooBig *http.MaxBytesError
@@ -73,7 +75,30 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reading the body: " + err.Error()})
 		return
 	}
-	payload, err := hookPayload(r, body)
+	// Signed webhook verification runs on the exact raw body bytes, failing closed.
+	if sig := wf.Trigger.Signature; sig != nil {
+		want, ok := s.secrets().Get(wf.Trigger.Secret)
+		if !ok || want == "" {
+			s.log.Log("refused", "workflow", wf.Slug, "path", r.URL.Path, "reason", "signing secret is not defined")
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid webhook signature"})
+			return
+		}
+		if reason := verifySignature(sig, r.Header, body, want, s.clock.Now()); reason != "" {
+			s.log.Log("refused", "workflow", wf.Slug, "path", r.URL.Path, "reason", reason)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid webhook signature"})
+			return
+		}
+	}
+	// After auth/signature verification, so only valid senders consume rate-limit tokens.
+	if wait, first := s.hookLimit.take(wf.Trigger.Path, s.clock.Now()); wait > 0 {
+		if first {
+			s.log.Log("not-fired", "workflow", wf.Slug, "trigger", workflow.Webhook, "reason", "too many requests to "+wf.Trigger.Path)
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests to this webhook; try again later"})
+		return
+	}
+	payload, err := hookPayload(r, body, wf.Trigger.Signature)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -102,26 +127,140 @@ func sameSecret(got, want string) bool {
 	return got != "" && subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-// hookPayload is a webhook's trigger: {body, headers, query}.
-func hookPayload(r *http.Request, raw []byte) (map[string]any, error) {
-	var body any = string(raw)
+// verifySignature verifies an inbound webhook signature on raw body bytes.
+// It returns "" on success, or a short reason string on failure.
+func verifySignature(sig *workflow.WebhookSignature, h http.Header, body []byte, secret string, now time.Time) string {
+	switch sig.Scheme {
+	case workflow.SigHMACSHA256:
+		got := strings.TrimSpace(h.Get(sig.Header))
+		if got == "" {
+			return "missing " + sig.Header
+		}
+		if sig.Prefix != "" {
+			if !strings.HasPrefix(got, sig.Prefix) {
+				return "missing prefix on " + sig.Header
+			}
+			got = strings.TrimPrefix(got, sig.Prefix)
+		}
+		var gotBytes []byte
+		var err error
+		if sig.Encoding == "base64" {
+			gotBytes, err = base64.StdEncoding.DecodeString(got)
+		} else {
+			gotBytes, err = hex.DecodeString(got)
+		}
+		if err != nil || len(gotBytes) == 0 {
+			return "malformed " + sig.Header
+		}
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write(body)
+		if !hmac.Equal(gotBytes, mac.Sum(nil)) {
+			return "wrong " + sig.Header
+		}
+		return ""
+	case workflow.SigStandardWebhook:
+		msgID := strings.TrimSpace(h.Get("webhook-id"))
+		tsStr := strings.TrimSpace(h.Get("webhook-timestamp"))
+		sigHdr := strings.TrimSpace(h.Get("webhook-signature"))
+		if msgID == "" || tsStr == "" || sigHdr == "" {
+			return "missing standard-webhooks headers"
+		}
+		tsSec, err := strconv.ParseInt(tsStr, 10, 64)
+		if err != nil {
+			return "invalid webhook-timestamp"
+		}
+		tol := sig.Tolerance
+		if tol <= 0 {
+			tol = workflow.DefaultSignatureTolerance
+		}
+		diff := now.Sub(time.Unix(tsSec, 0))
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > tol {
+			return "webhook-timestamp outside tolerance"
+		}
+		keyStr := strings.TrimPrefix(secret, "whsec_")
+		keyBytes, err := base64.StdEncoding.DecodeString(keyStr)
+		if err != nil || len(keyBytes) == 0 {
+			return "invalid standard-webhooks secret"
+		}
+		mac := hmac.New(sha256.New, keyBytes)
+		mac.Write([]byte(msgID))
+		mac.Write([]byte("."))
+		mac.Write([]byte(tsStr))
+		mac.Write([]byte("."))
+		mac.Write(body)
+		want := mac.Sum(nil)
+		for _, tok := range strings.Fields(sigHdr) {
+			if !strings.HasPrefix(tok, "v1,") {
+				continue
+			}
+			gotBytes, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(tok, "v1,"))
+			if err == nil && hmac.Equal(gotBytes, want) {
+				return ""
+			}
+		}
+		return "wrong webhook-signature"
+	default:
+		return "unknown signature scheme"
+	}
+}
+
+// hookPayload is a webhook's trigger: {body, raw_body, headers, query}.
+func hookPayload(r *http.Request, raw []byte, sig *workflow.WebhookSignature) (map[string]any, error) {
+	rawStr := string(raw)
+	var body any = rawStr
 	mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if mt == "application/json" || strings.HasSuffix(mt, "+json") {
+	switch {
+	case mt == "application/json" || strings.HasSuffix(mt, "+json"):
 		body = nil
-		if len(strings.TrimSpace(string(raw))) > 0 {
-			v, err := steps.DecodeJSON(strings.NewReader(string(raw)))
+		if len(strings.TrimSpace(rawStr)) > 0 {
+			v, err := steps.DecodeJSON(strings.NewReader(rawStr))
 			if err != nil {
 				return nil, fmt.Errorf("the body says it is JSON but is not: %v", err)
 			}
 			body = v
 		}
+	case mt == "application/x-www-form-urlencoded":
+		vals, err := url.ParseQuery(rawStr)
+		if err != nil {
+			return nil, fmt.Errorf("the body says it is form-encoded but is not: %v", err)
+		}
+		m := make(map[string]any, len(vals))
+		for k, vs := range vals {
+			if len(vs) == 1 {
+				m[k] = vs[0]
+			} else {
+				list := make([]any, len(vs))
+				for i, s := range vs {
+					list[i] = s
+				}
+				m[k] = list
+			}
+		}
+		body = m
 	}
-	return map[string]any{"body": body, "headers": joined(r.Header, true), "query": joined(r.URL.Query(), false)}, nil
+	extraDrop := map[string]bool{}
+	if sig != nil {
+		if sig.Header != "" {
+			extraDrop[strings.ToLower(sig.Header)] = true
+		}
+		if sig.Scheme == workflow.SigStandardWebhook {
+			extraDrop["webhook-signature"] = true
+		}
+	}
+	return map[string]any{
+		"body":     body,
+		"raw_body": rawStr,
+		"headers":  joined(r.Header, true, extraDrop),
+		"query":    joined(r.URL.Query(), false, nil),
+	}, nil
 }
 
 // joined maps each name to its values joined with ", "; header names are
-// lower-cased and those carrying credentials dropped.
-func joined(m map[string][]string, header bool) map[string]any {
+// lower-cased and those carrying credentials or signatures dropped.
+func joined(m map[string][]string, header bool, extraDrop map[string]bool) map[string]any {
 	out := map[string]any{}
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -132,7 +271,7 @@ func joined(m map[string][]string, header bool) map[string]any {
 		name := k
 		if header {
 			name = strings.ToLower(k)
-			if dropHeaders[name] {
+			if dropHeaders[name] || extraDrop[name] {
 				continue
 			}
 		}

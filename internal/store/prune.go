@@ -39,7 +39,7 @@ func (d *DB) Prune(ctx context.Context, l Limits) (int, error) {
 	}
 	rows, err := d.db.QueryContext(ctx, `SELECT id FROM
 		(SELECT id, status, started, row_number() OVER (PARTITION BY workflow ORDER BY id DESC) AS nth FROM runs)
-		WHERE (`+strings.Join(over, ` OR `)+`) AND status <> 'running'
+		WHERE (`+strings.Join(over, ` OR `)+`) AND status NOT IN ('running', 'queued')
 		AND id NOT IN (SELECT max(id) FROM runs)
 		AND id NOT IN (SELECT max(id) FROM runs WHERE trigger = 'schedule' GROUP BY workflow)
 		ORDER BY id`, args...)
@@ -63,7 +63,7 @@ func (d *DB) Prune(ctx context.Context, l Limits) (int, error) {
 	for len(ids) > 0 {
 		batch := ids[:min(len(ids), pruneBatch)]
 		ids = ids[len(batch):]
-		res, err := d.db.ExecContext(ctx, `DELETE FROM runs WHERE status <> 'running' AND id IN (?`+
+		res, err := d.db.ExecContext(ctx, `DELETE FROM runs WHERE status NOT IN ('running', 'queued') AND id IN (?`+
 			strings.Repeat(`, ?`, len(batch)-1)+`)`, batch...)
 		if err != nil {
 			return total, fmt.Errorf("after deleting %d runs: %w", total, err)

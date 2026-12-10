@@ -242,6 +242,11 @@ func (s *server) allow(least level, h http.HandlerFunc) http.Handler {
 		}
 		id := s.who(r)
 		if !id.in {
+			if r.Method == http.MethodPost && isEditorPost(r) && strings.TrimSpace(r.PostFormValue("text")) != "" {
+				saved := s.clean(strings.ToValidUTF8(normalizeNewlines(r.PostFormValue("text")), ""))
+				s.loginWithSaved(w, r, http.StatusUnauthorized, "Your session expired before your changes could be saved. Log in again — your unsaved workflow text is preserved below.", saved, safeReturnPath(r.URL.Path))
+				return
+			}
 			to := "/login"
 			if r.Method == http.MethodGet && r.URL.Path != "/" {
 				to += "?next=" + url.QueryEscape(r.URL.RequestURI())
@@ -284,6 +289,7 @@ type loginPage struct {
 	Name          string // the name typed, kept after a wrong password
 	NoWayIn       bool   // no account and no usable password: nobody can log in
 	SharedRetired bool   // accounts existed before, so web_password is retired
+	SavedText     string // preserved editor YAML when a POST hit an expired session
 }
 
 // loginForm is GET /login.
@@ -296,9 +302,13 @@ func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request, code int, problem string) {
+	s.loginWithSaved(w, r, code, problem, "", localPath(r.FormValue("next")))
+}
+
+func (s *server) loginWithSaved(w http.ResponseWriter, r *http.Request, code int, problem, saved, next string) {
 	b := s.base(w, r, "")
 	b.Bare, b.LoggedIn = true, false
-	p := loginPage{base: b, Next: localPath(r.FormValue("next")), Problem: problem, Accounts: s.accounts().Len() > 0}
+	p := loginPage{base: b, Next: localPath(next), Problem: problem, Accounts: s.accounts().Len() > 0, SavedText: saved}
 	if p.Accounts {
 		p.Name = r.PostFormValue("name")
 	}

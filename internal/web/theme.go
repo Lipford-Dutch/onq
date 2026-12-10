@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -62,5 +63,43 @@ func (s *server) setTheme(w http.ResponseWriter, r *http.Request) {
 		ck.MaxAge = -1
 	}
 	http.SetCookie(w, ck)
-	http.Redirect(w, r, localPath(r.PostFormValue("return")), http.StatusSeeOther)
+	http.Redirect(w, r, safeReturnPath(r.PostFormValue("return")), http.StatusSeeOther)
+}
+
+// safeReturnPath keeps return paths same-origin and maps POST-only paths back
+// to their corresponding GET pages so POST /theme never redirects to a 404.
+func safeReturnPath(raw string) string {
+	p := localPath(raw)
+	pathOnly := p
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		pathOnly = p[:i]
+	}
+	switch pathOnly {
+	case "/workflows":
+		return "/new"
+	case "/profile/password":
+		return "/profile"
+	}
+	if strings.HasPrefix(pathOnly, "/workflows/") {
+		if base, ok := strings.CutSuffix(pathOnly, "/run"); ok && base != "/workflows" {
+			return base
+		}
+		if base, ok := strings.CutSuffix(pathOnly, "/toggle"); ok && base != "/workflows" {
+			return base
+		}
+	}
+	if strings.HasPrefix(pathOnly, "/runs/") {
+		if base, ok := strings.CutSuffix(pathOnly, "/rerun"); ok && base != "/runs" {
+			return base
+		}
+		if base, ok := strings.CutSuffix(pathOnly, "/cancel"); ok && base != "/runs" {
+			return base
+		}
+	}
+	if strings.HasPrefix(pathOnly, "/users/") {
+		if strings.HasSuffix(pathOnly, "/role") || strings.HasSuffix(pathOnly, "/password") {
+			return "/users"
+		}
+	}
+	return p
 }

@@ -36,9 +36,11 @@ A file has these keys:
 | Key | Required | What it is |
 |---|---|---|
 | `name` | yes | A short title, as text. |
+| `enabled` | no | `true` (default) or `false`. When `false`, the workflow is paused: schedules, polls and `on.run` do not fire, webhooks return `503 Service Unavailable`, and manual runs still work. |
 | `on` | yes | The one trigger that starts a run. |
 | `steps` | yes | The steps, run in order, one at a time. At least one. |
-| `overlap` | no | What happens when the workflow fires while a run of it is still going: `skip`, `queue` or `allow`. Default: `skip` for a schedule, `queue` for a webhook or a poll. See Overlap and catch-up. |
+| `on_failure` | no | Optional list of steps run once when the main steps fail, time out, or are cancelled (never recursive). |
+| `overlap` | no | What happens when the workflow fires while a run of it is still going: `skip`, `queue` or `allow`. Default: `skip` for a schedule, `queue` for a webhook, poll or `run`. See Overlap and catch-up. |
 | `catch_up` | no | `true` asks a schedule for one run on start for the times it missed while OnQ was stopped. Default `false`. |
 
 Rules that apply everywhere:
@@ -53,7 +55,7 @@ Rules that apply everywhere:
 
 ## Triggers: `on`
 
-`on` holds exactly one of `schedule`, `webhook` or `poll`. Nothing in `on`
+`on` holds exactly one of `schedule`, `webhook`, `poll` or `run`. Nothing in `on`
 may use an expression except where the table says so. Whatever the trigger,
 `onq run <workflow>` fires a workflow by hand.
 
@@ -62,12 +64,15 @@ may use an expression except where the table says so. Whatever the trigger,
 | `schedule` | `cron` | yes | Five fields: minute, hour, day of month, month, day of week. Numbers, `*`, ranges `1-5`, lists `1,15` and steps `*/10`. Day of week is 0 to 7, Sunday is 0 or 7. No names like `MON`. |
 | | `timezone` | no | A time zone name like `Europe/Paris`. Default: the server's. |
 | `webhook` | `path` | yes | Starts with `/hooks/`, then letters, digits, `.`, `_`, `~`, `-` and `/`. A POST to this path starts a run. |
-| | `secret` | no | The name of a secret the sender must send, as written, in the `X-OnQ-Secret` header; a request without it, or with another value, is refused with 401 and starts no run. |
+| | `secret` | no | The name of a secret. Without `signature`, the sender sends it in `X-OnQ-Secret`; with `signature`, it is the signing secret. A request with a missing or wrong secret/signature is refused with 401 and starts no run. |
+| | `signature` | no | Verify signed webhook bodies over the raw bytes: `{scheme: hmac-sha256, header: X-Hub-Signature-256, prefix: "sha256=", encoding: hex\|base64}` or `{scheme: standard-webhooks, tolerance: 5m}`. Requires `secret`. |
 | `poll` | `url` | yes | An `http` or `https` URL fetched every `every`. May use `secrets`. |
 | | `headers` | no | A map of header name to text. May use `secrets`. |
 | | `every` | yes | How often to fetch, a duration of at least `10s`. |
 | | `items` | yes | One expression that picks a list out of the response, like `${response.body.items}`. `response` has `status`, `headers`, `body` and `ok`, as an `http` step's output. Each item OnQ has not seen before starts one run. |
 | | `key` | no | An expression that tells one item from another, like `${item.id}`; it may use only `item`, and must give text, a number or true or false. Two items with the same key count as one. Default: the whole item, so that any change to it makes it new. See Polls below. |
+| `run` | `status` | yes | Run status to match: `failed`, `ok` or `skipped`. Fires when another workflow's run finishes with that status. A run triggered by `on.run` never triggers `on.run` again. |
+| | `workflows` | no | Optional list of workflow slugs to watch; omitted watches all other workflows. |
 
 A schedule fires at each minute its line matches, as a clock in its time
 zone reads. When both day of month and day of week are set (neither starts
@@ -82,8 +87,9 @@ What `trigger` holds in a run:
 | How the run started | `trigger` |
 |---|---|
 | `schedule` | `{time}`: when it fired, as text like `2026-11-30T09:00:00Z`. |
-| `webhook` | `{body, headers, query}`: the request body (parsed when its `Content-Type` is JSON, else text), header names in lower case, and query parameters. A header or parameter sent more than once is one text, its values joined with `, `. `authorization`, `proxy-authorization`, `cookie` and `x-onq-secret` are left out. |
+| `webhook` | `{body, raw_body, headers, query}`: the request body (parsed when `Content-Type` is JSON or `application/x-www-form-urlencoded`, else text; for form-encoded bodies, single values are strings and repeated keys are lists), `raw_body` (the exact UTF-8 request body string, redacted before history storage), header names in lower case, and query parameters. A header or parameter sent more than once is one text, its values joined with `, `. `authorization`, `proxy-authorization`, `cookie`, `x-onq-secret` and configured signature headers are left out. |
 | `poll` | `{item}`: one item from the list `items` picked. |
+| `run` | `{run_id, workflow, status, error, trigger, started_at, finished_at}`: the finished run that triggered this workflow. |
 | `onq run --payload p.json` | The JSON in the file, as it is. Without `--payload`, `{}`. |
 
 ### Webhooks
@@ -100,6 +106,7 @@ exactly that. It answers at once, without waiting for the run:
 | `405` | The path is known but the method is not `POST`. |
 | `413` | The body is over 1 MiB. |
 | `429` | The workflow has as much waiting or going as it may (`max_queue` in `config.yaml`; see Overlap and catch-up), or the path got too many requests: more than 300 at once, or 10 a second after that. Nothing is stored; the `Retry-After` header says how many seconds to wait before sending again. |
+| `503` | The workflow is paused (`enabled: false`) or OnQ is stopping; senders should retry later. |
 
 ```text
 curl -X POST http://127.0.0.1:8377/hooks/new-lead \
@@ -107,10 +114,22 @@ curl -X POST http://127.0.0.1:8377/hooks/new-lead \
   -d '{"name": "Ada", "email": "ada@example.com"}'
 ```
 
-The secret is compared in constant time. The header carries it as it is,
-not a signature of the body, because a plain `curl` and most services that
-send webhooks can set a header; put OnQ behind HTTPS (a proxy or a
-tunnel) so it is not sent in the clear.
+Without `signature`, the secret is compared in constant time against
+`X-OnQ-Secret`. With `signature`, OnQ reads the body (up to 1 MiB) and
+verifies the signature over the raw bytes before parsing, failing closed on
+any missing or invalid signature and dropping the signature header from stored
+history:
+
+- `hmac-sha256` signs the raw body with the secret string as written and
+  compares against `header` (stripping optional `prefix`, decoding `hex` or
+  `base64`).
+- `standard-webhooks` verifies `webhook-id`, `webhook-timestamp` (within
+  `tolerance`, default `5m`), and `webhook-signature` (`v1,<base64>`),
+  stripping an optional `whsec_` prefix from the secret and base64-decoding
+  the signing key.
+
+Put OnQ behind HTTPS (a proxy or a tunnel) so traffic is not sent in the
+clear.
 
 ### Polls: what "seen" means
 
@@ -369,6 +388,7 @@ Names, the same in every field of every step:
 | `trigger` | What started the run (see Triggers). |
 | `steps.<name>.<output>` | An output of an earlier step: `steps.lookup.status`. Only steps above this one; never itself. |
 | `secrets.<name>` | A secret's value, as text. |
+| `run.<field>` | Current run metadata: `run.id` (number), `run.workflow` (slug), and in `on_failure` steps `run.error` and `run.failed_step`. |
 
 - A value that is exactly one `${...}` keeps the expression's type:
   `json: ${trigger.body}` sends the whole map, `if: ${steps.a.ok}` is a
@@ -382,6 +402,11 @@ Names, the same in every field of every step:
   `steps.check.stdout.contains("ERROR")`, `x > 3 && y != ""`,
   `a ? "yes" : "no"`, `steps.get.body.items.map(i, i.id)`,
   `list.filter(i, i.open)`, `list.exists(i, i.urgent)`.
+- String, encoder, math and JSON helpers: `s.split(",")`, `s.trim()`,
+  `s.lowerAscii()`, `s.upperAscii()`, `s.replace("a", "b")`,
+  `base64.encode(bytes(s))`, `string(base64.decode(b64))`,
+  `math.greatest(a, b)`, `math.floor(x)`, `parse_json(text)`,
+  `to_json(val)`, and `now()` (current UTC time in RFC 3339).
 - An expression is stopped if it does too much work, so a mistake cannot
   hang a run.
 
@@ -634,17 +659,18 @@ time=2026-11-30T09:00:00.470Z event=finished workflow=new-lead run=12 status=ok 
 | `max_queue` | `100` | How many firings of one workflow may wait with `overlap: queue`. It also bounds `overlap: skip` and `overlap: allow` for webhooks (see Overlap and catch-up). |
 | `shutdown_grace` | `30s` | How long running steps get to finish when `serve` is stopped. |
 | `retention` | keep every run | `max_age` and `max_runs_per_workflow`: which runs `serve` deletes from the history. See Run history. |
-| `trust_proxy` | `false` | Set it when a proxy or tunnel in front of `serve` sets `X-Forwarded-Proto` and `X-Forwarded-For`: the web UI then marks its cookies `Secure` when the proxy says the browser used HTTPS, and counts wrong passwords by the last address in `X-Forwarded-For`, the one the proxy wrote. It needs `web_password`: `serve` refuses to start with `trust_proxy` and no password. |
+| `trust_proxy` | `false` | Set it when a proxy or tunnel in front of `serve` sets `X-Forwarded-Proto` and `X-Forwarded-For`: the web UI then marks its cookies `Secure` when the proxy says the browser used HTTPS, and counts wrong passwords by the last address in `X-Forwarded-For`, the one the proxy wrote. It needs accounts (`users.yaml`) or `web_password`: `serve` refuses to start with `trust_proxy` and neither. |
 
 ### The web UI and its password
 
 Open the address `serve` logs (`http://127.0.0.1:8377/` by default). Workflow
-files stay the truth: the UI shows each file's path instead of an edit
-button, its validation errors, and, when an edit does not validate, that the
-earlier version is still the one running. Firing by hand and re-running go
-through `serve` like any trigger, so `max_runs` and the workflow's `overlap`
-rule apply; they are stored with the trigger kind `manual` (runs started via
-OnQ's MCP server are stored with the trigger kind `mcp`).
+files stay the truth: the UI lets editors create, edit, check, pause/resume
+and delete workflow files as plain text on disk, shows validation errors,
+and when an edit does not validate, notes that the earlier version is still
+running. Firing by hand, cancelling and re-running go through `serve` like
+any trigger, so `max_runs` and the workflow's `overlap` rule apply; they are
+stored with the trigger kind `manual` (runs started via OnQ's MCP server are
+stored with the trigger kind `mcp`).
 
 Who may open it follows one rule:
 
