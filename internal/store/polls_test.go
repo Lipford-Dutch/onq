@@ -19,7 +19,7 @@ func TestPollSeen(t *testing.T) {
 	step := func(hashes ...string) []string {
 		t.Helper()
 		now = now.Add(time.Minute)
-		fresh, err := db.PollSeen("feed", hashes, now)
+		fresh, err := db.PollSeen("feed", "", hashes, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +40,7 @@ func TestPollSeen(t *testing.T) {
 		t.Fatalf("an empty poll fired %v", got)
 	}
 	// An item returned but not marked (its run could not fire) comes back.
-	if fresh, _ := db.PollSeen("feed", []string{"a", "x"}, now); !reflect.DeepEqual(fresh, []string{"x"}) {
+	if fresh, _ := db.PollSeen("feed", "", []string{"a", "x"}, now); !reflect.DeepEqual(fresh, []string{"x"}) {
 		t.Fatalf("got %v, want [x]", fresh)
 	}
 	if got := step("x"); !reflect.DeepEqual(got, []string{"x"}) {
@@ -54,7 +54,7 @@ func TestPollSeen(t *testing.T) {
 		t.Fatalf("after reopening got %v, want [d]", got)
 	}
 	// Another workflow starts its own first poll.
-	if fresh, _ := db.PollSeen("other", []string{"a"}, now); fresh != nil {
+	if fresh, _ := db.PollSeen("other", "", []string{"a"}, now); fresh != nil {
 		t.Errorf("another workflow's first poll fired %v", fresh)
 	}
 }
@@ -70,10 +70,10 @@ func TestPollSeenIsBounded(t *testing.T) {
 		}
 		return hs
 	}
-	db.PollSeen("feed", nil, now)
+	db.PollSeen("feed", "", nil, now)
 	for i := 0; i < 3; i++ {
 		now = now.Add(time.Minute)
-		fresh, err := db.PollSeen("feed", batch(i*600, 600), now)
+		fresh, err := db.PollSeen("feed", "", batch(i*600, 600), now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func TestPollSeenIsBounded(t *testing.T) {
 		}
 	}
 	// The bound is applied when the next poll starts.
-	db.PollSeen("feed", nil, now.Add(time.Second))
+	db.PollSeen("feed", "", nil, now.Add(time.Second))
 	var n int
 	db.db.QueryRow(`SELECT count(*) FROM poll_seen WHERE workflow = 'feed'`).Scan(&n)
 	if n != MaxSeen {
@@ -90,18 +90,18 @@ func TestPollSeenIsBounded(t *testing.T) {
 	}
 	// A response larger than the bound keeps every item in it.
 	now = now.Add(time.Minute)
-	fresh, _ := db.PollSeen("feed", batch(0, 1500), now)
+	fresh, _ := db.PollSeen("feed", "", batch(0, 1500), now)
 	for _, h := range fresh {
 		db.MarkSeen("feed", h, now)
 	}
 	now = now.Add(time.Minute)
-	db.PollSeen("feed", batch(0, 1500), now)
+	db.PollSeen("feed", "", batch(0, 1500), now)
 	db.db.QueryRow(`SELECT count(*) FROM poll_seen WHERE workflow = 'feed'`).Scan(&n)
 	if n != 1500 {
 		t.Errorf("kept %d hashes, want 1500", n)
 	}
 	now = now.Add(time.Minute)
-	if fresh, _ := db.PollSeen("feed", batch(0, 1500), now); fresh != nil {
+	if fresh, _ := db.PollSeen("feed", "", batch(0, 1500), now); fresh != nil {
 		t.Errorf("items kept from the last response fired again: %d", len(fresh))
 	}
 }

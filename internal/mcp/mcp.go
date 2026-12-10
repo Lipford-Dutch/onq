@@ -172,7 +172,7 @@ func (m *Manager) MissingSecrets(name string) []string {
 // Tools lists a server's tools, sorted by name.
 func (m *Manager) Tools(ctx context.Context, server string) ([]Tool, error) {
 	var tools []Tool
-	err := m.do(ctx, server, "listing its tools", func(cs *sdk.ClientSession) error {
+	err := m.do(ctx, server, "listing its tools", func(ctx context.Context, cs *sdk.ClientSession) error {
 		tools = nil
 		for t, err := range cs.Tools(ctx, nil) {
 			if err != nil {
@@ -191,7 +191,7 @@ func (m *Manager) Tools(ctx context.Context, server string) ([]Tool, error) {
 // Result.IsError says so.
 func (m *Manager) Call(ctx context.Context, server, tool string, args map[string]any) (*Result, error) {
 	var res *sdk.CallToolResult
-	err := m.do(ctx, server, "the call", func(cs *sdk.ClientSession) error {
+	err := m.do(ctx, server, "the call", func(ctx context.Context, cs *sdk.ClientSession) error {
 		var err error
 		res, err = cs.CallTool(ctx, &sdk.CallToolParams{Name: tool, Arguments: args})
 		return err
@@ -238,6 +238,14 @@ func (m *Manager) Close() error {
 			defer c.mu.Unlock()
 			c.shutdown(true)
 		}()
+		// Sessions kept only for the calls still on them.
+		for _, l := range c.takeRetired() {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				l.close(true)
+			}()
+		}
 	}
 	wg.Wait()
 	return nil
@@ -245,10 +253,12 @@ func (m *Manager) Close() error {
 
 // do runs f on a live session for server, starting it when needed. When f
 // fails because the server went away, the session is dropped so the next
-// call starts it again. what names the operation in errors. An error never
-// carries a secret: a failed request names its URL, and a server that
-// exits may have printed anything.
-func (m *Manager) do(ctx context.Context, server, what string, f func(*sdk.ClientSession) error) (err error) {
+// call starts it again; when an HTTP server answers 404, as one does that
+// restarted and has forgotten the session, f is run once more on a new
+// session. f must use the context it is given. what names the operation in
+// errors. An error never carries a secret: a failed request names its URL,
+// and a server that exits may have printed anything.
+func (m *Manager) do(ctx context.Context, server, what string, f func(context.Context, *sdk.ClientSession) error) (err error) {
 	defer func() {
 		if err != nil {
 			err = errors.New(secrets.NewRedactor(m.store()).String(err.Error()))
@@ -258,36 +268,57 @@ func (m *Manager) do(ctx context.Context, server, what string, f func(*sdk.Clien
 	if err != nil {
 		return err
 	}
-	c.calls.Add(1)
-	defer c.calls.Add(-1)
-	cs, proc, err := c.live(ctx, m)
+	again, err := m.try(ctx, c, what, f)
+	if again {
+		_, err = m.try(ctx, c, what, f)
+	}
+	return err
+}
+
+// try is one attempt of do. again reports that the server no longer knows
+// the session, which has been dropped, so nothing was done and another
+// attempt may work.
+func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.Context, *sdk.ClientSession) error) (again bool, err error) {
+	l, err := c.acquire(ctx, m)
 	if err != nil {
-		return err
+		return false, err
 	}
-	err = f(cs)
+	defer c.release(l)
+	var notFound atomic.Bool
+	err = f(context.WithValue(ctx, notFoundKey{}, &notFound), l.session)
 	if err == nil {
-		return nil
+		return false, nil
 	}
+	proc := l.proc
 	if ctx.Err() != nil {
 		// A stdio server may still be working on the call; stop it so nothing
 		// is left behind. It starts again on the next call. Not while another
 		// run's call is in progress on it: serve shares one server between runs.
-		if proc != nil && c.calls.Load() == 1 {
-			c.drop(cs, false)
+		if proc != nil {
+			c.dropUnshared(l)
 		}
-		return fmt.Errorf("stopped: %v", context.Cause(ctx))
+		return false, fmt.Errorf("stopped: %v", context.Cause(ctx))
+	}
+	if proc == nil && (errors.Is(err, sdk.ErrSessionMissing) || notFound.Load()) {
+		c.retire(l)
+		return true, fmt.Errorf("MCP server %q: %v", c.name, err)
 	}
 	closed := errors.Is(err, sdk.ErrConnectionClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 	if proc != nil && (proc.exited() || closed && proc.waitExit(time.Second)) {
-		c.drop(cs, false)
-		return fmt.Errorf("MCP server %q exited during %s%s", server, what, proc.why())
+		c.drop(l)
+		return false, fmt.Errorf("MCP server %q exited during %s%s", c.name, what, proc.why())
 	}
 	if closed {
-		c.drop(cs, false)
-		return fmt.Errorf("MCP server %q closed the connection during %s", server, what)
+		c.drop(l)
+		return false, fmt.Errorf("MCP server %q closed the connection during %s", c.name, what)
 	}
-	return fmt.Errorf("MCP server %q: %v", server, err)
+	return false, fmt.Errorf("MCP server %q: %v", c.name, err)
 }
+
+// notFoundKey holds the *atomic.Bool headerTransport sets when the server
+// answers 404: the SDK's error does not say so when the answer carries a
+// JSON-RPC error.
+type notFoundKey struct{}
 
 // conn returns the connection slot for a configured server.
 func (m *Manager) conn(server string) (*conn, error) {
@@ -308,71 +339,174 @@ func (m *Manager) conn(server string) (*conn, error) {
 	return c, nil
 }
 
-// conn is one server's session, and its process when it runs over stdio.
+// conn is one server's slot: the session new calls use, and older ones
+// still finishing calls.
 type conn struct {
 	name string
 	cfg  config.MCPServer
 
-	calls atomic.Int32 // calls in progress
-	stale atomic.Bool  // a secret it reads changed: start again before the next call
+	stale atomic.Bool // a secret it reads changed: start again before the next call
 
-	mu      sync.Mutex // held while starting or stopping
-	session *sdk.ClientSession
-	proc    *process
+	mu  sync.Mutex // held while starting or stopping the current session
+	cur *link      // nil until a call needs it
+
+	// refs guards every link's calls and the retired links. It is never
+	// held while waiting, so a call ends even as another one connects.
+	refs    sync.Mutex
+	retired map[*link]bool // no longer current, with calls still on them
 }
 
-// live returns the live session, starting the server when there is none
-// or its process has exited.
-func (c *conn) live(ctx context.Context, m *Manager) (*sdk.ClientSession, *process, error) {
+// link is one session, and its process when it runs over stdio.
+type link struct {
+	session *sdk.ClientSession
+	proc    *process
+	calls   int // in progress; guarded by conn.refs
+	once    sync.Once
+}
+
+// acquire returns the live session with one more call on it, starting the
+// server when there is none, its process has exited or a secret it reads
+// changed. Calls still on an outdated session finish on it.
+func (c *conn) acquire(ctx context.Context, m *Manager) (*link, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	stale := c.stale.Swap(false)
-	if c.session != nil && !stale && (c.proc == nil || !c.proc.exited()) {
-		return c.session, c.proc, nil
+	if l := c.cur; l != nil {
+		exited := l.proc != nil && l.proc.exited()
+		if !stale && !exited {
+			c.count(l, 1)
+			return l, nil
+		}
+		if exited || !c.setAside(l) {
+			c.shutdown(stale)
+		}
 	}
-	c.shutdown(stale)
 	timeout := m.StartTimeout
 	if timeout <= 0 {
 		timeout = DefaultStartTimeout
 	}
 	cs, proc, err := c.connect(ctx, m.store(), timeout)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	c.session, c.proc = cs, proc
-	return cs, proc, nil
+	c.cur = &link{session: cs, proc: proc}
+	c.count(c.cur, 1)
+	return c.cur, nil
 }
 
-// drop ends cs if it is still the current session.
-func (c *conn) drop(cs *sdk.ClientSession, polite bool) {
+// release ends one call on l, and closes l when it was the last one on a
+// retired session.
+func (c *conn) release(l *link) {
+	if c.count(l, -1) > 0 {
+		return
+	}
+	c.refs.Lock()
+	last := c.retired[l]
+	delete(c.retired, l)
+	c.refs.Unlock()
+	if last {
+		l.close(true)
+	}
+}
+
+// count changes how many calls l has in progress and returns the new number.
+func (c *conn) count(l *link, by int) int {
+	c.refs.Lock()
+	defer c.refs.Unlock()
+	l.calls += by
+	return l.calls
+}
+
+// setAside stops new calls using l, and reports whether calls still on it
+// keep it open; the last of them closes it. Callers hold c.mu.
+func (c *conn) setAside(l *link) bool {
+	c.refs.Lock()
+	defer c.refs.Unlock()
+	if l.calls == 0 {
+		return false
+	}
+	if c.retired == nil {
+		c.retired = map[*link]bool{}
+	}
+	c.retired[l] = true
+	if c.cur == l {
+		c.cur = nil
+	}
+	return true
+}
+
+// takeRetired returns the retired links, for Close to close.
+func (c *conn) takeRetired() []*link {
+	c.refs.Lock()
+	defer c.refs.Unlock()
+	var ls []*link
+	for l := range c.retired {
+		ls = append(ls, l)
+	}
+	c.retired = nil
+	return ls
+}
+
+// retire stops new calls using l; the caller has a call on it.
+func (c *conn) retire(l *link) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.session == cs {
-		c.shutdown(polite)
+	if c.cur == l {
+		c.setAside(l)
 	}
 }
 
-// shutdown ends the session and stops the process. Polite closes the
-// server's input first and gives it stopGrace to exit. Callers hold c.mu.
-func (c *conn) shutdown(polite bool) {
-	cs, proc := c.session, c.proc
-	c.session, c.proc = nil, nil
-	if proc != nil && !polite {
-		proc.kill()
+// drop ends l at once, whatever calls are on it: it no longer works.
+func (c *conn) drop(l *link) {
+	c.mu.Lock()
+	if c.cur == l {
+		c.cur = nil
 	}
-	if cs != nil {
+	c.mu.Unlock()
+	l.close(false)
+}
+
+// dropUnshared drops l unless another call is in progress on it. It holds
+// c.mu throughout, so no new call can start on l meanwhile.
+func (c *conn) dropUnshared(l *link) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.count(l, 0) > 1 {
+		return
+	}
+	if c.cur == l {
+		c.cur = nil
+	}
+	l.close(false)
+}
+
+// shutdown closes the current session. Callers hold c.mu.
+func (c *conn) shutdown(polite bool) {
+	if l := c.cur; l != nil {
+		c.cur = nil
+		l.close(polite)
+	}
+}
+
+// close ends the session and stops the process, once. Polite closes the
+// server's input first and gives it stopGrace to exit.
+func (l *link) close(polite bool) {
+	l.once.Do(func() {
+		if l.proc != nil && !polite {
+			l.proc.kill()
+		}
 		closed := make(chan struct{})
-		go func() { cs.Close(); close(closed) }()
+		go func() { l.session.Close(); close(closed) }()
 		select {
 		case <-closed:
 		case <-time.After(stopGrace):
 		}
-	}
-	if proc != nil {
-		proc.waitExit(stopGrace)
-		proc.kill()
-		proc.waitExit(stopGrace)
-	}
+		if l.proc != nil {
+			l.proc.waitExit(stopGrace)
+			l.proc.kill()
+			l.proc.waitExit(stopGrace)
+		}
+	})
 }
 
 // connect starts or reaches the server and runs the MCP handshake within timeout.
@@ -485,6 +619,10 @@ func (c *conn) httpTransport(get func(string) (string, bool)) (sdk.Transport, er
 	if err != nil {
 		return fail(err)
 	}
+	at, err := url.Parse(u)
+	if err != nil {
+		at = &url.URL{} // connecting says what is wrong with it
+	}
 	headers := http.Header{}
 	for _, k := range sortedKeys(c.cfg.Headers) {
 		v, err := config.Expand(c.cfg.Headers[k], get)
@@ -495,35 +633,34 @@ func (c *conn) httpTransport(get func(string) (string, bool)) (sdk.Transport, er
 	}
 	return &sdk.StreamableClientTransport{
 		Endpoint:             u,
-		HTTPClient:           &http.Client{Transport: headerTransport{headers, hostOf(u)}},
+		HTTPClient:           &http.Client{Transport: headerTransport{headers, at.Scheme, at.Host}},
 		DisableStandaloneSSE: true,
 	}, nil
 }
 
 // headerTransport adds fixed headers to every request to the server's own
-// host. A redirect to another host does not get them: they hold secrets.
+// scheme and host. A redirect to another host, or from https to http, does
+// not get them: they hold secrets.
 type headerTransport struct {
 	headers http.Header
+	scheme  string
 	host    string
 }
 
 func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Host == t.host {
+	if r.URL.Host == t.host && r.URL.Scheme == t.scheme {
 		r = r.Clone(r.Context())
 		for k, v := range t.headers {
 			r.Header[k] = v
 		}
 	}
-	return http.DefaultTransport.RoundTrip(r)
-}
-
-// hostOf is the host and port of a URL, or "" when it does not parse.
-func hostOf(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil && resp.StatusCode == http.StatusNotFound {
+		if seen, ok := r.Context().Value(notFoundKey{}).(*atomic.Bool); ok {
+			seen.Store(true)
+		}
 	}
-	return u.Host
+	return resp, err
 }
 
 // process is a running stdio server.

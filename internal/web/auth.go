@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +24,12 @@ const (
 	sessionLife   = 30 * 24 * time.Hour
 	freeTries     = lockout.FreeTries
 	longestWait   = lockout.LongestWait
+
+	// Checking an account's password costs real CPU time on purpose, so
+	// only a few run at once: a flood of logins from many addresses, which
+	// no per-address lockout stops, cannot take the machine from the runs.
+	maxChecks = 4
+	checkWait = 5 * time.Second
 )
 
 // sessions are the logged-in browsers, in memory: a restart logs everyone out.
@@ -132,6 +139,48 @@ func (s *server) loginNeeded() bool {
 	return s.NeedLogin || s.Password != "" || s.accounts().Len() > 0 || s.sharedRetired()
 }
 
+// localOnly guards the open UI, where every visitor is an admin. It lets
+// in only requests this machine made itself: a Host that names another
+// machine is a proxy's or a DNS rebinding page's, and a forwarding header
+// is a proxy's or a tunnel's, which reach loopback for anyone.
+func (s *server) localOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.loginNeeded() && (!localHost(r.Host) || forwarded(r.Header)) {
+			http.Error(w, "onq: this web UI has no login, so it answers only http://localhost, http://127.0.0.1 and http://[::1] on its own machine, and never through a proxy or a tunnel.\n"+
+				"Create an account with: onq users add <name>, or set a shared password with: onq secrets set web_password, then restart onq serve. "+
+				"Behind a proxy or a tunnel, also set trust_proxy: true in config.yaml.", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// localHost reports whether a Host header, less its port, names this machine.
+func localHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+		if strings.HasPrefix(hostport, "[") {
+			host = "[" + h + "]"
+		}
+	}
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "[::1]":
+		return true
+	}
+	return false
+}
+
+// forwarded reports whether a proxy or a tunnel passed the request on.
+func forwarded(h http.Header) bool {
+	for k := range h {
+		if k == "Forwarded" || strings.HasPrefix(k, "X-Forwarded-") {
+			return true
+		}
+	}
+	return false
+}
+
 type whoKey struct{}
 
 // who works out the request's identity. With accounts, only a session of
@@ -210,6 +259,23 @@ func (s *server) allow(least level, h http.HandlerFunc) http.Handler {
 	})
 }
 
+// startCheck waits for one of the password check slots and returns the
+// function that frees it, which may be called twice, or nil when none came free in time or the browser
+// went away.
+func (s *server) startCheck(ctx context.Context) (done func()) {
+	ctx, cancel := context.WithTimeout(ctx, s.wait)
+	defer cancel()
+	select {
+	case s.checks <- struct{}{}:
+		return sync.OnceFunc(func() { <-s.checks })
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// tooBusy is what a login that got no slot says; it is not a wrong password.
+const tooBusy = "Too many passwords are being checked right now. Try again in a few seconds."
+
 type loginPage struct {
 	base
 	Next          string
@@ -249,9 +315,22 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	addr, now := s.clientAddr(r), s.Now()
+	addr := s.clientAddr(r)
+	// An address already told to wait takes no slot from the others.
+	done := func() {}
+	if s.accounts().Len() > 0 && s.lockout.Wait(addr, s.Now()) == 0 {
+		done = s.startCheck(r.Context())
+		if done == nil {
+			w.Header().Set("Retry-After", "5")
+			s.login(w, r, http.StatusServiceUnavailable, tooBusy)
+			return
+		}
+		defer done()
+	}
+	now := s.Now()
 	wait, finish := s.lockout.Reserve(addr, now)
 	if wait > 0 {
+		done()
 		secs := int(wait.Round(time.Second) / time.Second)
 		w.Header().Set("Retry-After", fmt.Sprint(max(secs, 1)))
 		s.login(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords from this address. Try again in %ds.", max(secs, 1)))
@@ -260,6 +339,7 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 	var account, st string
 	if set := s.accounts(); set.Len() > 0 {
 		a, ok := set.Verify(r.PostFormValue("name"), r.PostFormValue("password"))
+		done() // before the answer, which a slow browser may take its time to read
 		if !ok {
 			finish(false)
 			s.login(w, r, http.StatusUnauthorized, "That name and password do not match an account.")

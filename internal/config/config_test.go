@@ -20,6 +20,13 @@ func TestLoad(t *testing.T) {
 		{"bad max_runs", "max_runs: -1\n", "max_runs"},
 		{"bad max_queue", "max_queue: -1\n", "max_queue"},
 		{"bad grace", "shutdown_grace: soon\n", "shutdown_grace"},
+		{"retention", "retention:\n  max_age: 30d\n  max_runs_per_workflow: 500\n", ""},
+		{"retention hours", "retention: {max_age: 12h}\n", ""},
+		{"bad retention age", "retention: {max_age: 1 month}\n", "retention.max_age"},
+		{"retention age zero", "retention: {max_age: 0d}\n", "retention.max_age"},
+		{"retention age negative", "retention: {max_age: -1h}\n", "retention.max_age"},
+		{"bad retention runs", "retention: {max_runs_per_workflow: -1}\n", "retention.max_runs_per_workflow"},
+		{"unknown retention key", "retention: {max_days: 3}\n", "max_days"},
 		{"docs_url https", "docs_url: https://docs.example.com/onq/\n", ""},
 		{"docs_url http", "docs_url: http://localhost:8000/\n", ""},
 		{"bad docs_url scheme", "docs_url: javascript:alert(1)\n", "docs_url"},
@@ -49,6 +56,9 @@ func TestServeDefaults(t *testing.T) {
 	var c Config
 	if c.TrustProxy {
 		t.Error("trust_proxy is on by default")
+	}
+	if c.Retention.On() || c.Retention.Age() != 0 {
+		t.Error("retention is on by default")
 	}
 	if c.ListenAddr() != DefaultListen || c.Runs() != DefaultMaxRuns || c.Queue() != DefaultMaxQueue || c.Grace() != DefaultShutdownGrace || c.Docs() != DefaultDocsURL {
 		t.Errorf("defaults %q %d %s %q", c.ListenAddr(), c.Runs(), c.Grace(), c.Docs())

@@ -65,6 +65,7 @@ type Trigger struct {
 	Headers *steps.Node   // poll, optional; may use secrets
 	Every   time.Duration // poll
 	Items   *steps.Node   // poll: an expression over response
+	Key     *steps.Node   // poll, optional: an expression over item that names it; nil to know an item by all of it
 }
 
 // Step is one step.

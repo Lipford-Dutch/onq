@@ -143,6 +143,8 @@ type server struct {
 	csrf     *http.CrossOriginProtection
 	sessions sessions
 	lockout  *lockout.Limiter
+	checks   chan struct{} // one slot per password check in progress
+	wait     time.Duration // how long a login waits for a slot
 }
 
 // New returns the web UI as one handler. It answers every path it is given;
@@ -160,10 +162,11 @@ func newServer(o Options) (*server, http.Handler) {
 		o.Log = log.Default()
 	}
 	s := &server{Options: o, pages: parsePages(), csrf: http.NewCrossOriginProtection(),
-		sessions: sessions{byToken: map[string]*session{}}, lockout: lockout.New()}
+		sessions: sessions{byToken: map[string]*session{}}, lockout: lockout.New(),
+		checks: make(chan struct{}, maxChecks), wait: checkWait}
 	mux := http.NewServeMux()
 	s.register(mux, s.routes())
-	return s, headers(s.checkPost(mux))
+	return s, headers(s.localOnly(s.checkPost(mux)))
 }
 
 // CSP allows this origin's stylesheet, fonts and forms only: no script at

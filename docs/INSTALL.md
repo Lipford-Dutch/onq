@@ -377,7 +377,10 @@ Who can open it follows one rule:
   shared login that may do everything. `web_password` is read at start, so
   setting or changing it takes effect after restarting `onq serve`.
 - **No account, no password and `onq serve` on `127.0.0.1`** (the default):
-  no login; only this machine can reach it.
+  no login; only this machine can reach it. A request that came through a
+  proxy or a tunnel (it has a `Forwarded` or `X-Forwarded-*` header, or a
+  `Host` other than `localhost`, `127.0.0.1` or `[::1]`) is refused with
+  403: give OnQ a login first. `/hooks/` and `/healthz` still answer it.
 - **No account, no password and any other address, or `trust_proxy: true`**
   (below): `onq serve` refuses to start.
 
@@ -400,7 +403,9 @@ time=... event=listening addr=[::]:8377 version=0.2.0 workflows=2 invalid=0 web=
 
 A login lasts 30 days, until Log out, or until `serve` restarts. After 5
 wrong passwords from one address, each try waits a second, then longer, up
-to 5 minutes.
+to 5 minutes. Only four passwords are checked at a time, so a flood of
+logins cannot slow the workflows down; a login that finds them all busy
+for 5 seconds is asked to try again.
 
 ## Accounts
 
@@ -642,7 +647,7 @@ Everything OnQ keeps is in the data folder:
 | Settings | `config.yaml` | Yes. |
 | Secrets | `secrets` (mode `0600`) | Yes, somewhere private. Or keep them in your password manager and set them again. |
 | Accounts | `users.yaml` (mode `0600`) | Yes, somewhere private. It holds password hashes, never passwords. |
-| Run history and poll cursors | `onq.db` (and `onq.db-wal`, `onq.db-shm` while running) | If you want the past. Deleting it loses history, never a workflow, but a poll then starts again with a first poll. |
+| Run history and poll cursors | `onq.db` (and `onq.db-wal`, `onq.db-shm` while running) | If you want the past. Deleting it loses history, never a workflow, but a poll then starts again with a first poll. To delete only old runs, use [`onq runs prune` or `retention`](FORMAT.md#run-history). |
 | Locks | `serve.lock`, `users.yaml.lock` | No. |
 
 The database can be copied while OnQ runs only in a safe way: ask SQLite

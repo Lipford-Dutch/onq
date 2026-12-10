@@ -1,16 +1,23 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/mcp/mcpfake"
@@ -294,8 +301,12 @@ func TestHeadersStayOnTheServersHost(t *testing.T) {
 		http.Redirect(w, r, other.URL, http.StatusFound)
 	}))
 	defer first.Close()
-	c := &http.Client{Transport: headerTransport{http.Header{"Authorization": {"Bearer b"}, "X-Key": {"k"}}, hostOf(first.URL)}}
-	resp, err := c.Get(first.URL)
+	cn := &conn{name: "s", cfg: config.MCPServer{URL: first.URL, Headers: map[string]string{"Authorization": "Bearer b", "X-Key": "k"}}}
+	tr, err := cn.httpTransport(secrets.FromEnv(nil).Get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tr.(*sdk.StreamableClientTransport).HTTPClient.Get(first.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,5 +367,214 @@ func TestStdioChildEnvStripsSecrets(t *testing.T) {
 	}
 	if !strings.Contains(got, "EXPLICIT_KEY=allowed-val-42") {
 		t.Errorf("stdio MCP child missing configured env EXPLICIT_KEY:\n%s", got)
+	}
+}
+
+// TestHTTPServerRestartRecovers checks a call on a session the server has
+// forgotten, as after its restart, connects again and goes through, both
+// for a plain 404 and for one that carries a JSON-RPC error.
+func TestHTTPServerRestartRecovers(t *testing.T) {
+	for _, body := range []string{"plain", "json-rpc"} {
+		t.Run(body, func(t *testing.T) {
+			var handler atomic.Pointer[http.Handler]
+			var refused atomic.Int32
+			start := func() {
+				h := (&mcpfake.Fake{}).Handler()
+				handler.Store(&h)
+			}
+			start()
+			var known sync.Map // session ids the running server gave out
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				id := r.Header.Get("Mcp-Session-Id")
+				if _, ok := known.Load(id); id != "" && !ok {
+					refused.Add(1)
+					if body == "json-rpc" {
+						b, _ := io.ReadAll(r.Body)
+						var msg struct {
+							ID json.RawMessage `json:"id"`
+						}
+						json.Unmarshal(b, &msg)
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusNotFound)
+						fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32001,"message":"Session not found"}}`, msg.ID)
+						return
+					}
+					http.Error(w, "session not found", http.StatusNotFound)
+					return
+				}
+				rec := &sessionRecorder{ResponseWriter: w, known: &known}
+				(*handler.Load()).ServeHTTP(rec, r)
+			}))
+			defer ts.Close()
+			m := NewManager(map[string]config.MCPServer{"remote": {URL: ts.URL}}, nil)
+			defer m.Close()
+			ctx := context.Background()
+			if _, err := m.Call(ctx, "remote", "echo", map[string]any{"text": "up"}); err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			known.Range(func(any, any) bool { n++; return true })
+			if n == 0 {
+				t.Fatal("the fake gave no session id, so this tests nothing")
+			}
+			for i := 0; i < 2; i++ {
+				known.Clear()
+				start()
+				res, err := m.Call(ctx, "remote", "echo", map[string]any{"text": "back"})
+				if err != nil || res.Text != "back" {
+					t.Fatalf("after restart %d: %+v, %v", i+1, res, err)
+				}
+			}
+			if refused.Load() == 0 {
+				t.Error("the server refused no request")
+			}
+		})
+	}
+}
+
+// TestHTTPNotFoundRetriesOnce checks a server that answers every call 404
+// is tried twice, not forever.
+func TestHTTPNotFoundRetriesOnce(t *testing.T) {
+	fake := (&mcpfake.Fake{}).Handler()
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), `"tools/call"`) {
+			calls.Add(1)
+			http.Error(w, "gone", http.StatusNotFound)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		fake.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+	m := NewManager(map[string]config.MCPServer{"remote": {URL: ts.URL}}, nil)
+	defer m.Close()
+	if _, err := m.Call(context.Background(), "remote", "echo", map[string]any{"text": "x"}); err == nil {
+		t.Error("the call worked")
+	}
+	if n := calls.Load(); n != 2 {
+		t.Errorf("%d calls, want 2", n)
+	}
+}
+
+type sessionRecorder struct {
+	http.ResponseWriter
+	known *sync.Map
+}
+
+func (r *sessionRecorder) WriteHeader(code int) {
+	if id := r.Header().Get("Mcp-Session-Id"); id != "" {
+		r.known.Store(id, true)
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *sessionRecorder) Flush() { r.ResponseWriter.(http.Flusher).Flush() }
+
+func (r *sessionRecorder) Write(b []byte) (int, error) {
+	if id := r.Header().Get("Mcp-Session-Id"); id != "" {
+		r.known.Store(id, true)
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+// TestHeadersNeedTheServersScheme checks an https server's headers are not
+// sent in the clear when it redirects to http on the same host.
+func TestHeadersNeedTheServersScheme(t *testing.T) {
+	var got string
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Key")
+	}))
+	defer plain.Close()
+	c := &conn{name: "s", cfg: config.MCPServer{URL: strings.Replace(plain.URL, "http://", "HTTPS://", 1), Headers: map[string]string{"X-Key": "k"}}}
+	tr, err := c.httpTransport(secrets.FromEnv(nil).Get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := tr.(*sdk.StreamableClientTransport).HTTPClient
+	resp, err := client.Get(plain.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got != "" {
+		t.Errorf("the header was sent over plain http: %q", got)
+	}
+}
+
+// TestSecretChangeLetsCallsFinish checks a changed secret starts a new
+// server for new calls and leaves the old one until its calls are done.
+func TestSecretChangeLetsCallsFinish(t *testing.T) {
+	srv, log := stdioServer(t)
+	srv.Env = map[string]string{"KEY": "${secrets.key}"}
+	m := NewManager(map[string]config.MCPServer{"s": srv}, secrets.Map{"key": "one"})
+	ctx := context.Background()
+	if _, err := m.Call(ctx, "s", "echo", map[string]any{"text": "up"}); err != nil {
+		t.Fatal(err)
+	}
+	long := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			_, err := m.Call(ctx, "s", "sleep", map[string]any{"seconds": 3 + float64(i)})
+			long <- err
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	m.SetSecrets(secrets.Map{"key": "two"})
+	began := time.Now()
+	if _, err := m.Call(ctx, "s", "echo", map[string]any{"text": "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(began); d > 2*time.Second {
+		t.Errorf("the new call waited %s for the old ones", d)
+	}
+	pids := logged(t, log, "start")
+	if len(pids) != 2 {
+		t.Fatalf("started %v, want two servers", pids)
+	}
+	if err := <-long; err != nil {
+		t.Errorf("a call in progress failed: %v", err)
+	}
+	if !alive(pids[0]) {
+		t.Error("the old server stopped before its last call was done")
+	}
+	if err := <-long; err != nil {
+		t.Errorf("a call in progress failed: %v", err)
+	}
+	for end := time.Now().Add(5 * time.Second); alive(pids[0]); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the old server is still running after its calls are done")
+		}
+	}
+	if !alive(pids[1]) {
+		t.Error("the new server stopped too")
+	}
+	m.Close()
+	assertGone(t, log)
+}
+
+// TestCloseStopsRetiredServers checks Close also stops a server kept only
+// for the calls still on it.
+func TestCloseStopsRetiredServers(t *testing.T) {
+	srv, log := stdioServer(t)
+	srv.Env = map[string]string{"KEY": "${secrets.key}"}
+	m := NewManager(map[string]config.MCPServer{"s": srv}, secrets.Map{"key": "one"})
+	long := make(chan struct{})
+	go func() {
+		m.Call(context.Background(), "s", "sleep", map[string]any{"seconds": 30})
+		close(long)
+	}()
+	time.Sleep(700 * time.Millisecond)
+	m.SetSecrets(secrets.Map{"key": "two"})
+	if _, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "new"}); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	assertGone(t, log)
+	select {
+	case <-long:
+	case <-time.After(5 * time.Second):
+		t.Error("the call on the old server never returned")
 	}
 }

@@ -146,8 +146,14 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 			},
 		)
 	}
-	srv := &http.Server{Handler: newMux(svc, c.Env.Version, ui, mcpHandler), ReadHeaderTimeout: 10 * time.Second}
+	srv := newHTTPServer(newMux(svc, c.Env.Version, ui, mcpHandler))
 	svc.Start()
+	pruneCtx, stopPruning := context.WithCancel(context.Background())
+	pruned := make(chan struct{})
+	go func() {
+		defer close(pruned)
+		keepPruned(pruneCtx, db, cfg.Retention, log)
+	}()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	h := svc.Health()
@@ -181,9 +187,11 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stopPruning()
 	srv.Shutdown(ctx) // no new webhooks; those being read finish
 	cancel()
 	svc.Stop(cfg.Grace())
+	<-pruned
 	m.Close()
 	log.Log("stopped")
 	return code
@@ -220,8 +228,9 @@ const (
 // protect every page whatever the address, and so does a password when
 // there is no account, since a tunnel or a proxy on this machine reaches a
 // loopback address for the whole internet. With neither the UI is open
-// only when serve listens on loopback and no proxy is trusted; otherwise
-// problem is the message that stops serve from starting.
+// only when serve listens on loopback and no proxy is trusted (and the UI
+// then refuses requests that did not come straight from this machine, as
+// web.New does for any open UI); otherwise problem is the message that stops serve from starting.
 func webAccess(addr net.Addr, password string, trustProxy bool, accounts int, retired bool) (mode, problem string) {
 	if accounts > 0 || retired {
 		return webAccounts, ""
@@ -254,6 +263,18 @@ func webAccessLabel(mode string) string {
 func isLoopback(a net.Addr) bool {
 	t, ok := a.(*net.TCPAddr)
 	return ok && t.IP.IsLoopback()
+}
+
+// newHTTPServer is serve's HTTP server, with limits on how long a slow or
+// idle client may hold a connection.
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 }
 
 // newMux is serve's one router: the webhooks, /mcp and /healthz, outside the

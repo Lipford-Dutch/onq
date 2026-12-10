@@ -193,6 +193,7 @@ onq validate [<workflow>] [--online]   check one or every workflow; --online ask
 onq list [--json]               list workflows and their triggers
 onq run <workflow> [--payload <file>]   fire by hand
 onq runs [<workflow>] [--json]  list runs
+onq runs prune [--older-than <age>] [--keep <n>]   delete old runs
 onq show <run-id> [--json]      one run and its steps
 onq rerun <run-id>
 onq secrets set|list|rm <name>
@@ -283,9 +284,9 @@ The maintainers' decisions. None is open.
 
 6. **Workflow format details, decided on 2026-11-30** (M1, within the rules of §2):
    - Each trigger is a map, never a shorthand string: `webhook: {path, secret}`,
-     `schedule: {cron, timezone}`, `poll: {url, headers, every, items}`. In
+     `schedule: {cron, timezone}`, `poll: {url, headers, every, items, key}`. In
      `on`, only `poll.url` and `poll.headers` may use an expression (secrets
-     only), and `poll.items` (the name `response` only).
+     only), `poll.items` (the name `response` only) and `poll.key` (`item` only).
    - Stopping a run early is a step kind, `stop: <reason>`, combined with `if`.
      It sits in the registry like any kind; the engine sees only the
      `steps.ErrStop` it returns.
@@ -376,8 +377,8 @@ The maintainers' decisions. None is open.
    - A webhook answers 202 with `{"run_id", "status"}` at once, `status`
      being `running`, `queued` or `skipped`: the run is stored as `running`
      when it fires, so a queued firing has its id too.
-   - A poll item is "seen" by the SHA-256 of its JSON with sorted keys; no
-     key expression. The first poll records and fires nothing. An item is
+   - A poll item is "seen" by the SHA-256 of its JSON with sorted keys, or
+     since #44 of what the workflow's `key` expression gives for it. The first poll records and fires nothing. An item is
      marked seen only once its run is fired.
    - Schedule days follow cron: when day of month and day of week are both
      set, either matches. A time a daylight-saving change skips does not
@@ -405,7 +406,8 @@ The maintainers' decisions. None is open.
      that was not a secret when it was written.
    - State changes are POST forms with a same-origin check
      (`http.CrossOriginProtection`) and a double-submit token cookie
-     (`HttpOnly`, `SameSite=Strict`); neither needs JavaScript. Every response
+     (`HttpOnly`, `SameSite=Lax`, so a link from another site does not
+     replace it under open forms); neither needs JavaScript. Every response
      carries a Content-Security-Policy that allows this origin's stylesheet
      and fonts and nothing else, and no script.
    - Static files are served under a hash of their content, cached for a year.

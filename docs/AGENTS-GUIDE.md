@@ -157,7 +157,9 @@ test by editing `3.0` to `40.0`, run, then put it back.
 ### "Tell me when a new release of cli/cli comes out"
 
 A poll: the first poll records what is there and fires nothing, so test the
-steps with a made-up item.
+steps with a made-up item. `key` names what makes an item the same one:
+without it, a change anywhere in a release (its download counts, here)
+would count as a new release.
 
 <!-- workflow -->
 ```yaml
@@ -169,6 +171,7 @@ on:
       Accept: application/vnd.github+json
     every: 30m
     items: ${response.body}
+    key: ${item.id}
 steps:
   - name: tell
     http:
@@ -188,8 +191,7 @@ Test with `{"item": {"name": "v1.2.3", "html_url": "https://github.com/cli/cli/r
 - `trigger` and an `http` body are not checked until a run; test with a
   payload shaped like the real one.
 - A shell variable is `$VAR` or `$${VAR}`; a bare `${...}` is an OnQ expression.
-- `${trigger...}`, a step's output or a secret inside a `shell` line does not
-  validate: the shell would run it as code. Use `argv`, or put the value in
+- A `${...}` of any kind inside a `shell` line does not validate: the shell would run it as code. Use `argv`, or put the value in
   `env` and read `"$NAME"` in the line.
 - A step that was skipped has no output; do not read it later without the
   same `if`.

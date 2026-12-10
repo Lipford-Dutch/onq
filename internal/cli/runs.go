@@ -66,8 +66,13 @@ func (c *Context) openHistory() (*store.DB, int) {
 	return db, exit.OK
 }
 
-// runRuns lists runs, newest first.
+// runRuns lists runs, newest first, or with prune as its first word
+// deletes old ones.
 func runRuns(c *Context) int {
+	if len(c.Args) > 0 && c.Args[0] == "prune" {
+		c.Args = c.Args[1:]
+		return runPrune(c)
+	}
 	limit := 20
 	args, err := c.Parse("runs", func(fs *flag.FlagSet) {
 		fs.IntVar(&limit, "limit", limit, "show at most this many runs")

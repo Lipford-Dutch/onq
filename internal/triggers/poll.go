@@ -65,11 +65,23 @@ func (s *Service) pollOnce(ctx context.Context, wf *workflow.Workflow) (int, err
 	}
 	byHash := map[string]any{}
 	hashes := make([]string, len(items))
-	for i, item := range items {
-		hashes[i] = itemHash(item)
-		byHash[hashes[i]] = item
+	keySrc := ""
+	if t.Key != nil {
+		keySrc, _ = t.Key.Value.(string)
 	}
-	fresh, err := s.opts.DB.PollSeen(wf.Slug, hashes, s.clock.Now())
+	for i, item := range items {
+		id := item
+		if t.Key != nil {
+			if id, err = itemKey(ctx, t.Key, item); err != nil {
+				return 0, fmt.Errorf("key: item %d: %v", i+1, err)
+			}
+		}
+		hashes[i] = itemHash(id)
+		if _, dup := byHash[hashes[i]]; !dup {
+			byHash[hashes[i]] = item
+		}
+	}
+	fresh, err := s.opts.DB.PollSeen(wf.Slug, keySrc, hashes, s.clock.Now())
 	if err != nil {
 		return 0, fmt.Errorf("history: %v", err)
 	}
@@ -94,8 +106,25 @@ func (s *Service) pollOnce(ctx context.Context, wf *workflow.Workflow) (int, err
 	return fired, nil
 }
 
-// itemHash is how a poll knows an item: the SHA-256 of its JSON, with map
-// keys sorted. An item that changes in any way is a new item.
+// itemKey is what a workflow's key expression gives for an item. An item
+// without one is an error: every such item would otherwise count as the same.
+func itemKey(ctx context.Context, key *steps.Node, item any) (any, error) {
+	v, err := workflow.Resolve(ctx, key, workflow.Vars{Item: item})
+	if err != nil {
+		return nil, err
+	}
+	switch v.(type) {
+	case string, int64, float64, bool:
+		return v, nil
+	case nil:
+		return nil, errors.New("gave null; a key must tell one item from another")
+	}
+	return nil, fmt.Errorf("gave %T; a key must be text, a number or true or false", v)
+}
+
+// itemHash is how a poll knows an item: the SHA-256 of the JSON, with map
+// keys sorted, of its key, or of the whole item when the workflow sets no
+// key, so that an item that changes in any way is a new item.
 func itemHash(item any) string {
 	b, err := steps.MarshalJSON(item)
 	if err != nil {

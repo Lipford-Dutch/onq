@@ -228,7 +228,7 @@ func (p *parser) trigger(on *steps.Node) {
 	case Poll:
 		p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
 			"url": {Type: steps.Text, Required: true}, "headers": {Type: steps.TextMap},
-			"every": {Type: steps.Text, Required: true}, "items": {Type: steps.Any, Required: true},
+			"every": {Type: steps.Text, Required: true}, "items": {Type: steps.Any, Required: true}, "key": {Type: steps.Any},
 		}), "")
 		if n.Kind != steps.MapNode {
 			return
@@ -262,6 +262,17 @@ func (p *parser) trigger(on *steps.Node) {
 				p.add("", field+".items", it.Line, "must give a list, not %s", typ.Word())
 			}
 			t.Items = it
+		}
+		if k, ok := n.Map["key"]; ok {
+			p.expressions("", field+".key", k, &scope{roots: []string{"item"}, self: -1, secrets: p.store})
+			if _, broken := k.Expr.(brokenExpr); broken {
+				// already reported
+			} else if t, _ := k.Expr.(*Template); t == nil {
+				p.add("", field+".key", k.Line, "must be an expression that tells one item from another, like ${item.id}")
+			} else if typ := k.ExprType; typ == steps.Map || typ == steps.List || typ == steps.Null {
+				p.add("", field+".key", k.Line, "must give text, a number or true or false, not %s", typ.Word())
+			}
+			t.Key = k
 		}
 	}
 }
@@ -511,6 +522,9 @@ func (p *parser) expressions(label, field string, n *steps.Node, sc *scope) {
 
 // brokenExpr marks a string whose expression did not compile.
 type brokenExpr struct{}
+
+// Broken tells a step kind the mistake has been reported already.
+func (brokenExpr) Broken() {}
 
 func contains(list []string, s string) bool {
 	for _, e := range list {

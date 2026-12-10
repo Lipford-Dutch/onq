@@ -67,6 +67,7 @@ may use an expression except where the table says so. Whatever the trigger,
 | | `headers` | no | A map of header name to text. May use `secrets`. |
 | | `every` | yes | How often to fetch, a duration of at least `10s`. |
 | | `items` | yes | One expression that picks a list out of the response, like `${response.body.items}`. `response` has `status`, `headers`, `body` and `ok`, as an `http` step's output. Each item OnQ has not seen before starts one run. |
+| | `key` | no | An expression that tells one item from another, like `${item.id}`; it may use only `item`, and must give text, a number or true or false. Two items with the same key count as one. Default: the whole item, so that any change to it makes it new. See Polls below. |
 
 A schedule fires at each minute its line matches, as a clock in its time
 zone reads. When both day of month and day of week are set (neither starts
@@ -98,7 +99,7 @@ exactly that. It answers at once, without waiting for the run:
 | `404` | No workflow listens on the path. |
 | `405` | The path is known but the method is not `POST`. |
 | `413` | The body is over 1 MiB. |
-| `429` | The workflow has as much waiting or going as it may (`max_queue` in `config.yaml`; see Overlap and catch-up). Nothing is stored; the `Retry-After` header says how many seconds to wait before sending again. |
+| `429` | The workflow has as much waiting or going as it may (`max_queue` in `config.yaml`; see Overlap and catch-up), or the path got too many requests: more than 300 at once, or 10 a second after that. Nothing is stored; the `Retry-After` header says how many seconds to wait before sending again. |
 
 ```text
 curl -X POST http://127.0.0.1:8377/hooks/new-lead \
@@ -116,7 +117,10 @@ tunnel) so it is not sent in the clear.
 A poll fetches `url` when `onq serve` starts and then every `every`, picks
 the list with `items`, and starts one run for each item it has not seen
 before, in list order. An item is known by a hash of its JSON with map
-keys sorted, so an item that changes in any way counts as new. The history
+keys sorted, so an item that changes in any way counts as new. Where an
+item holds something that changes by itself, such as a download count, set
+`key` to the part that does not: `key: ${item.id}` starts one run per id,
+whatever else changes. The history
 keeps the hashes, never the items: the 1,000 most recently seen for each
 workflow, or every item of the latest response when it held more.
 
@@ -131,7 +135,9 @@ workflow, or every item of the latest response when it held more.
   is not marked seen: the next poll offers it again. Nothing is stored
   for it.
 - The record is by workflow slug: editing the file keeps it, renaming the
-  file starts again with a first poll.
+  file starts again with a first poll. Adding, changing or removing `key`
+  does too. An item whose `key` cannot be read, or is null, fails the
+  whole poll like a fetch that fails.
 
 ### Overlap and catch-up
 
@@ -231,8 +237,7 @@ shell: echo "$${S%%/*} $S"     # the shell sees: echo "${S%%/*} $S"
 
 A value in a `shell` line becomes part of the line, so the shell reads it
 as code: a webhook body of `"; id; "` would run `id`. So `onq validate`
-refuses a `shell` line that holds a `${...}` reading `trigger`, `steps`,
-`response` or `secrets`. Pass the value through `env` and let the shell
+refuses a `shell` line that holds any `${...}`. Pass the value through `env` and let the shell
 read the variable, quoted:
 
 ```text
@@ -554,6 +559,30 @@ process running it, and a run still `running` whose process no longer
 exists is failed. If the system has since given that id to another process,
 the run stays `running` until that process ends.
 
+Every run is kept until you delete it. `onq runs prune` deletes runs, with
+their steps:
+
+```text
+onq runs prune --older-than 30d    runs that started over 30 days ago (or 12h, 90m)
+onq runs prune --keep 500          all but the newest 500 of each workflow
+onq runs prune                     what retention in config.yaml says
+```
+
+With both flags a run past either limit goes. To have `onq serve` do it,
+when it starts and then every hour, set `retention` in `config.yaml`; with
+neither key set, which is the default, it deletes nothing:
+
+```text
+retention:
+  max_age: 90d                  # or a duration like 12h
+  max_runs_per_workflow: 1000
+```
+
+Three kinds of run are always kept, whatever the limits: one still
+`running`, the newest run of all, and each workflow's newest scheduled
+run, which `catch_up` counts from. The space is used again by later runs;
+the file itself does not shrink.
+
 In `--json`, times are RFC 3339 in UTC and durations are `duration_ms`;
 text output shows local time.
 
@@ -604,6 +633,7 @@ time=2026-11-30T09:00:00.470Z event=finished workflow=new-lead run=12 status=ok 
 | `max_runs` | `8` | How many runs execute at once, across every workflow; more wait their turn. |
 | `max_queue` | `100` | How many firings of one workflow may wait with `overlap: queue`. It also bounds `overlap: skip` and `overlap: allow` for webhooks (see Overlap and catch-up). |
 | `shutdown_grace` | `30s` | How long running steps get to finish when `serve` is stopped. |
+| `retention` | keep every run | `max_age` and `max_runs_per_workflow`: which runs `serve` deletes from the history. See Run history. |
 | `trust_proxy` | `false` | Set it when a proxy or tunnel in front of `serve` sets `X-Forwarded-Proto` and `X-Forwarded-For`: the web UI then marks its cookies `Secure` when the proxy says the browser used HTTPS, and counts wrong passwords by the last address in `X-Forwarded-For`, the one the proxy wrote. It needs `web_password`: `serve` refuses to start with `trust_proxy` and no password. |
 
 ### The web UI and its password
@@ -624,7 +654,9 @@ Who may open it follows one rule:
   does not mean only this machine.
 - **No password, `serve` on a loopback address** (`127.0.0.1`, `::1`,
   `localhost`) **and no `trust_proxy`**: no login; only this machine can
-  reach it.
+  reach it. A request whose `Host` is not `localhost`, `127.0.0.1` or
+  `[::1]`, or that carries a `Forwarded` or `X-Forwarded-*` header, came
+  through a proxy, a tunnel or a web page's trick, and is refused with 403.
 - **No password and any other address, or `trust_proxy: true`**: `serve`
   refuses to start and says how to set one.
 

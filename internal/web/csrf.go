@@ -10,7 +10,9 @@ import (
 
 // csrfCookie holds the token that every form repeats (a double-submit
 // token). A form from another site cannot read the cookie, so it cannot
-// repeat it.
+// repeat it. It is SameSite=Lax, as the session's cookie is: with Strict, a
+// link from another site would arrive without it, and the new token that
+// page set would refuse every form already open in another tab.
 const csrfCookie = "onq_csrf"
 
 // csrfField is the form field that repeats the cookie.
@@ -26,7 +28,7 @@ func (s *server) token(w http.ResponseWriter, r *http.Request) string {
 	t := base64.RawURLEncoding.EncodeToString(b)
 	http.SetCookie(w, &http.Cookie{
 		Name: csrfCookie, Value: t, Path: "/",
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.secure(r),
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.secure(r),
 	})
 	return t
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -47,7 +46,7 @@ func (c *Command) Check(cfg *Node) []FieldError {
 	case hasArgv && argv.Kind == ListNode && len(argv.List) == 0:
 		errs = append(errs, errorf("argv", argv.Line, "must name a program to run"))
 	}
-	if hasShell && hasExpression(shell) {
+	if hasShell && shell.Expr != nil && !broken(shell) {
 		errs = append(errs, errorf("shell", shell.Line, "a shell line takes no ${...} value: the shell would run it as code. Put the value in env (env: {NAME: ${...}}) and read \"$NAME\" in the line; a shell variable in braces is written $${NAME}"))
 	}
 	if env, ok := cfg.Map["env"]; ok && env.Kind == MapNode {
@@ -60,15 +59,11 @@ func (c *Command) Check(cfg *Node) []FieldError {
 	return errs
 }
 
-// runValue finds a ${...} that reads a run's values: the trigger, a step's
-// output, a response or a secret.
-var runValue = regexp.MustCompile(`\$\{[^}]*\b(trigger|steps|response|secrets)\b`)
-
-// hasExpression reports whether a scalar as written holds such a ${...};
-// $${ is a literal ${, which the shell reads itself.
-func hasExpression(n *Node) bool {
-	text, ok := n.Value.(string)
-	return ok && n.Kind == ScalarNode && runValue.MatchString(strings.ReplaceAll(text, "$${", ""))
+// broken reports whether n's expression did not compile, which is an error
+// of its own already.
+func broken(n *Node) bool {
+	_, ok := n.Expr.(interface{ Broken() })
+	return ok
 }
 
 func validEnvName(s string) bool {

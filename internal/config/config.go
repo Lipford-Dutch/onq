@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	yaml "go.yaml.in/yaml/v4"
@@ -29,10 +31,44 @@ type Config struct {
 	MaxQueue      int    `yaml:"max_queue"`      // how many firings of one workflow may wait
 	ShutdownGrace string `yaml:"shutdown_grace"` // how long running steps get to finish on stop
 
+	Retention Retention `yaml:"retention"` // which runs serve deletes from the history
+
 	// M5: the web UI. Set only when a reverse proxy in front of serve sets
 	// X-Forwarded-Proto and X-Forwarded-For; serve then trusts them.
 	TrustProxy bool   `yaml:"trust_proxy"`
 	DocsURL    string `yaml:"docs_url"` // M7: where Docs in the web UI opens
+}
+
+// Retention is how much run history to keep. Zero values keep every run.
+type Retention struct {
+	MaxAge  string `yaml:"max_age"`               // runs that started longer ago are deleted
+	MaxRuns int    `yaml:"max_runs_per_workflow"` // of each workflow, only this many of the newest are kept
+}
+
+// Age is max_age; 0 when it is not set.
+func (r Retention) Age() time.Duration {
+	d, _ := ParseAge(r.MaxAge)
+	return d
+}
+
+// On reports whether any run is to be deleted.
+func (r Retention) On() bool { return r.Age() > 0 || r.MaxRuns > 0 }
+
+// ParseAge reads how old a run may be: days like 30d, or a duration like
+// 12h or 90m.
+func ParseAge(s string) (time.Duration, error) {
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		days, err := strconv.Atoi(n)
+		if err != nil || days < 1 || days > 36500 {
+			return 0, fmt.Errorf("%q is not a number of days; write it like 30d", s)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%q is not an age; write it like 30d or 12h", s)
+	}
+	return d, nil
 }
 
 // Load reads dir/config.yaml. A missing file is the default config.
@@ -82,6 +118,14 @@ func (c *Config) checkServe() error {
 		if d, err := time.ParseDuration(c.ShutdownGrace); err != nil || d < 0 {
 			return fmt.Errorf("shutdown_grace: %q is not a duration; write it like 30s or 2m", c.ShutdownGrace)
 		}
+	}
+	if c.Retention.MaxAge != "" {
+		if _, err := ParseAge(c.Retention.MaxAge); err != nil {
+			return fmt.Errorf("retention.max_age: %v", err)
+		}
+	}
+	if c.Retention.MaxRuns < 0 {
+		return fmt.Errorf("retention.max_runs_per_workflow: must be 1 or more")
 	}
 	if c.DocsURL != "" {
 		u, err := url.Parse(c.DocsURL)

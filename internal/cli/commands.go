@@ -11,7 +11,7 @@ var specs = []spec{
 	{"validate", "validate [<workflow>] [--online]", "check one or every workflow"},
 	{"list", "list [--json]", "list workflows and their triggers"},
 	{"run", "run <workflow> [--payload <file>]", "fire a workflow by hand"},
-	{"runs", "runs [<workflow>] [--limit <n>] [--json]", "list runs, newest first"},
+	{"runs", "runs [<workflow>] [--limit <n>] | prune", "list runs, newest first, or delete old ones"},
 	{"show", "show <run-id> [--json]", "show one run and its steps"},
 	{"rerun", "rerun <run-id>", "run a run again with its stored payload"},
 	{"secrets", "secrets set|list|rm <name>", "manage named secrets"},
