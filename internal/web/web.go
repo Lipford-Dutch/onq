@@ -15,6 +15,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/lockout"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
 	"github.com/Lipford-Dutch/onq/internal/users"
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
@@ -110,6 +111,8 @@ type Options struct {
 	// no account the UI behaves as it did before accounts: Password, or
 	// open. Nil means no accounts and no Users page to make one.
 	Users Accounts
+	// Tokens, when set, enables managing scoped API/agent tokens on /tokens.
+	Tokens *tokens.Live
 	// Password, when set and there is no account, puts every page behind
 	// one shared login with the admin role. serve sets it from the secret
 	// web_password.

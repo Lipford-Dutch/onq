@@ -84,6 +84,11 @@ func runRuns(c *Context) int {
 	if len(args) == 1 {
 		slug = args[0]
 	}
+	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
+		return code
+	} else if isRemote {
+		return c.remoteRuns(rc, slug, limit)
+	}
 	db, code := c.openHistory()
 	if code != exit.OK {
 		return code
@@ -191,6 +196,11 @@ func runShow(c *Context) int {
 	args, err := c.Parse("show", nil)
 	if err != nil || len(args) != 1 {
 		return usage(c, "show <run-id> [--json]")
+	}
+	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
+		return code
+	} else if isRemote {
+		return c.remoteShow(rc, strings.TrimPrefix(args[0], "#"))
 	}
 	run, code := c.getRun(args[0])
 	if code != exit.OK {

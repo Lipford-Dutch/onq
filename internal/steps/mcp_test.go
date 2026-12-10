@@ -36,6 +36,8 @@ func TestMCPRun(t *testing.T) {
 			map[string]any{"content": []any{map[string]any{"type": "text", "text": `{"n":3,"double":6}`}}, "text": `{"n":3,"double":6}`, "structured": map[string]any{"n": int64(3), "double": int64(6)}, "is_error": false}, ""},
 		{"tool error", map[string]any{"server": "fake", "tool": "fail"},
 			map[string]any{"content": []any{map[string]any{"type": "text", "text": "the tool failed on purpose"}}, "text": "the tool failed on purpose", "structured": nil, "is_error": true}, "the tool failed on purpose"},
+		{"tool error allow_failure", map[string]any{"server": "fake", "tool": "fail", "allow_failure": true},
+			map[string]any{"content": []any{map[string]any{"type": "text", "text": "the tool failed on purpose"}}, "text": "the tool failed on purpose", "structured": nil, "is_error": true}, ""},
 		{"arguments not a map", map[string]any{"server": "fake", "tool": "echo", "arguments": "x"}, nil, "arguments: must be a map, got text"},
 		{"unknown server", map[string]any{"server": "nope", "tool": "echo"}, nil, `MCP server "nope" is not in config.yaml`},
 	}

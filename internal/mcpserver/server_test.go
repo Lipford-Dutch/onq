@@ -114,11 +114,14 @@ func TestAllToolsInProcess(t *testing.T) {
 	})
 	cs := connectInMemory(t, b)
 
-	// Verify all 9 expected tools are advertised.
+	// Verify all 18 expected tools are advertised.
 	wantTools := map[string]bool{
 		"list_workflows": true, "read_workflow": true, "validate_workflow": true,
 		"write_workflow": true, "delete_workflow": true, "run_workflow": true,
 		"list_runs": true, "read_run": true, "rerun": true,
+		"pause_workflow": true, "resume_workflow": true, "cancel_run": true,
+		"test_trigger": true, "list_secrets": true, "list_mcp_servers": true,
+		"list_mcp_tools": true, "list_agents": true, "get_health": true,
 	}
 	gotTools := map[string]bool{}
 	for tool, err := range cs.Tools(context.Background(), nil) {

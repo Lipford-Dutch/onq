@@ -1,0 +1,387 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
+	"github.com/Lipford-Dutch/onq/internal/triggers"
+	"github.com/Lipford-Dutch/onq/internal/workflow"
+)
+
+type runSummary struct {
+	ID         int64   `json:"id"`
+	Workflow   string  `json:"workflow"`
+	Trigger    string  `json:"trigger"`
+	Status     string  `json:"status"`
+	Started    string  `json:"started"`
+	Finished   *string `json:"finished"`
+	DurationMS *int64  `json:"duration_ms"`
+	Error      string  `json:"error"`
+	RerunOf    *int64  `json:"rerun_of"`
+	FiredBy    string  `json:"fired_by,omitempty"`
+}
+
+type attemptSummary struct {
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	Attempt    int    `json:"attempt"`
+	Attempts   int    `json:"attempts"`
+	Stopped    bool   `json:"stopped"`
+	Started    string `json:"started"`
+	DurationMS int64  `json:"duration_ms"`
+	Input      any    `json:"input,omitempty"`
+	Output     any    `json:"output,omitempty"`
+	Error      string `json:"error"`
+}
+
+type runDetail struct {
+	runSummary
+	Payload any              `json:"payload,omitempty"`
+	Steps   []attemptSummary `json:"steps"`
+}
+
+func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
+	q := r.URL.Query()
+	wf := q.Get("workflow")
+	if wf != "" && !p.AllowsWorkflow(wf) {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, wf), nil)
+		return
+	}
+	status := q.Get("status")
+	if status != "" && !validRunStatus(status) {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid status",
+			fmt.Sprintf("unknown status %q; use queued, running, ok, failed or skipped", status), nil)
+		return
+	}
+	cursorRaw := q.Get("cursor")
+	if cursorRaw == "" {
+		cursorRaw = q.Get("before")
+	}
+	before, err := parseCursorInt64(cursorRaw)
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid cursor", err.Error(), nil)
+		return
+	}
+	limit := parseLimit(r, 20, 100)
+	runs, err := h.opts.DB.List(store.Filter{
+		Workflow: wf,
+		Status:   status,
+		FiredBy:  q.Get("fired_by"),
+		Before:   before,
+		Limit:    limit + 1,
+	})
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to list runs", err.Error(), nil)
+		return
+	}
+	red := h.redactor()
+	filtered := make([]runSummary, 0, min(len(runs), limit))
+	hasMore := false
+	for _, run := range runs {
+		if !p.AllowsWorkflow(run.Workflow) {
+			continue
+		}
+		if len(filtered) == limit {
+			hasMore = true
+			break
+		}
+		filtered = append(filtered, formatRunSummary(run, red))
+	}
+	var nextCursor string
+	if hasMore && len(filtered) > 0 {
+		nextCursor = strconv.FormatInt(filtered[len(filtered)-1].ID, 10)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runs":        filtered,
+		"next_cursor": nextCursor,
+		"has_more":    hasMore,
+	})
+}
+
+func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid run id", "run id must be a positive integer", nil)
+		return
+	}
+	run, err := h.opts.DB.Get(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Run not found", fmt.Sprintf("no run %d", id), nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to read run", err.Error(), nil)
+		return
+	}
+	if !p.AllowsWorkflow(run.Workflow) {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, run.Workflow), nil)
+		return
+	}
+	includeIO := true
+	if raw := r.URL.Query().Get("include_io"); raw != "" {
+		if b, err := strconv.ParseBool(raw); err == nil {
+			includeIO = b
+		}
+	}
+	writeJSON(w, http.StatusOK, formatRunDetail(run, h.redactor(), includeIO))
+}
+
+func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid run id", "run id must be a positive integer", nil)
+		return
+	}
+	old, err := h.opts.DB.Get(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Run not found", fmt.Sprintf("no run %d", id), nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to read run", err.Error(), nil)
+		return
+	}
+	if !p.AllowsWorkflow(old.Workflow) {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to run workflow %q", p.Name, old.Workflow), nil)
+		return
+	}
+	var body struct {
+		Wait          bool `json:"wait"`
+		WaitTimeoutMS int  `json:"wait_timeout_ms"`
+	}
+	if err := h.decodeBody(r, &body); err != nil {
+		writeProblem(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON", err.Error(), nil)
+		return
+	}
+
+	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	idemScope := fmt.Sprintf("rerun:%d", id)
+	idemFP := store.Fingerprint(idemScope, map[string]any{"run_id": id})
+	if idemKey != "" && h.opts.DB != nil {
+		rec, err := h.opts.DB.GetIdempotency(idemScope, idemKey, h.opts.Now())
+		if err != nil {
+			writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Idempotency lookup failed", err.Error(), nil)
+			return
+		}
+		if rec != nil {
+			if rec.Fingerprint != idemFP {
+				writeProblem(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency key conflict",
+					"Idempotency-Key was already used with a different request", nil)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Idempotency-Replayed", "true")
+			w.WriteHeader(rec.Status)
+			_, _ = w.Write([]byte(rec.Response))
+			return
+		}
+	}
+
+	var target *workflow.Workflow
+	for _, l := range h.opts.Service.Loaded() {
+		if workflow.Slug(l.File) == old.Workflow {
+			if l.Workflow == nil {
+				writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Workflow is invalid", strings.Join(l.Invalid, "\n"), l.Invalid)
+				return
+			}
+			target = l.Workflow
+			break
+		}
+	}
+	if target == nil {
+		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Workflow not found", fmt.Sprintf("no workflow %q", old.Workflow), nil)
+		return
+	}
+
+	fired, err := h.opts.Service.Runner().FireMeta(target, store.Meta{
+		Trigger: TriggerAPI,
+		RerunOf: old.ID,
+		FiredBy: p.FiredBy(),
+	}, old.Payload)
+	if err != nil {
+		if errors.Is(err, triggers.ErrStopping) {
+			writeProblem(w, http.StatusServiceUnavailable, "STOPPING", "Server is stopping", err.Error(), nil)
+			return
+		}
+		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to start rerun", err.Error(), nil)
+		return
+	}
+
+	status := http.StatusAccepted
+	resp := map[string]any{
+		"run_id":   fired.ID,
+		"workflow": old.Workflow,
+		"status":   fired.Status,
+		"rerun_of": old.ID,
+	}
+	if body.Wait {
+		if rc := http.NewResponseController(w); rc != nil {
+			_ = rc.SetWriteDeadline(time.Time{})
+		}
+		run, completed := h.waitForRun(r.Context(), fired.ID, body.WaitTimeoutMS)
+		if run != nil {
+			red := h.redactor()
+			resp["status"] = run.Status
+			resp["error"] = red.String(run.Error)
+			resp["completed"] = completed
+			if completed {
+				status = http.StatusOK
+				resp["run"] = formatRunDetail(run, red, true)
+			}
+		}
+	}
+
+	if idemKey != "" && h.opts.DB != nil {
+		if b, err := json.Marshal(resp); err == nil {
+			_ = h.opts.DB.PutIdempotency(store.IdempotencyRecord{
+				Scope:       idemScope,
+				Key:         idemKey,
+				Fingerprint: idemFP,
+				Status:      status,
+				Response:    string(b),
+				CreatedAt:   h.opts.Now(),
+			})
+		}
+	}
+	writeJSON(w, status, resp)
+}
+
+func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid run id", "run id must be a positive integer", nil)
+		return
+	}
+	run, err := h.opts.DB.Get(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Run not found", fmt.Sprintf("no run %d", id), nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to read run", err.Error(), nil)
+		return
+	}
+	if !p.AllowsWorkflow(run.Workflow) {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to cancel runs of %q", p.Name, run.Workflow), nil)
+		return
+	}
+	cancelled := h.opts.Service.Runner().Cancel(id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run_id":    id,
+		"cancelled": cancelled,
+	})
+}
+
+func (h *Handler) waitForRun(ctx context.Context, runID int64, timeoutMS int) (*store.Run, bool) {
+	timeout := 30 * time.Second
+	if timeoutMS > 0 {
+		timeout = min(time.Duration(timeoutMS)*time.Millisecond, 5*time.Minute)
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ch, unsub := h.opts.DB.SubscribeEvents()
+	defer unsub()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		run, err := h.opts.DB.Get(runID)
+		if err == nil && run.Status != out.Running && run.Status != out.Queued {
+			return run, true
+		}
+		select {
+		case <-ctx.Done():
+			return run, false
+		case <-deadline.C:
+			return run, false
+		case <-ch:
+		case <-ticker.C:
+		}
+	}
+}
+
+func validRunStatus(s string) bool {
+	switch s {
+	case out.Queued, out.Running, out.OK, out.Failed, out.Skipped:
+		return true
+	}
+	return false
+}
+
+func utcTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func formatRunSummary(r store.Run, red *secrets.Redactor) runSummary {
+	errText := r.Error
+	if red != nil {
+		errText = red.String(errText)
+	}
+	s := runSummary{
+		ID:       r.ID,
+		Workflow: r.Workflow,
+		Trigger:  r.Trigger,
+		Status:   r.Status,
+		Started:  utcTime(r.Started),
+		Error:    errText,
+		FiredBy:  r.FiredBy,
+	}
+	if !r.Finished.IsZero() {
+		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
+		s.Finished, s.DurationMS = &f, &ms
+	}
+	if r.RerunOf != 0 {
+		s.RerunOf = &r.RerunOf
+	}
+	return s
+}
+
+func formatRunDetail(run *store.Run, red *secrets.Redactor, includeIO bool) runDetail {
+	d := runDetail{
+		runSummary: formatRunSummary(*run, red),
+		Steps:      make([]attemptSummary, 0, len(run.Steps)),
+	}
+	if includeIO {
+		payload := run.Payload
+		if red != nil {
+			payload = red.Value(payload)
+		}
+		d.Payload = payload
+	}
+	for _, a := range run.Steps {
+		errText := a.Error
+		if red != nil {
+			errText = red.String(errText)
+		}
+		as := attemptSummary{
+			Name:       a.Name,
+			Kind:       a.Kind,
+			Status:     a.Status,
+			Attempt:    a.Attempt,
+			Attempts:   a.Attempts,
+			Stopped:    a.Stopped,
+			Started:    utcTime(a.Started),
+			DurationMS: a.Duration.Milliseconds(),
+			Error:      errText,
+		}
+		if includeIO {
+			inVal, outVal := a.Input, a.Output
+			if red != nil {
+				inVal = red.Value(inVal)
+				outVal = red.Value(outVal)
+			}
+			as.Input, as.Output = inVal, outVal
+		}
+		d.Steps = append(d.Steps, as)
+	}
+	return d
+}

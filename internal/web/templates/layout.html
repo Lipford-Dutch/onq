@@ -23,6 +23,7 @@
       <a href="/runs"{{if eq .Nav "runs"}} aria-current="page"{{end}}>Runs</a>
       {{- if .IsAdmin}}
       <a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>Settings</a>
+      <a href="/tokens"{{if eq .Nav "tokens"}} aria-current="page"{{end}}>Tokens</a>
       <a href="/users"{{if eq .Nav "users"}} aria-current="page"{{end}}>Users</a>
       {{- end}}
       <a href="{{.DocsURL}}" target="_blank" rel="noopener noreferrer">Docs{{icon "external-link"}}</a>

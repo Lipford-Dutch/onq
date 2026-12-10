@@ -35,6 +35,11 @@ func runList(c *Context) int {
 	if err != nil || len(args) > 0 {
 		return usage(c, "list [--json]")
 	}
+	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
+		return code
+	} else if isRemote {
+		return c.remoteList(rc)
+	}
 	files, code := c.workflowFiles()
 	if code != exit.OK {
 		return code

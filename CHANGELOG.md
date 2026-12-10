@@ -43,6 +43,23 @@ Added:
   with live `queued` run status and `running` active step status.
 - Failure handling: per-workflow `on_failure:` step lists and a global
   `on: { run: { status: failed } }` trigger (non-recursive).
+- Scoped API and agent bearer tokens (`tokens.yaml`, `onq tokens create|list|revoke`,
+  Web UI `/tokens` with copy-paste onboarding snippets, live-reloaded alongside
+  legacy `mcp_token`), with `token:<name>` attribution in `fired_by`.
+- REST/JSON HTTP API (`/api/v1`): workflows CRUD (`ETag`/`If-Match`), validate,
+  pause/resume, run/rerun (`wait`, `Idempotency-Key`), cancel, pull/SSE `/events`,
+  `/secrets` (names only), `/mcp-servers`, `/agents`, `/tokens`, embedded
+  `/api/v1/openapi.json`, dynamic `/api/v1/skill.md`, and public zero-PII
+  `/llms.txt` and `/.well-known/onq.json`.
+- MCP server parity (18 tools, 5 resources/templates, 2 prompts) shared across
+  stdio and Streamable HTTP with token scope enforcement, plus lockout fix so
+  valid concurrent bursts never trigger 429.
+- Remote-capable `onq` CLI (`--url`/`ONQ_URL`, `ONQ_TOKEN`/`--token-env`,
+  `--profile`) and new `push`, `pull`, `cancel`, `pause`, `resume`, `logs`, and
+  `tokens` commands.
+- `agent` step upgrades (`schema:` JSON Schema validation, `protocol: openai |
+  anthropic | responses`, per-step `model`/`temperature`/`max_tokens`, `usage`
+  output) and `mcp` step upgrades (`allow_failure: true`, `start_timeout`).
 - Signed inbound webhooks (`hmac-sha256` and `standard-webhooks`),
   `trigger.raw_body`, and `application/x-www-form-urlencoded` body parsing
   into `trigger.body`.

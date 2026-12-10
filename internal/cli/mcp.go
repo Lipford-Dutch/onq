@@ -75,6 +75,15 @@ func runMCP(c *Context) int {
 	if len(args) > 2 || args[0] != "list" {
 		return usage(c, line)
 	}
+	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
+		return code
+	} else if isRemote {
+		srv := ""
+		if len(args) == 2 {
+			srv = args[1]
+		}
+		return c.remoteMCPList(rc, srv)
+	}
 	sec, code := c.Secrets()
 	if code != exit.OK {
 		return code

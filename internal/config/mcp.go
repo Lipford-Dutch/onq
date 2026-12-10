@@ -6,17 +6,28 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // MCPServer is one entry under mcp_servers: a program to start and talk to
 // over stdio (Command), or a streamable HTTP endpoint (URL). Every value may
 // refer to a secret as ${secrets.<name>}.
 type MCPServer struct {
-	Command []string          `yaml:"command"` // stdio: the program and its arguments
-	Env     map[string]string `yaml:"env"`     // stdio: added to the environment
-	Dir     string            `yaml:"dir"`     // stdio: working directory
-	URL     string            `yaml:"url"`     // streamable HTTP
-	Headers map[string]string `yaml:"headers"` // streamable HTTP: sent with every request
+	Command      []string          `yaml:"command"`       // stdio: the program and its arguments
+	Env          map[string]string `yaml:"env"`           // stdio: added to the environment
+	Dir          string            `yaml:"dir"`           // stdio: working directory
+	URL          string            `yaml:"url"`           // streamable HTTP
+	Headers      map[string]string `yaml:"headers"`       // streamable HTTP: sent with every request
+	StartTimeout string            `yaml:"start_timeout"` // optional startup timeout (e.g. "60s")
+}
+
+// StartTimeoutDuration returns the parsed start_timeout, or 0 if unset.
+func (s MCPServer) StartTimeoutDuration() time.Duration {
+	if s.StartTimeout == "" {
+		return 0
+	}
+	d, _ := time.ParseDuration(s.StartTimeout)
+	return d
 }
 
 // Transport names how OnQ talks to the server: stdio or http.
@@ -93,6 +104,12 @@ func checkMCPServer(name string, s MCPServer) error {
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				return fmt.Errorf("%s.url: %q is not an http or https URL", at, s.URL)
 			}
+		}
+	}
+	if s.StartTimeout != "" {
+		d, err := time.ParseDuration(s.StartTimeout)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("%s.start_timeout: %q is not a positive duration (e.g. 30s, 2m)", at, s.StartTimeout)
 		}
 	}
 	return nil

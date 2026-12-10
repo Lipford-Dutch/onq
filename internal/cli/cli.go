@@ -30,10 +30,13 @@ type Env struct {
 
 // Context is what a command receives.
 type Context struct {
-	Args     []string // arguments after the command name
-	DataFlag string   // --data, empty when not given
-	JSON     bool     // --json
-	Env      Env
+	Args         []string // arguments after the command name
+	DataFlag     string   // --data, empty when not given
+	JSON         bool     // --json
+	URLFlag      string   // --url, remote OnQ server base URL
+	TokenEnvFlag string   // --token-env, env var name holding bearer token
+	ProfileFlag  string   // --profile, named profile in ~/.config/onq/config.yaml
+	Env          Env
 }
 
 // Out returns the printer for stdout; color follows DESIGN §7.
@@ -107,6 +110,9 @@ func (c *Context) flagSet(name string) *flag.FlagSet {
 	fs.SetOutput(c.Env.Stderr)
 	fs.StringVar(&c.DataFlag, "data", c.DataFlag, "data folder")
 	fs.BoolVar(&c.JSON, "json", c.JSON, "machine-readable output")
+	fs.StringVar(&c.URLFlag, "url", c.URLFlag, "remote OnQ server URL (default: $ONQ_URL)")
+	fs.StringVar(&c.TokenEnvFlag, "token-env", c.TokenEnvFlag, "env var holding bearer token (default: ONQ_TOKEN)")
+	fs.StringVar(&c.ProfileFlag, "profile", c.ProfileFlag, "named connection profile in ~/.config/onq/config.yaml")
 	return fs
 }
 

@@ -18,9 +18,10 @@ func init() { Register("mcp", MCP{}) }
 type MCP struct{}
 
 var mcpFields = map[string]Field{
-	"server":    {Type: Text, Required: true},
-	"tool":      {Type: Text, Required: true},
-	"arguments": {Type: Map},
+	"server":        {Type: Text, Required: true},
+	"tool":          {Type: Text, Required: true},
+	"arguments":     {Type: Map},
+	"allow_failure": {Type: Bool},
 }
 
 // Check validates an mcp step's config: server and tool are written out,
@@ -34,6 +35,9 @@ func (MCP) Check(cfg *Node) []FieldError {
 		if n, ok := cfg.Map[k]; ok && n.Expr != nil {
 			errs = append(errs, errorf(k, n.Line, "cannot hold an expression; write the %s's name", k))
 		}
+	}
+	if n, ok := cfg.Map["allow_failure"]; ok && n.Expr != nil {
+		errs = append(errs, errorf("allow_failure", n.Line, "cannot hold an expression; write true or false"))
 	}
 	return errs
 }
@@ -55,6 +59,10 @@ func (MCP) Run(ctx context.Context, raw any) (any, error) {
 		return nil, err
 	}
 	tool, err := in.text("tool")
+	if err != nil {
+		return nil, err
+	}
+	allowFailure, err := in.boolean("allow_failure")
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +91,7 @@ func (MCP) Run(ctx context.Context, raw any) (any, error) {
 		}
 	}
 	out := map[string]any{"content": content, "text": res.Text, "structured": structured, "is_error": res.IsError}
-	if res.IsError {
+	if res.IsError && !allowFailure {
 		if res.Text == "" {
 			return out, fmt.Errorf("tool %q reported an error with no text", tool)
 		}

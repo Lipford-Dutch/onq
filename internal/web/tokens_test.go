@@ -1,0 +1,114 @@
+package web
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
+)
+
+func TestTokensPageCreateRevealAndRevoke(t *testing.T) {
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tokLive, err := tokens.OpenLive(filepath.Join(dir, tokens.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(Options{
+		History:   db,
+		Workflows: &Folder{DB: db, Data: dir, Secrets: secrets.Map{}},
+		Runner:    &recordingRunner{},
+		Redactor:  secrets.NewRedactor(secrets.Map{}),
+		Tokens:    tokLive,
+	})
+
+	// GET /tokens renders form with strict CSP
+	req := httptest.NewRequest("GET", "http://127.0.0.1/tokens", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /tokens: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Header().Get("Content-Security-Policy"), "default-src 'none'") {
+		t.Fatalf("missing strict CSP on /tokens")
+	}
+	csrf := extractCSRF(t, rr.Body.String())
+	cookies := rr.Result().Cookies()
+
+	// POST /tokens creates token and renders one-time reveal + snippets
+	form := url.Values{
+		"csrf":      {csrf},
+		"name":      {"claude-bot"},
+		"scopes":    {"read", "run"},
+		"workflows": {"hello"},
+		"expires":   {"30d"},
+	}
+	postReq := httptest.NewRequest("POST", "http://127.0.0.1/tokens", strings.NewReader(form.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.Header.Set("Origin", "http://127.0.0.1")
+	for _, c := range cookies {
+		postReq.AddCookie(c)
+	}
+	postRR := httptest.NewRecorder()
+	h.ServeHTTP(postRR, postReq)
+	if postRR.Code != http.StatusCreated {
+		t.Fatalf("POST /tokens: status=%d body=%s", postRR.Code, postRR.Body.String())
+	}
+	body := postRR.Body.String()
+	for _, want := range []string{"onq_tk_", "claude mcp add", "mcpServers", "ONQ_TOKEN", "/api/v1/workflows"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("POST /tokens response missing %q", want)
+		}
+	}
+	list := tokLive.Current().List()
+	if len(list) != 1 || list[0].Name != "claude-bot" {
+		t.Fatalf("expected 1 token, got %+v", list)
+	}
+
+	// POST /tokens/{id}/revoke removes it
+	revForm := url.Values{"csrf": {csrf}}
+	revReq := httptest.NewRequest("POST", "http://127.0.0.1/tokens/"+list[0].ID+"/revoke", strings.NewReader(revForm.Encode()))
+	revReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	revReq.Header.Set("Origin", "http://127.0.0.1")
+	for _, c := range cookies {
+		revReq.AddCookie(c)
+	}
+	revRR := httptest.NewRecorder()
+	h.ServeHTTP(revRR, revReq)
+	if revRR.Code != http.StatusSeeOther {
+		t.Fatalf("POST /tokens/{id}/revoke: status=%d", revRR.Code)
+	}
+	if tokLive.Current().Len() != 0 {
+		t.Fatalf("expected 0 tokens after revoke")
+	}
+}
+
+func extractCSRF(t *testing.T, html string) string {
+	t.Helper()
+	const marker = `name="csrf" value="`
+	i := strings.Index(html, marker)
+	if i < 0 {
+		t.Fatalf("no csrf input in html")
+	}
+	rest := html[i+len(marker):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		t.Fatalf("unterminated csrf value")
+	}
+	return rest[:j]
+}

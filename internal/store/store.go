@@ -26,8 +26,9 @@ var migrationFiles embed.FS
 
 // DB is the run history.
 type DB struct {
-	db   *sql.DB
-	path string
+	db     *sql.DB
+	path   string
+	events eventHub
 }
 
 // migration is one numbered SQL file: 0001_runs.sql is version 1.

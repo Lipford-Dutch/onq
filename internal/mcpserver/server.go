@@ -8,14 +8,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -36,9 +42,15 @@ type Backend interface {
 	RunWorkflow(ctx context.Context, slug string, payload any, rerunOf int64) (RunResult, error)
 	ListRuns(f store.Filter) ([]store.Run, error)
 	GetRun(id int64) (*store.Run, error)
-	// Redactor hides the secrets in what the tools return. When it fails,
-	// they return its error and nothing else.
 	Redactor() (*secrets.Redactor, error)
+	CancelRun(id int64) (bool, error)
+	WaitRun(ctx context.Context, runID int64, timeoutMS int) (*store.Run, bool)
+	IdempotencyDB() (*store.DB, func(), error)
+	SecretNames() ([]string, error)
+	MCPServers() (map[string]config.MCPServer, error)
+	ListMCPTools(ctx context.Context, server string) ([]mcp.Tool, error)
+	Agents() (map[string]config.Agent, error)
+	Health(version string) HealthInfo
 }
 
 // WorkflowSummary matches `onq list --json`.
@@ -46,6 +58,7 @@ type WorkflowSummary struct {
 	Slug    string `json:"slug"`
 	File    string `json:"file"`
 	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
 	Trigger string `json:"trigger"`
 	Detail  string `json:"detail"`
 	Steps   int    `json:"steps"`
@@ -54,11 +67,13 @@ type WorkflowSummary struct {
 
 // RunResult is returned by run_workflow and rerun.
 type RunResult struct {
-	RunID    int64  `json:"run_id"`
-	Workflow string `json:"workflow"`
-	Status   string `json:"status"`
-	Error    string `json:"error,omitempty"`
-	RerunOf  *int64 `json:"rerun_of,omitempty"`
+	RunID     int64      `json:"run_id"`
+	Workflow  string     `json:"workflow"`
+	Status    string     `json:"status"`
+	Error     string     `json:"error,omitempty"`
+	RerunOf   *int64     `json:"rerun_of,omitempty"`
+	Completed *bool      `json:"completed,omitempty"`
+	Run       *RunDetail `json:"run,omitempty"`
 }
 
 // RunSummary matches `onq runs --json`.
@@ -72,6 +87,7 @@ type RunSummary struct {
 	DurationMS *int64  `json:"duration_ms"`
 	Error      string  `json:"error"`
 	RerunOf    *int64  `json:"rerun_of"`
+	FiredBy    string  `json:"fired_by,omitempty"`
 }
 
 // AttemptSummary matches one step attempt in `onq show --json`.
@@ -84,15 +100,15 @@ type AttemptSummary struct {
 	Stopped    bool   `json:"stopped"`
 	Started    string `json:"started"`
 	DurationMS int64  `json:"duration_ms"`
-	Input      any    `json:"input"`
-	Output     any    `json:"output"`
+	Input      any    `json:"input,omitempty"`
+	Output     any    `json:"output,omitempty"`
 	Error      string `json:"error"`
 }
 
 // RunDetail matches `onq show --json`.
 type RunDetail struct {
 	RunSummary
-	Payload any              `json:"payload"`
+	Payload any              `json:"payload,omitempty"`
 	Steps   []AttemptSummary `json:"steps"`
 }
 
@@ -116,8 +132,9 @@ type readWorkflowOutput struct {
 }
 
 type validateWorkflowInput struct {
-	Slug string `json:"slug,omitempty" jsonschema:"Optional workflow slug used in error messages (without .yaml)"`
-	Text string `json:"text" jsonschema:"Workflow YAML text to validate"`
+	Slug   string `json:"slug,omitempty" jsonschema:"Optional workflow slug used in error messages (without .yaml)"`
+	Text   string `json:"text" jsonschema:"Workflow YAML text to validate"`
+	Online bool   `json:"online,omitempty" jsonschema:"When true, also check MCP server tools and argument schemas online"`
 }
 
 type validateWorkflowOutput struct {
@@ -148,61 +165,196 @@ type deleteWorkflowOutput struct {
 	Deleted bool   `json:"deleted"`
 }
 
+type toggleWorkflowInput struct {
+	Slug string `json:"slug" jsonschema:"Workflow slug (file name without .yaml)"`
+}
+
+type toggleWorkflowOutput struct {
+	Slug    string `json:"slug"`
+	Enabled bool   `json:"enabled"`
+	Hash    string `json:"hash"`
+}
+
 type runWorkflowInput struct {
-	Slug    string `json:"slug" jsonschema:"Workflow slug (file name without .yaml)"`
-	Payload any    `json:"payload,omitempty" jsonschema:"Optional JSON trigger payload (defaults to {})"`
+	Slug           string `json:"slug" jsonschema:"Workflow slug (file name without .yaml)"`
+	Payload        any    `json:"payload,omitempty" jsonschema:"Optional JSON trigger payload (defaults to {})"`
+	Wait           bool   `json:"wait,omitempty" jsonschema:"When true, wait for the run to complete up to wait_timeout_ms"`
+	WaitTimeoutMS  int    `json:"wait_timeout_ms,omitempty" jsonschema:"Maximum time in milliseconds to wait when wait=true (default 30000)"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key (24h TTL) to prevent duplicate runs"`
 }
 
 type listRunsInput struct {
 	Workflow string `json:"workflow,omitempty" jsonschema:"Filter by workflow slug"`
-	Status   string `json:"status,omitempty" jsonschema:"Filter by status: running, ok, failed or skipped"`
+	Status   string `json:"status,omitempty" jsonschema:"Filter by status: queued, running, ok, failed or skipped"`
+	FiredBy  string `json:"fired_by,omitempty" jsonschema:"Filter by who fired the run (e.g. token:name or account name)"`
 	Before   int64  `json:"before,omitempty" jsonschema:"Only return runs with id less than this"`
+	Cursor   string `json:"cursor,omitempty" jsonschema:"Pagination cursor from previous list_runs response"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"Maximum number of runs to return (default 20, max 100)"`
 }
 
 type listRunsOutput struct {
-	Runs []RunSummary `json:"runs"`
+	Runs       []RunSummary `json:"runs"`
+	NextCursor string       `json:"next_cursor,omitempty"`
+	HasMore    bool         `json:"has_more"`
 }
 
-type runIDInput struct {
-	ID int64 `json:"id" jsonschema:"Run ID"`
+type readRunInput struct {
+	ID        int64 `json:"id" jsonschema:"Run ID"`
+	IncludeIO *bool `json:"include_io,omitempty" jsonschema:"Include payload and step input/output (default true)"`
 }
 
-// NewServer constructs an MCP server wired to b with all OnQ tools registered.
+type rerunInput struct {
+	ID             int64  `json:"id" jsonschema:"Run ID to rerun"`
+	Wait           bool   `json:"wait,omitempty" jsonschema:"When true, wait for the rerun to complete"`
+	WaitTimeoutMS  int    `json:"wait_timeout_ms,omitempty" jsonschema:"Maximum wait time in milliseconds when wait=true"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key (24h TTL)"`
+}
+
+type cancelRunInput struct {
+	ID int64 `json:"id" jsonschema:"Run ID to cancel"`
+}
+
+type cancelRunOutput struct {
+	RunID     int64 `json:"run_id"`
+	Cancelled bool  `json:"cancelled"`
+}
+
+type testTriggerInput struct {
+	Slug    string `json:"slug" jsonschema:"Workflow slug to test trigger for"`
+	Payload any    `json:"payload,omitempty" jsonschema:"Sample JSON trigger payload to test"`
+}
+
+type testTriggerOutput struct {
+	Slug    string   `json:"slug"`
+	Trigger string   `json:"trigger"`
+	Detail  string   `json:"detail"`
+	Enabled bool     `json:"enabled"`
+	Valid   bool     `json:"valid"`
+	Errors  []string `json:"errors,omitempty"`
+	Sample  any      `json:"sample_payload,omitempty"`
+}
+
+type listSecretsOutput struct {
+	Secrets []string `json:"secrets"`
+}
+
+type mcpServerSummary struct {
+	Name      string   `json:"name"`
+	Transport string   `json:"transport"`
+	Command   []string `json:"command,omitempty"`
+	URL       string   `json:"url,omitempty"`
+}
+
+type listMCPServersOutput struct {
+	Servers []mcpServerSummary `json:"servers"`
+}
+
+type listMCPToolsInput struct {
+	Server string `json:"server" jsonschema:"Configured MCP server name"`
+}
+
+type mcpToolSummary struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"input_schema,omitempty"`
+}
+
+type listMCPToolsOutput struct {
+	Server string           `json:"server"`
+	Tools  []mcpToolSummary `json:"tools"`
+}
+
+type agentSummary struct {
+	Name     string   `json:"name"`
+	Kind     string   `json:"kind"`
+	Protocol string   `json:"protocol,omitempty"`
+	Command  []string `json:"command,omitempty"`
+	URL      string   `json:"url,omitempty"`
+	Model    string   `json:"model,omitempty"`
+}
+
+type listAgentsOutput struct {
+	Agents []agentSummary `json:"agents"`
+}
+
+func principalFor(ctx context.Context) tokens.Principal {
+	if p, ok := tokens.PrincipalFrom(ctx); ok {
+		return p
+	}
+	return tokens.AdminPrincipal("stdio")
+}
+
+func checkAccess(ctx context.Context, need tokens.Scope, slug string) error {
+	p := principalFor(ctx)
+	if !p.HasScope(need) {
+		return codedError("FORBIDDEN", fmt.Sprintf("token %q lacks required scope %q", p.Name, need))
+	}
+	if slug != "" && !p.AllowsWorkflow(slug) {
+		return codedError("FORBIDDEN", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, slug))
+	}
+	return nil
+}
+
+func codedError(code, msg string) error {
+	return fmt.Errorf("[%s] %s", code, msg)
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// NewServer constructs an MCP server wired to b with all 18 OnQ tools,
+// 5 resources/templates, and 2 prompts registered.
 func NewServer(b Backend, version string) *sdk.Server {
 	if version == "" {
 		version = "dev"
 	}
 	s := sdk.NewServer(&sdk.Implementation{Name: "onq", Version: version}, nil)
 
+	readOnly := &sdk.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPtr(false)}
+	mutating := &sdk.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(false), IdempotentHint: true, OpenWorldHint: boolPtr(false)}
+	destructive := &sdk.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: false, OpenWorldHint: boolPtr(false)}
+	executing := &sdk.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(false), IdempotentHint: false, OpenWorldHint: boolPtr(true)}
+
+	// 1. list_workflows
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "list_workflows",
-		Description: "List all workflow files in OnQ with their slug, name, trigger, step count and validity.",
+		Description: "List all workflow files in OnQ with their slug, name, enabled state, trigger, step count and validity.",
+		Annotations: readOnly,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ emptyInput) (*sdk.CallToolResult, listWorkflowsOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, listWorkflowsOutput{}, err
+		}
 		list, err := b.ListWorkflows(ctx)
 		if err != nil {
 			return nil, listWorkflowsOutput{}, err
-		}
-		if list == nil {
-			list = []WorkflowSummary{}
 		}
 		red, err := b.Redactor()
 		if err != nil {
 			return nil, listWorkflowsOutput{}, err
 		}
-		if red != nil {
-			for i := range list {
-				list[i].Name = red.String(list[i].Name)
-				list[i].Detail = red.String(list[i].Detail)
+		p := principalFor(ctx)
+		outList := make([]WorkflowSummary, 0, len(list))
+		for _, item := range list {
+			if !p.AllowsWorkflow(item.Slug) {
+				continue
 			}
+			if red != nil {
+				item.Name = red.String(item.Name)
+				item.Detail = red.String(item.Detail)
+			}
+			outList = append(outList, item)
 		}
-		return nil, listWorkflowsOutput{Workflows: list}, nil
+		return nil, listWorkflowsOutput{Workflows: outList}, nil
 	})
 
+	// 2. read_workflow
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "read_workflow",
 		Description: "Read a workflow file's YAML text and its SHA-256 hash by slug. Any literal secret values in the file are hidden in the returned text.",
-	}, func(_ context.Context, _ *sdk.CallToolRequest, in readWorkflowInput) (*sdk.CallToolResult, readWorkflowOutput, error) {
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in readWorkflowInput) (*sdk.CallToolResult, readWorkflowOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, in.Slug); err != nil {
+			return nil, readWorkflowOutput{}, err
+		}
 		f, err := b.Files().Read(in.Slug)
 		if err != nil {
 			return nil, readWorkflowOutput{}, friendlyFileError(in.Slug, err)
@@ -218,21 +370,39 @@ func NewServer(b Backend, version string) *sdk.Server {
 		return nil, readWorkflowOutput{Slug: f.Slug, File: f.File, Text: text, Hash: f.Hash}, nil
 	})
 
+	// 3. validate_workflow
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "validate_workflow",
-		Description: "Validate workflow YAML text against OnQ's format, secrets and configured MCP servers without writing to disk.",
+		Description: "Validate workflow YAML text against OnQ's format, secrets and configured MCP servers (optionally online) without writing to disk.",
+		Annotations: readOnly,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in validateWorkflowInput) (*sdk.CallToolResult, validateWorkflowOutput, error) {
-		v, err := b.Files().Validate(ctx, in.Slug, in.Text)
+		if err := checkAccess(ctx, tokens.ScopeRead, in.Slug); err != nil {
+			return nil, validateWorkflowOutput{}, err
+		}
+		v, err := b.Files().ValidateOnline(ctx, in.Slug, in.Text, in.Online)
 		if err != nil {
 			return nil, validateWorkflowOutput{}, err
+		}
+		if red, rerr := b.Redactor(); rerr == nil && red != nil {
+			for i := range v.Messages {
+				v.Messages[i] = red.String(v.Messages[i])
+			}
+			for i := range v.Errors {
+				v.Errors[i].Message = red.String(v.Errors[i].Message)
+			}
 		}
 		return nil, validateWorkflowOutput{OK: v.OK, File: v.File, Errors: v.Errors, Messages: v.Messages}, nil
 	})
 
+	// 4. write_workflow
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "write_workflow",
 		Description: "Create or replace a workflow file by slug. Refuses invalid YAML or a stale expected_hash without modifying disk.",
+		Annotations: mutating,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in writeWorkflowInput) (*sdk.CallToolResult, writeWorkflowOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
+			return nil, writeWorkflowOutput{}, err
+		}
 		f, err := b.Files().Save(ctx, in.Slug, in.Text, in.ExpectedHash)
 		if err != nil {
 			return nil, writeWorkflowOutput{}, friendlyFileError(in.Slug, err)
@@ -241,10 +411,15 @@ func NewServer(b Backend, version string) *sdk.Server {
 		return nil, writeWorkflowOutput{Slug: f.Slug, File: f.File, Hash: f.Hash}, nil
 	})
 
+	// 5. delete_workflow
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "delete_workflow",
 		Description: "Delete a workflow file by slug. Its past runs remain in history.",
-	}, func(_ context.Context, _ *sdk.CallToolRequest, in deleteWorkflowInput) (*sdk.CallToolResult, deleteWorkflowOutput, error) {
+		Annotations: destructive,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in deleteWorkflowInput) (*sdk.CallToolResult, deleteWorkflowOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
+			return nil, deleteWorkflowOutput{}, err
+		}
 		if err := b.Files().Delete(in.Slug); err != nil {
 			return nil, deleteWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
@@ -252,27 +427,74 @@ func NewServer(b Backend, version string) *sdk.Server {
 		return nil, deleteWorkflowOutput{Slug: in.Slug, Deleted: true}, nil
 	})
 
+	// 6. run_workflow
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "run_workflow",
-		Description: "Run a workflow by slug with an optional JSON trigger payload and return its run ID and status.",
+		Description: "Run a workflow by slug with an optional JSON trigger payload, optional synchronous wait, and optional idempotency_key.",
+		Annotations: executing,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in runWorkflowInput) (*sdk.CallToolResult, RunResult, error) {
+		if err := checkAccess(ctx, tokens.ScopeRun, in.Slug); err != nil {
+			return nil, RunResult{}, err
+		}
 		payload, err := decodePayload(in.Payload)
 		if err != nil {
-			return nil, RunResult{}, fmt.Errorf("payload is not valid JSON: %v", err)
+			return nil, RunResult{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
+		}
+		scope := "mcp:run:" + in.Slug
+		fp := store.Fingerprint(scope, map[string]any{"payload": payload})
+		if in.IdempotencyKey != "" {
+			if cached, hit, err := checkIdempotency(b, scope, in.IdempotencyKey, fp); err != nil {
+				return nil, RunResult{}, err
+			} else if hit {
+				return nil, cached, nil
+			}
 		}
 		res, err := b.RunWorkflow(ctx, in.Slug, payload, 0)
 		if err != nil {
 			return nil, RunResult{}, friendlyRunError(in.Slug, err)
 		}
+		if in.Wait {
+			run, completed := b.WaitRun(ctx, res.RunID, in.WaitTimeoutMS)
+			res.Completed = &completed
+			if run != nil {
+				red, _ := b.Redactor()
+				res.Status = run.Status
+				if red != nil {
+					res.Error = red.String(run.Error)
+				} else {
+					res.Error = run.Error
+				}
+				if completed {
+					d := detailRun(run, red, true)
+					res.Run = &d
+				}
+			}
+		}
+		if in.IdempotencyKey != "" {
+			saveIdempotency(b, scope, in.IdempotencyKey, fp, res)
+		}
 		return nil, res, nil
 	})
 
+	// 7. list_runs
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "list_runs",
-		Description: "List recent workflow runs, newest first, with optional workflow, status, before and limit filters.",
-	}, func(_ context.Context, _ *sdk.CallToolRequest, in listRunsInput) (*sdk.CallToolResult, listRunsOutput, error) {
+		Description: "List recent workflow runs, newest first, with optional workflow, status, fired_by, cursor/before and limit filters.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in listRunsInput) (*sdk.CallToolResult, listRunsOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, in.Workflow); err != nil {
+			return nil, listRunsOutput{}, err
+		}
 		if in.Status != "" && !validStatus(in.Status) {
-			return nil, listRunsOutput{}, fmt.Errorf("unknown status %q; use running, ok, failed or skipped", in.Status)
+			return nil, listRunsOutput{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("unknown status %q; use queued, running, ok, failed or skipped", in.Status))
+		}
+		before := in.Before
+		if before == 0 && in.Cursor != "" {
+			v, err := strconv.ParseInt(in.Cursor, 10, 64)
+			if err != nil || v < 0 {
+				return nil, listRunsOutput{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("invalid cursor %q", in.Cursor))
+			}
+			before = v
 		}
 		limit := in.Limit
 		if limit <= 0 {
@@ -284,8 +506,9 @@ func NewServer(b Backend, version string) *sdk.Server {
 		runs, err := b.ListRuns(store.Filter{
 			Workflow: in.Workflow,
 			Status:   in.Status,
-			Before:   in.Before,
-			Limit:    limit,
+			FiredBy:  in.FiredBy,
+			Before:   before,
+			Limit:    limit + 1,
 		})
 		if err != nil {
 			return nil, listRunsOutput{}, err
@@ -294,56 +517,621 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, listRunsOutput{}, err
 		}
-		list := make([]RunSummary, 0, len(runs))
+		p := principalFor(ctx)
+		list := make([]RunSummary, 0, min(len(runs), limit))
+		hasMore := false
 		for _, r := range runs {
+			if !p.AllowsWorkflow(r.Workflow) {
+				continue
+			}
+			if len(list) == limit {
+				hasMore = true
+				break
+			}
 			list = append(list, summarizeRun(r, red))
 		}
-		return nil, listRunsOutput{Runs: list}, nil
+		nextCursor := ""
+		if hasMore && len(list) > 0 {
+			nextCursor = strconv.FormatInt(list[len(list)-1].ID, 10)
+		}
+		return nil, listRunsOutput{Runs: list, NextCursor: nextCursor, HasMore: hasMore}, nil
 	})
 
+	// 8. read_run
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "read_run",
 		Description: "Read one run and every attempt of its steps by run ID, with secrets redacted.",
-	}, func(_ context.Context, _ *sdk.CallToolRequest, in runIDInput) (*sdk.CallToolResult, RunDetail, error) {
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in readRunInput) (*sdk.CallToolResult, RunDetail, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, RunDetail{}, err
+		}
 		if in.ID <= 0 {
-			return nil, RunDetail{}, fmt.Errorf("%d is not a run id; run ids are positive numbers, as list_runs lists them", in.ID)
+			return nil, RunDetail{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("%d is not a run id; run ids are positive numbers, as list_runs lists them", in.ID))
 		}
 		run, err := b.GetRun(in.ID)
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, RunDetail{}, fmt.Errorf("no run %d; list_runs lists the runs there are", in.ID)
+			return nil, RunDetail{}, codedError("NOT_FOUND", fmt.Sprintf("no run %d; list_runs lists the runs there are", in.ID))
 		}
 		if err != nil {
+			return nil, RunDetail{}, err
+		}
+		if err := checkAccess(ctx, tokens.ScopeRead, run.Workflow); err != nil {
 			return nil, RunDetail{}, err
 		}
 		red, err := b.Redactor()
 		if err != nil {
 			return nil, RunDetail{}, err
 		}
-		return nil, detailRun(run, red), nil
+		includeIO := true
+		if in.IncludeIO != nil {
+			includeIO = *in.IncludeIO
+		}
+		return nil, detailRun(run, red, includeIO), nil
 	})
 
+	// 9. rerun
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "rerun",
 		Description: "Start a new run of a past run's workflow using its stored (redacted) payload.",
-	}, func(ctx context.Context, _ *sdk.CallToolRequest, in runIDInput) (*sdk.CallToolResult, RunResult, error) {
+		Annotations: executing,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in rerunInput) (*sdk.CallToolResult, RunResult, error) {
+		if err := checkAccess(ctx, tokens.ScopeRun, ""); err != nil {
+			return nil, RunResult{}, err
+		}
 		if in.ID <= 0 {
-			return nil, RunResult{}, fmt.Errorf("%d is not a run id; run ids are positive numbers, as list_runs lists them", in.ID)
+			return nil, RunResult{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("%d is not a run id; run ids are positive numbers, as list_runs lists them", in.ID))
 		}
 		old, err := b.GetRun(in.ID)
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, RunResult{}, fmt.Errorf("no run %d; list_runs lists the runs there are", in.ID)
+			return nil, RunResult{}, codedError("NOT_FOUND", fmt.Sprintf("no run %d; list_runs lists the runs there are", in.ID))
 		}
 		if err != nil {
 			return nil, RunResult{}, err
+		}
+		if err := checkAccess(ctx, tokens.ScopeRun, old.Workflow); err != nil {
+			return nil, RunResult{}, err
+		}
+		scope := fmt.Sprintf("mcp:rerun:%d", in.ID)
+		fp := store.Fingerprint(scope, map[string]any{"id": in.ID})
+		if in.IdempotencyKey != "" {
+			if cached, hit, err := checkIdempotency(b, scope, in.IdempotencyKey, fp); err != nil {
+				return nil, RunResult{}, err
+			} else if hit {
+				return nil, cached, nil
+			}
 		}
 		res, err := b.RunWorkflow(ctx, old.Workflow, old.Payload, old.ID)
 		if err != nil {
 			return nil, RunResult{}, friendlyRunError(old.Workflow, err)
 		}
+		if in.Wait {
+			run, completed := b.WaitRun(ctx, res.RunID, in.WaitTimeoutMS)
+			res.Completed = &completed
+			if run != nil {
+				red, _ := b.Redactor()
+				res.Status = run.Status
+				if red != nil {
+					res.Error = red.String(run.Error)
+				} else {
+					res.Error = run.Error
+				}
+				if completed {
+					d := detailRun(run, red, true)
+					res.Run = &d
+				}
+			}
+		}
+		if in.IdempotencyKey != "" {
+			saveIdempotency(b, scope, in.IdempotencyKey, fp, res)
+		}
 		return nil, res, nil
 	})
 
+	// 10. pause_workflow
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "pause_workflow",
+		Description: "Pause a workflow by setting enabled: false in its YAML file and reloading triggers.",
+		Annotations: mutating,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in toggleWorkflowInput) (*sdk.CallToolResult, toggleWorkflowOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
+			return nil, toggleWorkflowOutput{}, err
+		}
+		f, err := b.Files().Read(in.Slug)
+		if err != nil {
+			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
+		}
+		saved, err := b.Files().Save(ctx, in.Slug, wfiles.SetEnabled(f.Text, false), f.Hash)
+		if err != nil {
+			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
+		}
+		b.AfterChange()
+		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: false, Hash: saved.Hash}, nil
+	})
+
+	// 11. resume_workflow
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "resume_workflow",
+		Description: "Resume a paused workflow by setting enabled: true in its YAML file and reloading triggers.",
+		Annotations: mutating,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in toggleWorkflowInput) (*sdk.CallToolResult, toggleWorkflowOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
+			return nil, toggleWorkflowOutput{}, err
+		}
+		f, err := b.Files().Read(in.Slug)
+		if err != nil {
+			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
+		}
+		saved, err := b.Files().Save(ctx, in.Slug, wfiles.SetEnabled(f.Text, true), f.Hash)
+		if err != nil {
+			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
+		}
+		b.AfterChange()
+		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: true, Hash: saved.Hash}, nil
+	})
+
+	// 12. cancel_run
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "cancel_run",
+		Description: "Cancel an active or queued run by run ID.",
+		Annotations: mutating,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in cancelRunInput) (*sdk.CallToolResult, cancelRunOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeRun, ""); err != nil {
+			return nil, cancelRunOutput{}, err
+		}
+		if in.ID <= 0 {
+			return nil, cancelRunOutput{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("%d is not a valid run id", in.ID))
+		}
+		run, err := b.GetRun(in.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, cancelRunOutput{}, codedError("NOT_FOUND", fmt.Sprintf("no run %d", in.ID))
+		}
+		if err != nil {
+			return nil, cancelRunOutput{}, err
+		}
+		if err := checkAccess(ctx, tokens.ScopeRun, run.Workflow); err != nil {
+			return nil, cancelRunOutput{}, err
+		}
+		cancelled, err := b.CancelRun(in.ID)
+		if err != nil {
+			return nil, cancelRunOutput{}, err
+		}
+		return nil, cancelRunOutput{RunID: in.ID, Cancelled: cancelled}, nil
+	})
+
+	// 13. test_trigger
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "test_trigger",
+		Description: "Inspect and validate a workflow's trigger configuration and sample payload without modifying disk or starting a run.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in testTriggerInput) (*sdk.CallToolResult, testTriggerOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeRun, in.Slug); err != nil {
+			return nil, testTriggerOutput{}, err
+		}
+		f, err := b.Files().Read(in.Slug)
+		if err != nil {
+			return nil, testTriggerOutput{}, friendlyFileError(in.Slug, err)
+		}
+		payload, err := decodePayload(in.Payload)
+		if err != nil {
+			return nil, testTriggerOutput{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
+		}
+		v, err := b.Files().Validate(ctx, in.Slug, f.Text)
+		if err != nil {
+			return nil, testTriggerOutput{}, err
+		}
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, testTriggerOutput{}, err
+		}
+		res := testTriggerOutput{
+			Slug:   in.Slug,
+			Valid:  v.OK,
+			Sample: red.Value(payload),
+		}
+		if v.Workflow != nil {
+			res.Trigger = v.Workflow.Trigger.Kind
+			res.Detail = red.String(v.Workflow.Trigger.Detail())
+			res.Enabled = v.Workflow.Enabled()
+		}
+		for _, m := range v.Messages {
+			res.Errors = append(res.Errors, red.String(m))
+		}
+		return nil, res, nil
+	})
+
+	// 14. list_secrets
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "list_secrets",
+		Description: "List the names of secrets defined in OnQ. Secret values are never returned.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ emptyInput) (*sdk.CallToolResult, listSecretsOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, listSecretsOutput{}, err
+		}
+		names, err := b.SecretNames()
+		if err != nil {
+			return nil, listSecretsOutput{}, err
+		}
+		if names == nil {
+			names = []string{}
+		}
+		return nil, listSecretsOutput{Secrets: names}, nil
+	})
+
+	// 15. list_mcp_servers
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "list_mcp_servers",
+		Description: "List configured MCP servers from config.yaml (with any secrets redacted).",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ emptyInput) (*sdk.CallToolResult, listMCPServersOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, listMCPServersOutput{}, err
+		}
+		servers, err := b.MCPServers()
+		if err != nil {
+			return nil, listMCPServersOutput{}, err
+		}
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, listMCPServersOutput{}, err
+		}
+		names := make([]string, 0, len(servers))
+		for n := range servers {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		outList := make([]mcpServerSummary, 0, len(names))
+		for _, n := range names {
+			srv := servers[n]
+			cmd := make([]string, len(srv.Command))
+			for i, c := range srv.Command {
+				cmd[i] = red.String(c)
+			}
+			outList = append(outList, mcpServerSummary{
+				Name:      n,
+				Transport: srv.Transport(),
+				Command:   cmd,
+				URL:       red.String(srv.URL),
+			})
+		}
+		return nil, listMCPServersOutput{Servers: outList}, nil
+	})
+
+	// 16. list_mcp_tools
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "list_mcp_tools",
+		Description: "List tools and input schemas exposed by a configured MCP server.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in listMCPToolsInput) (*sdk.CallToolResult, listMCPToolsOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, listMCPToolsOutput{}, err
+		}
+		if strings.TrimSpace(in.Server) == "" {
+			return nil, listMCPToolsOutput{}, codedError("INVALID_ARGUMENT", "server name is required")
+		}
+		tools, err := b.ListMCPTools(ctx, in.Server)
+		if err != nil {
+			return nil, listMCPToolsOutput{}, err
+		}
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, listMCPToolsOutput{}, err
+		}
+		list := make([]mcpToolSummary, 0, len(tools))
+		for _, t := range tools {
+			list = append(list, mcpToolSummary{
+				Name:        t.Name,
+				Description: red.String(t.Description),
+				InputSchema: t.InputSchema,
+			})
+		}
+		return nil, listMCPToolsOutput{Server: in.Server, Tools: list}, nil
+	})
+
+	// 17. list_agents
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "list_agents",
+		Description: "List configured agents from config.yaml that agent steps may invoke.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ emptyInput) (*sdk.CallToolResult, listAgentsOutput, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, listAgentsOutput{}, err
+		}
+		agents, err := b.Agents()
+		if err != nil {
+			return nil, listAgentsOutput{}, err
+		}
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, listAgentsOutput{}, err
+		}
+		names := make([]string, 0, len(agents))
+		for n := range agents {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		outList := make([]agentSummary, 0, len(names))
+		for _, n := range names {
+			a := agents[n]
+			cmd := make([]string, len(a.Command))
+			for i, c := range a.Command {
+				cmd[i] = red.String(c)
+			}
+			outList = append(outList, agentSummary{
+				Name:     n,
+				Kind:     a.Kind(),
+				Protocol: a.Protocol,
+				Command:  cmd,
+				URL:      red.String(a.URL),
+				Model:    a.Model,
+			})
+		}
+		return nil, listAgentsOutput{Agents: outList}, nil
+	})
+
+	// 18. get_health
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "get_health",
+		Description: "Return OnQ instance health, version, workflow counts, and active run count.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ emptyInput) (*sdk.CallToolResult, HealthInfo, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, HealthInfo{}, err
+		}
+		return nil, b.Health(version), nil
+	})
+
+	registerResources(s, b, version)
+	registerPrompts(s, b)
+
 	return s
+}
+
+func registerResources(s *sdk.Server, b Backend, version string) {
+	s.AddResource(&sdk.Resource{
+		URI:         "onq://workflows",
+		Name:        "workflows",
+		Description: "JSON list of workflows in this OnQ instance",
+		MIMEType:    "application/json",
+	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, err
+		}
+		list, err := b.ListWorkflows(ctx)
+		if err != nil {
+			return nil, err
+		}
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, err
+		}
+		p := principalFor(ctx)
+		filtered := make([]WorkflowSummary, 0, len(list))
+		for _, w := range list {
+			if !p.AllowsWorkflow(w.Slug) {
+				continue
+			}
+			if red != nil {
+				w.Name = red.String(w.Name)
+				w.Detail = red.String(w.Detail)
+			}
+			filtered = append(filtered, w)
+		}
+		raw, _ := json.MarshalIndent(map[string]any{"workflows": filtered}, "", "  ")
+		return &sdk.ReadResourceResult{
+			Contents: []*sdk.ResourceContents{{URI: req.Params.URI, MIMEType: "application/json", Text: string(raw)}},
+		}, nil
+	})
+
+	s.AddResourceTemplate(&sdk.ResourceTemplate{
+		URITemplate: "onq://workflows/{slug}",
+		Name:        "workflow",
+		Description: "YAML source of a single workflow (secrets redacted)",
+		MIMEType:    "application/yaml",
+	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		slug := strings.TrimPrefix(req.Params.URI, "onq://workflows/")
+		if err := checkAccess(ctx, tokens.ScopeRead, slug); err != nil {
+			return nil, err
+		}
+		f, err := b.Files().Read(slug)
+		if err != nil {
+			return nil, friendlyFileError(slug, err)
+		}
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, err
+		}
+		return &sdk.ReadResourceResult{
+			Contents: []*sdk.ResourceContents{{URI: req.Params.URI, MIMEType: "application/yaml", Text: red.String(f.Text)}},
+		}, nil
+	})
+
+	s.AddResourceTemplate(&sdk.ResourceTemplate{
+		URITemplate: "onq://runs/{id}",
+		Name:        "run",
+		Description: "JSON details and step attempts of one run (secrets redacted)",
+		MIMEType:    "application/json",
+	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		idStr := strings.TrimPrefix(req.Params.URI, "onq://runs/")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, codedError("INVALID_ARGUMENT", fmt.Sprintf("invalid run id %q", idStr))
+		}
+		run, err := b.GetRun(id)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, codedError("NOT_FOUND", fmt.Sprintf("no run %d", id))
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := checkAccess(ctx, tokens.ScopeRead, run.Workflow); err != nil {
+			return nil, err
+		}
+		red, err := b.Redactor()
+		if err != nil {
+			return nil, err
+		}
+		raw, _ := json.MarshalIndent(detailRun(run, red, true), "", "  ")
+		return &sdk.ReadResourceResult{
+			Contents: []*sdk.ResourceContents{{URI: req.Params.URI, MIMEType: "application/json", Text: string(raw)}},
+		}, nil
+	})
+
+	s.AddResource(&sdk.Resource{
+		URI:         "onq://format",
+		Name:        "format",
+		Description: "OnQ workflow YAML format and CEL expression quick reference",
+		MIMEType:    "text/markdown",
+	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, err
+		}
+		text := `# OnQ Workflow Format Quick Reference
+
+A workflow is a YAML file in ` + "`<data>/workflows/<slug>.yaml`" + `.
+
+- Top-level keys: ` + "`name`" + `, ` + "`enabled`" + ` (default true), ` + "`overlap`" + ` (skip|queue|allow), ` + "`on`" + `, ` + "`steps`" + `, ` + "`on_failure`" + `.
+- Triggers (` + "`on:`" + `): ` + "`schedule`" + ` (` + "`cron`" + `, ` + "`tz`" + `), ` + "`webhook`" + ` (` + "`path`" + `, ` + "`secret`" + `, ` + "`verify`" + `), ` + "`poll`" + ` (` + "`every`" + `, ` + "`url`" + `, ` + "`items`" + `, ` + "`key`" + `), ` + "`run`" + ` (` + "`status`" + `, ` + "`workflows`" + `).
+- Step kinds: ` + "`http`" + `, ` + "`command`" + `, ` + "`mcp`" + ` (` + "`server`" + `, ` + "`tool`" + `, ` + "`arguments`" + `, ` + "`allow_failure`" + `), ` + "`agent`" + ` (` + "`use`" + `, ` + "`prompt`" + `, ` + "`system`" + `, ` + "`input`" + `, ` + "`json`" + `, ` + "`schema`" + `, ` + "`model`" + `, ` + "`temperature`" + `, ` + "`max_tokens`" + `), ` + "`stop`" + `.
+- Expressions: ` + "`${trigger.body.field}`" + `, ` + "`${steps.<name>.<field>}`" + `, ` + "`${secrets.<name>}`" + `, ` + "`${run.id}`" + `, ` + "`parse_json()`" + `, ` + "`to_json()`" + `, ` + "`now()`" + `.
+`
+		return &sdk.ReadResourceResult{
+			Contents: []*sdk.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: text}},
+		}, nil
+	})
+
+	s.AddResource(&sdk.Resource{
+		URI:         "onq://capabilities",
+		Name:        "capabilities",
+		Description: "Live instance capabilities: secret names (no values), MCP servers, agents, and health",
+		MIMEType:    "application/json",
+	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, err
+		}
+		secNames, err := b.SecretNames()
+		if err != nil {
+			return nil, err
+		}
+		servers, err := b.MCPServers()
+		if err != nil {
+			return nil, err
+		}
+		agents, err := b.Agents()
+		if err != nil {
+			return nil, err
+		}
+		srvNames := make([]string, 0, len(servers))
+		for n := range servers {
+			srvNames = append(srvNames, n)
+		}
+		sort.Strings(srvNames)
+		agNames := make([]string, 0, len(agents))
+		for n := range agents {
+			agNames = append(agNames, n)
+		}
+		sort.Strings(agNames)
+		raw, _ := json.MarshalIndent(map[string]any{
+			"health":      b.Health(version),
+			"secrets":     secNames,
+			"mcp_servers": srvNames,
+			"agents":      agNames,
+		}, "", "  ")
+		return &sdk.ReadResourceResult{
+			Contents: []*sdk.ResourceContents{{URI: req.Params.URI, MIMEType: "application/json", Text: string(raw)}},
+		}, nil
+	})
+}
+
+func registerPrompts(s *sdk.Server, b Backend) {
+	s.AddPrompt(&sdk.Prompt{
+		Name:        "create_workflow",
+		Description: "Guide for designing, validating, and saving a new OnQ workflow",
+		Arguments: []*sdk.PromptArgument{
+			{Name: "goal", Description: "What the workflow should accomplish", Required: true},
+			{Name: "trigger", Description: "Preferred trigger: schedule, webhook, poll, or run", Required: false},
+		},
+	}, func(ctx context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, err
+		}
+		goal := req.Params.Arguments["goal"]
+		trig := req.Params.Arguments["trigger"]
+		if trig == "" {
+			trig = "choose the best fit (schedule, webhook, poll, or run)"
+		}
+		secNames, _ := b.SecretNames()
+		msg := fmt.Sprintf("Create an OnQ workflow for: %s\nTrigger: %s\nAvailable secret names: %v\n\nFirst inspect onq://format and onq://capabilities, draft valid YAML, call validate_workflow, then save with write_workflow.", goal, trig, secNames)
+		return &sdk.GetPromptResult{
+			Description: "Workflow creation instructions",
+			Messages: []*sdk.PromptMessage{{
+				Role:    "user",
+				Content: &sdk.TextContent{Text: msg},
+			}},
+		}, nil
+	})
+
+	s.AddPrompt(&sdk.Prompt{
+		Name:        "debug_failed_run",
+		Description: "Diagnose a failed OnQ workflow run and propose a fix",
+		Arguments: []*sdk.PromptArgument{
+			{Name: "run_id", Description: "Numeric ID of the failed run", Required: true},
+		},
+	}, func(ctx context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, err
+		}
+		runID := req.Params.Arguments["run_id"]
+		msg := fmt.Sprintf("Debug failed OnQ run #%s. Call read_run(id=%s) and read_workflow on its workflow slug, identify the failing step and root cause, and propose a validated YAML fix using validate_workflow.", runID, runID)
+		return &sdk.GetPromptResult{
+			Description: "Failed run debugging instructions",
+			Messages: []*sdk.PromptMessage{{
+				Role:    "user",
+				Content: &sdk.TextContent{Text: msg},
+			}},
+		}, nil
+	})
+}
+
+func checkIdempotency(b Backend, scope, key, fp string) (RunResult, bool, error) {
+	db, cleanup, err := b.IdempotencyDB()
+	if err != nil || db == nil {
+		return RunResult{}, false, nil
+	}
+	defer cleanup()
+	rec, err := db.GetIdempotency(scope, key, time.Now())
+	if err != nil || rec == nil {
+		return RunResult{}, false, err
+	}
+	if rec.Fingerprint != fp {
+		return RunResult{}, false, codedError("CONFLICT", "idempotency_key was already used with a different request")
+	}
+	var cached RunResult
+	if err := json.Unmarshal([]byte(rec.Response), &cached); err != nil {
+		return RunResult{}, false, nil
+	}
+	return cached, true, nil
+}
+
+func saveIdempotency(b Backend, scope, key, fp string, res RunResult) {
+	db, cleanup, err := b.IdempotencyDB()
+	if err != nil || db == nil {
+		return
+	}
+	defer cleanup()
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return
+	}
+	_ = db.PutIdempotency(store.IdempotencyRecord{
+		Scope:       scope,
+		Key:         key,
+		Fingerprint: fp,
+		Status:      200,
+		Response:    string(raw),
+		CreatedAt:   time.Now().UTC(),
+	})
 }
 
 func decodePayload(v any) (any, error) {
@@ -359,7 +1147,7 @@ func decodePayload(v any) (any, error) {
 
 func validStatus(s string) bool {
 	switch s {
-	case out.Running, out.OK, out.Failed, out.Skipped:
+	case out.Queued, out.Running, out.OK, out.Failed, out.Skipped:
 		return true
 	}
 	return false
@@ -379,6 +1167,7 @@ func summarizeRun(r store.Run, red *secrets.Redactor) RunSummary {
 		Status:   r.Status,
 		Started:  utcTime(r.Started),
 		Error:    errText,
+		FiredBy:  r.FiredBy,
 	}
 	if !r.Finished.IsZero() {
 		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
@@ -390,24 +1179,24 @@ func summarizeRun(r store.Run, red *secrets.Redactor) RunSummary {
 	return s
 }
 
-func detailRun(run *store.Run, red *secrets.Redactor) RunDetail {
-	payload := run.Payload
-	if red != nil {
-		payload = red.Value(payload)
-	}
+func detailRun(run *store.Run, red *secrets.Redactor, includeIO bool) RunDetail {
 	d := RunDetail{
 		RunSummary: summarizeRun(*run, red),
-		Payload:    payload,
 		Steps:      make([]AttemptSummary, 0, len(run.Steps)),
 	}
-	for _, a := range run.Steps {
-		inVal, outVal, errText := a.Input, a.Output, a.Error
+	if includeIO {
+		payload := run.Payload
 		if red != nil {
-			inVal = red.Value(inVal)
-			outVal = red.Value(outVal)
+			payload = red.Value(payload)
+		}
+		d.Payload = payload
+	}
+	for _, a := range run.Steps {
+		errText := a.Error
+		if red != nil {
 			errText = red.String(errText)
 		}
-		d.Steps = append(d.Steps, AttemptSummary{
+		as := AttemptSummary{
 			Name:       a.Name,
 			Kind:       a.Kind,
 			Status:     a.Status,
@@ -416,10 +1205,17 @@ func detailRun(run *store.Run, red *secrets.Redactor) RunDetail {
 			Stopped:    a.Stopped,
 			Started:    utcTime(a.Started),
 			DurationMS: a.Duration.Milliseconds(),
-			Input:      inVal,
-			Output:     outVal,
 			Error:      errText,
-		})
+		}
+		if includeIO {
+			inVal, outVal := a.Input, a.Output
+			if red != nil {
+				inVal = red.Value(inVal)
+				outVal = red.Value(outVal)
+			}
+			as.Input, as.Output = inVal, outVal
+		}
+		d.Steps = append(d.Steps, as)
 	}
 	return d
 }
@@ -427,20 +1223,20 @@ func detailRun(run *store.Run, red *secrets.Redactor) RunDetail {
 func friendlyFileError(slug string, err error) error {
 	var inv *wfiles.InvalidError
 	if errors.As(err, &inv) {
-		return errors.New(inv.Error())
+		return codedError("VALIDATION_FAILED", inv.Error())
 	}
 	if errors.Is(err, wfiles.ErrConflict) {
-		return fmt.Errorf("workflow %q changed on disk since it was read; read it again with read_workflow before writing", slug)
+		return codedError("CONFLICT", fmt.Sprintf("workflow %q changed on disk since it was read; read it again with read_workflow before writing", slug))
 	}
 	if errors.Is(err, wfiles.ErrNotFound) {
-		return fmt.Errorf("no workflow %q; list_workflows lists the workflows there are", slug)
+		return codedError("NOT_FOUND", fmt.Sprintf("no workflow %q; list_workflows lists the workflows there are", slug))
 	}
 	return err
 }
 
 func friendlyRunError(slug string, err error) error {
 	if errors.Is(err, triggers.ErrStopping) {
-		return errors.New("onq is stopping, so the run was not started")
+		return codedError("UNAVAILABLE", "onq is stopping, so the run was not started")
 	}
 	return friendlyFileError(slug, err)
 }

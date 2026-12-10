@@ -18,6 +18,11 @@ func runRerun(c *Context) int {
 	if err != nil || len(args) != 1 {
 		return usage(c, "rerun <run-id> [--json]")
 	}
+	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
+		return code
+	} else if isRemote {
+		return c.remoteRerun(rc, args[0])
+	}
 	old, code := c.getRun(args[0])
 	if code != exit.OK {
 		return code

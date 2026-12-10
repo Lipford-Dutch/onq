@@ -78,6 +78,11 @@ func secretsSet(c *Context, name string) int {
 // secretsList prints the name of every secret, from the file and the
 // environment; never a value.
 func secretsList(c *Context) int {
+	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
+		return code
+	} else if isRemote {
+		return c.remoteSecretsList(rc)
+	}
 	s, code := c.Secrets()
 	if code != exit.OK {
 		return code
