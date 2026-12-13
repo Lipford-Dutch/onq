@@ -157,6 +157,7 @@ type probeKind struct {
 	failOnce map[string]bool
 	failPerm map[string]bool
 	delay    time.Duration
+	delays   map[string]time.Duration
 }
 
 func (p *probeKind) Check(cfg *steps.Node) []steps.FieldError { return nil }
@@ -183,9 +184,13 @@ func (p *probeKind) Run(ctx context.Context, input any) (any, error) {
 		p.mu.Unlock()
 	}()
 
-	if p.delay > 0 {
+	d := p.delay
+	if custom, ok := p.delays[key]; ok {
+		d = custom
+	}
+	if d > 0 {
 		select {
-		case <-time.After(p.delay):
+		case <-time.After(d):
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -216,6 +221,7 @@ func registerProbe() *probeKind {
 	probeInst.failOnce = map[string]bool{}
 	probeInst.failPerm = map[string]bool{}
 	probeInst.delay = 0
+	probeInst.delays = map[string]time.Duration{}
 	probeInst.mu.Unlock()
 	return probeInst
 }
@@ -266,6 +272,7 @@ steps:
 	t.Run("parallel fail-fast reports failing item index", func(t *testing.T) {
 		p := registerProbe()
 		p.delay = 30 * time.Millisecond
+		p.delays = map[string]time.Duration{"a": 1 * time.Millisecond, "b": 15 * time.Millisecond}
 		p.failPerm = map[string]bool{"b": true}
 
 		wf, errs := workflow.Parse("parfail.yaml", []byte(`
@@ -292,6 +299,40 @@ steps:
 		// Remaining queued items should not all have run due to fail-fast cancellation.
 		if p.attempts["h"] != 0 {
 			t.Fatalf("expected fail-fast to skip late item h, attempts=%v", p.attempts)
+		}
+	})
+
+	t.Run("higher-index failure is not masked by lower-index cancellation", func(t *testing.T) {
+		p := registerProbe()
+		p.delays = map[string]time.Duration{
+			"a": 200 * time.Millisecond,
+			"b": 5 * time.Millisecond,
+		}
+		p.failPerm = map[string]bool{"b": true}
+
+		wf, errs := workflow.Parse("parmask.yaml", []byte(`
+name: Parallel error precedence
+on:
+  webhook: {path: /hooks/parmask}
+steps:
+  - name: work
+    for_each: [a, b, c, d]
+    max_parallel: 2
+    foreach_probe:
+      key: ${item}
+`), nil)
+		if len(errs) != 0 {
+			t.Fatalf("parse errs: %v", errs)
+		}
+		res := engine.Run(context.Background(), wf, map[string]any{}, engine.Options{})
+		if res.Status != out.Failed {
+			t.Fatalf("status = %s, want failed", res.Status)
+		}
+		if !strings.Contains(res.Error, "item 1: permanent failure on b") {
+			t.Fatalf("real error masked: got %q", res.Error)
+		}
+		if strings.Contains(res.Error, "context canceled") {
+			t.Fatalf("unexpected context canceled in error: %q", res.Error)
 		}
 	})
 }

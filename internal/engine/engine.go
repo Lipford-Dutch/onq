@@ -420,7 +420,7 @@ func runForEachStep(
 				outVal, err := runForEachItem(gctx, st, kind, vars, items[i], i, attempts, timeout, clock)
 				if err != nil {
 					errMu.Lock()
-					if firstErr == nil || i < firstErrIdx {
+					if firstErr == nil {
 						firstErr = err
 						firstErrIdx = i
 					}
