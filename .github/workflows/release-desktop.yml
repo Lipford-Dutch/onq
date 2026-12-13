@@ -1,0 +1,400 @@
+name: Release Desktop
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing or new GitHub release tag (leave blank for dry-run artifacts only)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS (arm64 signed & notarized)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Resolve tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            RELEASE_TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+            RELEASE_TAG="$INPUT_TAG"
+          else
+            TAG="dev-${GITHUB_SHA::7}"
+            RELEASE_TAG=""
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Tauri CLI v2
+        run: npm install -g @tauri-apps/cli@2
+
+      - name: Build OnQ Go binary
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p desktop/src-tauri/resources/bin
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
+            -ldflags "-s -w -X main.version=${TAG#v}" \
+            -o desktop/src-tauri/resources/bin/onq \
+            ./cmd/onq
+          chmod +x desktop/src-tauri/resources/bin/onq
+
+      - name: Build Tauri macOS app bundle
+        working-directory: desktop
+        run: tauri build --target aarch64-apple-darwin --bundles app
+
+      - name: Import signing certificate, sign, package DMG, and notarize
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGN_IDENTITY: "${{ secrets.APPLE_SIGN_IDENTITY || 'Developer ID Application: Keith Bloemendaal (7J7BA9AK78)' }}"
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD || secrets.PPLE_NOTARY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          CERT_PATH="$RUNNER_TEMP/cert.p12"
+
+          echo "$APPLE_CERT_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          APP_PATH="desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/OnQ.app"
+          test -d "$APP_PATH"
+
+          # Sign bundled Go binary inside the app bundle with Hardened Runtime first
+          BUNDLED_BIN="$(find "$APP_PATH/Contents/Resources" -type f -name onq | head -n 1)"
+          test -n "$BUNDLED_BIN"
+          chmod +x "$BUNDLED_BIN"
+          codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$BUNDLED_BIN"
+
+          # Sign the .app bundle with Hardened Runtime
+          codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+          # Create DMG with Applications symlink
+          DMG_STAGING="$RUNNER_TEMP/dmg-staging"
+          rm -rf "$DMG_STAGING"
+          mkdir -p "$DMG_STAGING"
+          cp -R "$APP_PATH" "$DMG_STAGING/OnQ.app"
+          ln -s /Applications "$DMG_STAGING/Applications"
+
+          mkdir -p dist-desktop
+          DMG_NAME="OnQ-${TAG}-macOS-arm64-signed.dmg"
+          DMG_PATH="dist-desktop/${DMG_NAME}"
+          hdiutil create -volname "OnQ" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH"
+
+          # Sign DMG
+          codesign --force --timestamp --sign "$APPLE_SIGN_IDENTITY" "$DMG_PATH"
+
+          # Notarize and staple DMG
+          xcrun notarytool submit "$DMG_PATH" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_NOTARY_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+
+          xcrun stapler staple "$DMG_PATH"
+          xcrun stapler validate "$DMG_PATH"
+          spctl -a -vv -t open --context context:primary-signature "$DMG_PATH"
+
+          # Clean up temporary keychain & cert
+          rm -f "$CERT_PATH"
+          security delete-keychain "$KEYCHAIN_PATH" || true
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: onq-desktop-macos-${{ steps.meta.outputs.tag }}
+          path: dist-desktop/*.dmg
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release
+        if: steps.meta.outputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --draft --title "OnQ ${RELEASE_TAG}" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" dist-desktop/*.dmg --clobber
+
+  windows:
+    name: Windows (x64 signed NSIS)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve tag
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if ($env:EVENT_NAME -eq "push") {
+            $tag = $env:REF_NAME
+            $releaseTag = $env:REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG
+            $releaseTag = $env:INPUT_TAG
+          } else {
+            $tag = "dev-" + $env:GITHUB_SHA.Substring(0, 7)
+            $releaseTag = ""
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "release_tag=$releaseTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install Tauri CLI v2
+        shell: pwsh
+        run: npm install -g @tauri-apps/cli@2
+
+      - name: Build OnQ Go binary
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          New-Item -ItemType Directory -Force -Path desktop/src-tauri/resources/bin | Out-Null
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          $ver = $env:TAG.TrimStart('v')
+          go build -ldflags "-s -w -X main.version=$ver" -o desktop/src-tauri/resources/bin/onq.exe ./cmd/onq
+
+      - name: Build Tauri Windows NSIS installer
+        working-directory: desktop
+        shell: pwsh
+        run: tauri build --bundles nsis
+
+      - name: Stage NSIS installer
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-desktop | Out-Null
+          $nsis = Get-ChildItem -Path "desktop/src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $nsis) {
+            throw "NSIS installer not found"
+          }
+          $dest = Join-Path "dist-desktop" "OnQ-$($env:TAG)-Windows-x64-setup.exe"
+          Copy-Item -Path $nsis.FullName -Destination $dest -Force
+          Write-Host "Staged $dest"
+
+      - name: Azure login for Artifact Signing
+        shell: pwsh
+        run: |
+          az login --service-principal `
+            -u "$env:AZURE_CLIENT_ID" `
+            -p "$env:AZURE_CLIENT_SECRET" `
+            --tenant "$env:AZURE_TENANT_ID" `
+            --allow-no-subscriptions
+
+      - name: Sign Windows installer with Azure Artifact Signing
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          trusted-signing-account-name: kodade-signing
+          certificate-profile-name: kodade-public-trust
+          files-folder: ${{ github.workspace }}\dist-desktop
+          files-folder-filter: OnQ-*-Windows-x64-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify Authenticode signature
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $exe = Join-Path "dist-desktop" "OnQ-$($env:TAG)-Windows-x64-setup.exe"
+          $sig = Get-AuthenticodeSignature -FilePath $exe
+          $sig | Format-List
+          if ($sig.Status -ne "Valid") {
+            throw "Expected Valid Authenticode signature on $exe, got $($sig.Status): $($sig.StatusMessage)"
+          }
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: onq-desktop-windows-${{ steps.meta.outputs.tag }}
+          path: dist-desktop/OnQ-*-Windows-x64-setup.exe
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release
+        if: steps.meta.outputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+        run: |
+          gh release view "$env:RELEASE_TAG" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "$env:RELEASE_TAG" --draft --title "OnQ $($env:RELEASE_TAG)" --generate-notes
+          }
+          $files = Get-ChildItem -Path "dist-desktop" -Filter "OnQ-*-Windows-x64-setup.exe"
+          gh release upload "$env:RELEASE_TAG" $files.FullName --clobber
+
+  linux:
+    name: Linux (x64 deb & AppImage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            RELEASE_TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+            RELEASE_TAG="$INPUT_TAG"
+          else
+            TAG="dev-${GITHUB_SHA::7}"
+            RELEASE_TAG=""
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Install Tauri CLI v2
+        run: npm install -g @tauri-apps/cli@2
+
+      - name: Build OnQ Go binary
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p desktop/src-tauri/resources/bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -ldflags "-s -w -X main.version=${TAG#v}" \
+            -o desktop/src-tauri/resources/bin/onq \
+            ./cmd/onq
+          chmod +x desktop/src-tauri/resources/bin/onq
+
+      - name: Build Tauri Linux deb & AppImage bundles
+        working-directory: desktop
+        env:
+          NO_STRIP: 'true'
+        run: tauri build --bundles deb,appimage
+
+      - name: Stage Linux bundles
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-desktop
+          DEB_FILE="$(find desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)"
+          APPIMAGE_FILE="$(find desktop/src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)"
+          test -n "$DEB_FILE"
+          test -n "$APPIMAGE_FILE"
+          cp "$DEB_FILE" "dist-desktop/OnQ-${TAG}-Linux-amd64.deb"
+          cp "$APPIMAGE_FILE" "dist-desktop/OnQ-${TAG}-Linux-x86_64.AppImage"
+          ls -lh dist-desktop/
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: onq-desktop-linux-${{ steps.meta.outputs.tag }}
+          path: |
+            dist-desktop/*.deb
+            dist-desktop/*.AppImage
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release
+        if: steps.meta.outputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --draft --title "OnQ ${RELEASE_TAG}" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" dist-desktop/*.deb dist-desktop/*.AppImage --clobber
