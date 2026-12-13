@@ -11,6 +11,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
@@ -63,11 +64,12 @@ type busy struct {
 
 // firing is one run that has fired and is stored as running.
 type firing struct {
-	wf      *workflow.Workflow
-	kind    string
-	payload any
-	rec     *store.Recorder
-	id      int64
+	wf        *workflow.Workflow
+	kind      string
+	payload   any
+	rec       *store.Recorder
+	id        int64
+	responder *syncResponder // non-nil for synchronous webhooks
 }
 
 // Queued is the status Fire gives a firing waiting its turn; the run is
@@ -132,6 +134,10 @@ func (r *Runner) Fire(wf *workflow.Workflow, kind string, payload any) (Fired, e
 // re-runs. The web UI fires by hand and re-runs through it, as kind
 // manual, which a busy workflow stores as skipped, as a schedule does.
 func (r *Runner) FireMeta(wf *workflow.Workflow, meta store.Meta, payload any) (Fired, error) {
+	return r.fireWithResponder(wf, meta, payload, nil)
+}
+
+func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, payload any, resp *syncResponder) (Fired, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopping {
@@ -182,7 +188,7 @@ func (r *Runner) FireMeta(wf *workflow.Workflow, meta store.Meta, payload any) (
 		if err != nil {
 			return Fired{}, err
 		}
-		f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id}
+		f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
 		b.queue = append(b.queue, f)
 		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
 		return Fired{id, Queued}, nil
@@ -191,7 +197,7 @@ func (r *Runner) FireMeta(wf *workflow.Workflow, meta store.Meta, payload any) (
 	if err != nil {
 		return Fired{}, err
 	}
-	f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id}
+	f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
 	b.active++
 	r.start(f)
 	return Fired{id, out.Running}, nil
@@ -265,7 +271,14 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 		r.abandonWithReason(f, sec, reason)
 		return
 	}
-	res := engine.Run(runCtx, f.wf, f.payload, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
+	execCtx := runCtx
+	if f.responder != nil {
+		execCtx = steps.WithResponder(execCtx, f.responder)
+	}
+	res := engine.Run(execCtx, f.wf, f.payload, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
+	if f.responder != nil {
+		f.responder.Finish(res)
+	}
 	kv := []any{"workflow", f.wf.Slug, "run", f.id, "status", res.Status, "duration", res.Finished.Sub(res.Started)}
 	if res.Error != "" {
 		kv = append(kv, "error", res.Error)
@@ -322,10 +335,17 @@ func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) 
 		Error:    reason,
 	}
 	if len(f.wf.OnFailure) > 0 {
-		engine.RunOnFailure(r.ctx, f.wf, res, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
+		failCtx := r.ctx
+		if f.responder != nil {
+			failCtx = steps.WithResponder(failCtx, f.responder)
+		}
+		engine.RunOnFailure(failCtx, f.wf, res, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
 	}
 	if err := f.rec.Abandon(now, reason); err != nil {
 		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
+	}
+	if f.responder != nil {
+		f.responder.Finish(res)
 	}
 	r.log.Log("finished", "workflow", f.wf.Slug, "run", f.id, "status", out.Failed, "error", reason)
 	r.notifyFinished(f.wf, f.kind, res)
