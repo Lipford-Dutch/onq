@@ -46,6 +46,9 @@ type Respond struct {
 	MaxBody int64 // a larger response body fails the step
 }
 
+// NoForEach reports that a respond step cannot be repeated with for_each.
+func (*Respond) NoForEach() bool { return true }
+
 var respondFields = map[string]Field{
 	"status":  {Type: Int},
 	"headers": {Type: TextMap},

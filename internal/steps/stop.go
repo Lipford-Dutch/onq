@@ -15,6 +15,8 @@ func (stopKind) Check(cfg *Node) []FieldError { return CheckType("", cfg, Text) 
 
 func (stopKind) Outputs() map[string]Type { return map[string]Type{"reason": Text} }
 
+func (stopKind) NoForEach() bool { return true }
+
 // Run returns the reason and ErrStop.
 func (stopKind) Run(_ context.Context, raw any) (any, error) {
 	reason, ok := raw.(string)

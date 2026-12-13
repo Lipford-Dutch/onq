@@ -115,8 +115,21 @@ type scope struct {
 	roots   []string       // allowed names, in the order messages list them
 	steps   map[string]int // every step's index
 	kinds   []string       // every step's kind
+	forEach []bool         // whether step i iterates with for_each
 	self    int            // this step's index; -1 outside steps
 	secrets secrets.Store
+}
+
+func (s *scope) withForEach() *scope {
+	cp := *s
+	cp.roots = append(append([]string(nil), s.roots...), "item", "index")
+	return &cp
+}
+
+// forEachOutputs are the output fields of any step with for_each.
+var forEachOutputs = map[string]steps.Type{
+	"results": steps.List,
+	"count":   steps.Int,
 }
 
 func (s *scope) allows(name string) bool {
@@ -217,6 +230,8 @@ func (s *scope) env() (*cel.Env, error) {
 		switch r {
 		case "trigger", "response", "item":
 			opts = append(opts, cel.Variable(r, cel.DynType))
+		case "index":
+			opts = append(opts, cel.Variable(r, cel.IntType))
 		case "secrets":
 			opts = append(opts, cel.Variable(r, cel.MapType(cel.StringType, cel.StringType)))
 		case "run":
@@ -232,6 +247,12 @@ func (s *scope) env() (*cel.Env, error) {
 				continue
 			}
 			opts = append(opts, cel.Variable("steps."+name, cel.MapType(cel.StringType, cel.DynType)))
+			if i < len(s.forEach) && s.forEach[i] {
+				for f, t := range forEachOutputs {
+					opts = append(opts, cel.Variable("steps."+name+"."+f, celType(t)))
+				}
+				continue
+			}
 			k, _ := steps.Lookup(s.kinds[i])
 			if k == nil {
 				continue
@@ -469,18 +490,25 @@ func (sc *scope) root(name string, chain []string, msgs *[]string) {
 		case i > sc.self:
 			add("step %q runs after this one; a step can only use the steps before it", step)
 		case len(chain) > 1:
-			k, _ := steps.Lookup(sc.kinds[i])
-			if k == nil || k.Outputs() == nil {
-				return
+			var outs map[string]steps.Type
+			kindLabel := sc.kinds[i]
+			if i < len(sc.forEach) && sc.forEach[i] {
+				outs = forEachOutputs
+				kindLabel = "for_each"
+			} else {
+				k, _ := steps.Lookup(sc.kinds[i])
+				if k == nil || k.Outputs() == nil {
+					return
+				}
+				outs = k.Outputs()
 			}
-			outs := k.Outputs()
 			if _, ok := outs[chain[1]]; !ok {
 				fields := make([]string, 0, len(outs))
 				for f := range outs {
 					fields = append(fields, f)
 				}
 				sort.Strings(fields)
-				add("step %q has no output %q%s; %s steps give %s", step, chain[1], steps.Suggest(chain[1], fields), sc.kinds[i], steps.JoinWords(fields, "and"))
+				add("step %q has no output %q%s; %s steps give %s", step, chain[1], steps.Suggest(chain[1], fields), kindLabel, steps.JoinWords(fields, "and"))
 			}
 		}
 	}
@@ -518,7 +546,7 @@ func parseMessage(src string, errs []*cel.Error) string {
 		msg += " (" + strings.TrimPrefix(first, "Syntax error: ") + ")"
 	}
 	msg += "; write $${ for a literal ${"
-	if name := leadingName.FindString(src); name != "" && name != "trigger" && name != "steps" && name != "secrets" && name != "run" {
+	if name := leadingName.FindString(src); name != "" && name != "trigger" && name != "steps" && name != "secrets" && name != "run" && name != "item" && name != "index" {
 		msg += ", or use $" + name + " without braces"
 	}
 	return msg
@@ -592,8 +620,9 @@ type Vars struct {
 	Trigger       any
 	Steps         map[string]any // outputs of the steps that have run
 	Secrets       secrets.Store
-	Response      any // poll items only
-	Item          any // poll key only
+	Response      any   // poll items only
+	Item          any   // poll key and for_each
+	Index         int64 // for_each 0-based index
 	RunID         int64
 	RunWorkflow   string
 	RunError      string
@@ -622,6 +651,7 @@ func (v Vars) activation() map[string]any {
 		"secrets":         sec,
 		"response":        v.Response,
 		"item":            v.Item,
+		"index":           v.Index,
 		"run":             runMap,
 		"run.id":          v.RunID,
 		"run.workflow":    v.RunWorkflow,

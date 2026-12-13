@@ -17,3 +17,9 @@ type Linker interface {
 type DefaultTimeouter interface {
 	DefaultTimeout() time.Duration
 }
+
+// NoForEacher is a kind that cannot be used with for_each, such as stop or
+// respond.
+type NoForEacher interface {
+	NoForEach() bool
+}

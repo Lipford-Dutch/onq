@@ -663,7 +663,7 @@ for f in examples/*.yaml; do
 done
 if [ "$n" -lt 6 ]; then echo "want at least 6 examples, have $n"; exit 1; fi
 # Between them the examples use every trigger and every step kind.
-for key in 'schedule:' 'webhook:' 'poll:' 'http:' 'command:' 'mcp:' 'agent:' 'respond:' 'stop:'; do
+for key in 'schedule:' 'webhook:' 'poll:' 'http:' 'command:' 'mcp:' 'agent:' 'respond:' 'stop:' 'for_each:'; do
   grep -q "^ *$key" examples/*.yaml || { echo "no example uses $key"; exit 1; }
 done
 # The examples that need nothing run, with the command their header gives.

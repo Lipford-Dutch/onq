@@ -1,0 +1,19 @@
+# Fan-out: runs one step once per item in a list with bounded concurrency,
+# then summarizes the ordered results in a follow-up step.
+# Triggers: webhook. Steps: command (with for_each and max_parallel).
+#
+# Needs: nothing
+# Try it: onq run examples/for-each.yaml --payload examples/payloads/for-each.json
+name: Fan-out notifications
+on:
+  webhook:
+    path: /hooks/fanout
+steps:
+  - name: notify
+    for_each: ${trigger.body.recipients}
+    max_parallel: 3
+    command:
+      argv: [echo, "sent #${index} to ${item.name} <${item.email}>"]
+  - name: summary
+    command:
+      argv: [echo, "notified ${steps.notify.count} recipients; first: ${steps.notify.results[0].stdout}"]
