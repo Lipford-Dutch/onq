@@ -89,6 +89,11 @@ jobs:
         run: |
           set -euo pipefail
 
+          if [ -z "$APPLE_NOTARY_PASSWORD" ] || [ -z "$APPLE_ID" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "::error::Missing Apple notarization credentials (APPLE_ID, APPLE_TEAM_ID, or APPLE_NOTARY_PASSWORD)." >&2
+            exit 1
+          fi
+
           KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
           KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
           CERT_PATH="$RUNNER_TEMP/cert.p12"
@@ -114,7 +119,20 @@ jobs:
           codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP_PATH"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
-          # Create DMG with Applications symlink
+          # Notarize and staple the .app bundle BEFORE packing the DMG
+          APP_ZIP="$RUNNER_TEMP/OnQ-app.zip"
+          rm -f "$APP_ZIP"
+          ditto -c -k --keepParent "$APP_PATH" "$APP_ZIP"
+          xcrun notarytool submit "$APP_ZIP" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_NOTARY_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          rm -f "$APP_ZIP"
+          xcrun stapler staple "$APP_PATH"
+          xcrun stapler validate "$APP_PATH"
+
+          # Create DMG with Applications symlink from the stapled .app
           DMG_STAGING="$RUNNER_TEMP/dmg-staging"
           rm -rf "$DMG_STAGING"
           mkdir -p "$DMG_STAGING"
