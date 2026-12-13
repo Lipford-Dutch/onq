@@ -20,7 +20,7 @@ var (
 	overlaps    = []string{OverlapSkip, OverlapQueue, OverlapAllow}
 	triggerKeys = []string{Poll, Run, Schedule, Webhook}
 	runStatuses = []string{"failed", "ok", "skipped"}
-	commonKeys  = []string{"if", "name", "retry", "timeout"}
+	commonKeys  = []string{"for_each", "if", "max_parallel", "name", "retry", "timeout"}
 )
 
 // Limits on the keys whose shape M1 checks and later milestones act on.
@@ -460,6 +460,7 @@ func (p *parser) steps(list *steps.Node) *scope {
 	for i, n := range list.List {
 		st := p.stepShape(i, n)
 		sc.kinds = append(sc.kinds, st.Kind)
+		sc.forEach = append(sc.forEach, st.ForEach != nil)
 		if st.Name != "" {
 			if _, dup := sc.steps[st.Name]; dup {
 				p.add(st.Name, "name", n.Map["name"].Line, "step name %q is used twice; step names must be unique", st.Name)
@@ -470,7 +471,7 @@ func (p *parser) steps(list *steps.Node) *scope {
 		p.wf.Steps = append(p.wf.Steps, st)
 	}
 	for i, st := range p.wf.Steps {
-		if st.Config == nil && st.If == nil {
+		if st.Config == nil && st.If == nil && st.ForEach == nil {
 			continue
 		}
 		sc.self = i
@@ -478,8 +479,13 @@ func (p *parser) steps(list *steps.Node) *scope {
 		if st.If != nil {
 			p.condition(label, st.If, sc)
 		}
+		cfgScope := sc
+		if st.ForEach != nil {
+			p.forEach(label, st.ForEach, sc)
+			cfgScope = sc.withForEach()
+		}
 		if st.Config != nil {
-			p.expressions(label, st.Kind, st.Config, sc)
+			p.expressions(label, st.Kind, st.Config, cfgScope)
 			if k, ok := steps.Lookup(st.Kind); ok {
 				p.fieldErrs(label, st.Kind, k.Check(st.Config), "")
 			}
@@ -500,6 +506,7 @@ func (p *parser) onFailureSteps(list *steps.Node, sc *scope) {
 	for i, n := range list.List {
 		st := p.stepShape(i, n)
 		sc.kinds = append(sc.kinds, st.Kind)
+		sc.forEach = append(sc.forEach, st.ForEach != nil)
 		if st.Name != "" {
 			if _, dup := sc.steps[st.Name]; dup {
 				p.add(st.Name, "name", n.Map["name"].Line, "step name %q is used twice; step names must be unique", st.Name)
@@ -510,7 +517,7 @@ func (p *parser) onFailureSteps(list *steps.Node, sc *scope) {
 		p.wf.OnFailure = append(p.wf.OnFailure, st)
 	}
 	for i, st := range p.wf.OnFailure {
-		if st.Config == nil && st.If == nil {
+		if st.Config == nil && st.If == nil && st.ForEach == nil {
 			continue
 		}
 		sc.self = offset + i
@@ -518,8 +525,13 @@ func (p *parser) onFailureSteps(list *steps.Node, sc *scope) {
 		if st.If != nil {
 			p.condition(label, st.If, sc)
 		}
+		cfgScope := sc
+		if st.ForEach != nil {
+			p.forEach(label, st.ForEach, sc)
+			cfgScope = sc.withForEach()
+		}
 		if st.Config != nil {
-			p.expressions(label, st.Kind, st.Config, sc)
+			p.expressions(label, st.Kind, st.Config, cfgScope)
 			if k, ok := steps.Lookup(st.Kind); ok {
 				p.fieldErrs(label, st.Kind, k.Check(st.Config), "")
 			}
@@ -562,7 +574,7 @@ func (p *parser) stepShape(i int, n *steps.Node) *Step {
 			found = append(found, k)
 		default:
 			all := append(append([]string(nil), commonKeys...), kinds...)
-			p.add(label, k, n.Map[k].Line, "unknown key %q%s; a step has name, if, retry, timeout and one of %s", k, steps.Suggest(k, all), steps.JoinWords(kinds, "or"))
+			p.add(label, k, n.Map[k].Line, "unknown key %q%s; a step has name, if, for_each, max_parallel, retry, timeout and one of %s", k, steps.Suggest(k, all), steps.JoinWords(kinds, "or"))
 		}
 	}
 	switch len(found) {
@@ -575,6 +587,27 @@ func (p *parser) stepShape(i int, n *steps.Node) *Step {
 	}
 	if v, ok := n.Map["if"]; ok {
 		st.If = v
+	}
+	if v, ok := n.Map["for_each"]; ok {
+		st.ForEach = v
+		if st.Kind != "" {
+			if k, ok := steps.Lookup(st.Kind); ok {
+				if nf, ok := k.(steps.NoForEacher); ok && nf.NoForEach() {
+					p.add(label, "for_each", v.Line, "cannot be used on a %s step", st.Kind)
+				}
+			}
+		}
+	}
+	if v, ok := n.Map["max_parallel"]; ok {
+		if st.ForEach == nil {
+			p.add(label, "max_parallel", v.Line, "only applies with for_each")
+		} else if mp, ok := v.Value.(int64); !ok || v.Kind != steps.ScalarNode {
+			p.add(label, "max_parallel", v.Line, "must be a whole number from 1 to %d", MaxForEachParallel)
+		} else if mp < 1 || mp > MaxForEachParallel {
+			p.add(label, "max_parallel", v.Line, "must be from 1 to %d", MaxForEachParallel)
+		} else {
+			st.MaxParallel = int(mp)
+		}
 	}
 	if v, ok := n.Map["retry"]; ok {
 		st.Retry = p.retry(label, v)
@@ -661,6 +694,39 @@ func (p *parser) condition(label string, n *steps.Node, sc *scope) {
 	}
 	if n.ExprType != steps.Bool && n.ExprType != steps.Any {
 		p.add(label, "if", n.Line, "must give true or false, but this expression gives %s", n.ExprType.Word())
+	}
+}
+
+// forEach checks a for_each: a literal YAML list (bounded by MaxForEachItems)
+// or one expression that gives a list.
+func (p *parser) forEach(label string, n *steps.Node, sc *scope) {
+	switch n.Kind {
+	case steps.ListNode:
+		if len(n.List) > MaxForEachItems {
+			p.add(label, "for_each", n.Line, "has %d items; at most %d are allowed", len(n.List), MaxForEachItems)
+		}
+		p.expressions(label, "for_each", n, sc)
+	case steps.ScalarNode:
+		s, ok := n.Value.(string)
+		if !ok {
+			p.add(label, "for_each", n.Line, "must be a list or one expression that gives a list, like ${trigger.body.items}")
+			return
+		}
+		before := len(p.errs)
+		p.expressions(label, "for_each", n, sc)
+		if len(p.errs) > before {
+			return
+		}
+		t, _ := n.Expr.(*Template)
+		if t == nil || !t.whole {
+			p.add(label, "for_each", n.Line, "must be a list or one expression that gives a list, like ${trigger.body.items}; %q is text", s)
+			return
+		}
+		if n.ExprType != steps.List && n.ExprType != steps.Any {
+			p.add(label, "for_each", n.Line, "must give a list, not %s", n.ExprType.Word())
+		}
+	default:
+		p.add(label, "for_each", n.Line, "must be a list or one expression that gives a list, like ${trigger.body.items}")
 	}
 }
 

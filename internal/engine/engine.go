@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/out"
@@ -271,6 +273,9 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 	if !ok {
 		return finish(out.Failed, fmt.Errorf("unknown step kind %q", st.Kind))
 	}
+	if st.ForEach != nil {
+		return runForEachStep(ctx, st, kind, vars, attempts, clock, sr, onStart, emit)
+	}
 	in, err := workflow.Resolve(ctx, st.Config, vars)
 	if err != nil {
 		return finish(out.Failed, err)
@@ -307,6 +312,194 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 		if clock.Sleep(ctx, st.Retry.Wait(n)) != nil {
 			return last
 		}
+	}
+}
+
+// runForEachStep resolves st.ForEach to a bounded list and runs kind once per
+// item, sequentially or with bounded concurrency (st.MaxParallel), preserving
+// input order in the output's results list.
+func runForEachStep(
+	ctx context.Context,
+	st *workflow.Step,
+	kind steps.Kind,
+	vars workflow.Vars,
+	attempts int,
+	clock Clock,
+	sr StepResult,
+	onStart, emit func(StepResult),
+) StepResult {
+	finish := func(status string, err error) StepResult {
+		sr.Status = status
+		if err != nil {
+			sr.Error = err.Error()
+		}
+		sr.Duration = clock.Now().Sub(sr.Started)
+		emit(sr)
+		return sr
+	}
+	sr.Attempt, sr.Attempts = 1, 1
+	rawItems, err := workflow.Resolve(ctx, st.ForEach, vars)
+	if err != nil {
+		return finish(out.Failed, fmt.Errorf("for_each: %w", err))
+	}
+	items, ok := rawItems.([]any)
+	if !ok {
+		return finish(out.Failed, fmt.Errorf("for_each: must give a list, got %s", valueTypeWord(rawItems)))
+	}
+	if len(items) > workflow.MaxForEachItems {
+		return finish(out.Failed, fmt.Errorf("for_each: has %d items; at most %d are allowed", len(items), workflow.MaxForEachItems))
+	}
+	maxParallel := st.MaxParallel
+	if maxParallel <= 0 {
+		maxParallel = workflow.DefaultMaxParallel
+	}
+	timeout := st.Timeout
+	if d, ok := kind.(steps.DefaultTimeouter); ok && timeout <= 0 {
+		timeout = d.DefaultTimeout()
+	}
+	if timeout <= 0 {
+		timeout = workflow.DefaultTimeout
+	}
+	sr.Status = out.Running
+	sr.Input = map[string]any{
+		"for_each":     items,
+		"max_parallel": maxParallel,
+	}
+	if onStart != nil {
+		onStart(sr)
+	}
+	if len(items) == 0 {
+		sr.Output = map[string]any{
+			"results": []any{},
+			"count":   int64(0),
+		}
+		return finish(out.OK, nil)
+	}
+	results := make([]any, len(items))
+	if maxParallel == 1 {
+		for i, item := range items {
+			if err := ctx.Err(); err != nil {
+				return finish(out.Failed, fmt.Errorf("item %d: the run was stopped: %v", i, err))
+			}
+			outVal, err := runForEachItem(ctx, st, kind, vars, item, i, attempts, timeout, clock)
+			if err != nil {
+				return finish(out.Failed, fmt.Errorf("item %d: %w", i, err))
+			}
+			results[i] = outVal
+		}
+		sr.Output = map[string]any{
+			"results": results,
+			"count":   int64(len(items)),
+		}
+		return finish(out.OK, nil)
+	}
+
+	gctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		nextIdx     atomic.Int64
+		errMu       sync.Mutex
+		firstErr    error
+		firstErrIdx = -1
+		wg          sync.WaitGroup
+	)
+	workers := min(maxParallel, len(items))
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if gctx.Err() != nil {
+					return
+				}
+				i := int(nextIdx.Add(1) - 1)
+				if i >= len(items) {
+					return
+				}
+				outVal, err := runForEachItem(gctx, st, kind, vars, items[i], i, attempts, timeout, clock)
+				if err != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						firstErrIdx = i
+					}
+					errMu.Unlock()
+					cancel()
+					return
+				}
+				results[i] = outVal
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return finish(out.Failed, fmt.Errorf("item %d: %w", firstErrIdx, firstErr))
+	}
+	if err := ctx.Err(); err != nil {
+		return finish(out.Failed, fmt.Errorf("the run was stopped: %v", err))
+	}
+	sr.Output = map[string]any{
+		"results": results,
+		"count":   int64(len(items)),
+	}
+	return finish(out.OK, nil)
+}
+
+func runForEachItem(
+	ctx context.Context,
+	st *workflow.Step,
+	kind steps.Kind,
+	vars workflow.Vars,
+	item any,
+	index int,
+	attempts int,
+	timeout time.Duration,
+	clock Clock,
+) (any, error) {
+	itemVars := vars
+	itemVars.Item = item
+	itemVars.Index = int64(index)
+	in, err := workflow.Resolve(ctx, st.Config, itemVars)
+	if err != nil {
+		return nil, err
+	}
+	for n := 1; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("the run was stopped: %v", err)
+		}
+		output, err := runAttempt(ctx, kind, in, timeout)
+		if errors.Is(err, steps.ErrStop) {
+			return nil, errors.New("stop is not allowed inside for_each")
+		}
+		if err == nil {
+			return output, nil
+		}
+		if n >= attempts || ctx.Err() != nil {
+			return nil, err
+		}
+		if err := clock.Sleep(ctx, st.Retry.Wait(n)); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func valueTypeWord(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "text"
+	case int64, float64:
+		return "a number"
+	case bool:
+		return "true or false"
+	case map[string]any:
+		return "a map"
+	case []any:
+		return "a list"
+	default:
+		return fmt.Sprintf("%T", v)
 	}
 }
 

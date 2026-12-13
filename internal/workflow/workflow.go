@@ -116,14 +116,23 @@ type Trigger struct {
 
 // Step is one step.
 type Step struct {
-	Name    string
-	Line    int
-	Kind    string        // the registered kind key: http, command, stop, ...
-	Config  *steps.Node   // what is written under the kind key
-	If      *steps.Node   // nil when the step has no if
-	Retry   *Retry        // nil: one attempt
-	Timeout time.Duration // 0: DefaultTimeout
+	Name        string
+	Line        int
+	Kind        string        // the registered kind key: http, command, stop, ...
+	Config      *steps.Node   // what is written under the kind key
+	If          *steps.Node   // nil when the step has no if
+	ForEach     *steps.Node   // nil when the step does not iterate over a list
+	MaxParallel int           // 0 when unset (defaults to DefaultMaxParallel when ForEach != nil)
+	Retry       *Retry        // nil: one attempt
+	Timeout     time.Duration // 0: DefaultTimeout
 }
+
+// Single-step for_each bounds.
+const (
+	MaxForEachItems    = 100
+	DefaultMaxParallel = 1
+	MaxForEachParallel = 20
+)
 
 // Retry defaults, and the default time one attempt of a step may take.
 const (

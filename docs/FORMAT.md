@@ -207,12 +207,14 @@ steps:
 ## Steps
 
 Every step is a map with a `name`, exactly one kind key, and optionally
-`if`, `retry` and `timeout`.
+`if`, `for_each`, `max_parallel`, `retry` and `timeout`.
 
 | Key | Required | What it is |
 |---|---|---|
 | `name` | yes | Lowercase letters, digits and `_`, starting with a letter: `post_message`. Unique in the file. Later steps read this step's output as `steps.<name>`. |
 | `if` | no | One expression that gives true or false, like `${steps.check.exit_code != 0}`. When it is false the step is skipped. `true` and `false` are allowed too. |
+| `for_each` | no | A list (at most 100 items) or one expression that gives a list. Runs this step once per item, binding `item` and 0-based `index` inside the step's settings. Cannot be used on `respond` or `stop` steps. |
+| `max_parallel` | no | With `for_each` only: how many items may run at once, from 1 to 20. Default `1` (sequential). |
 | `retry` | no | `{attempts: 3, delay: 10s}`: try up to `attempts` times in all. See Retries and timeouts. Default: one attempt. |
 | `timeout` | no | A duration one attempt may take; past it the attempt is stopped and fails. Default `10m`, and `5m` for an `agent` step. |
 | `http`, `command`, `mcp`, `agent`, `respond` or `stop` | one of them | The kind of step and its settings, below. |
@@ -388,6 +390,35 @@ succeeds with `sent: false`.
 
 `stop` takes the reason as text and gives the output `reason`. Put an `if`
 on it to stop only sometimes; the steps after it do not run.
+
+### `for_each`: repeat one step over a list
+
+`for_each` runs a single step once for each item in a list (either a YAML
+list or one expression that evaluates to a list, up to 100 items) without
+nesting. Inside the step's settings, `item` is the current element and
+`index` is its 0-based position.
+
+- `if`, when present, is evaluated once before `for_each`; if false, the
+  whole step is skipped. Use CEL's `.filter(...)` inside `for_each` to
+  filter items.
+- `max_parallel` (1 to 20, default `1`) bounds how many items run at once.
+  Output order always matches the input list.
+- `retry` and `timeout` apply to each item independently. If any item
+  fails, the step fails (with `max_parallel > 1`, in-flight items are
+  cancelled).
+- A step with `for_each` produces two outputs: `results` (list of each
+  item's output, in input order) and `count` (number of items). An empty
+  list succeeds with `results: []` and `count: 0`.
+
+```text
+- name: notify
+  for_each: ${trigger.body.users.filter(u, u.active)}
+  max_parallel: 4
+  http:
+    url: https://example.com/notify/${item.id}
+    method: POST
+    json: {index: "${index}", name: "${item.name}"}
+```
 
 ### Retries and timeouts
 
