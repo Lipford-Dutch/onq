@@ -33,13 +33,27 @@ func TestRespondCheck(t *testing.T) {
 	})
 
 	t.Run("status out of range", func(t *testing.T) {
-		for _, code := range []int64{99, 600} {
+		for _, code := range []int64{99, 100, 199, 600} {
 			cfg := &Node{Kind: MapNode, Keys: []string{"status"}, Map: map[string]*Node{
 				"status": {Kind: ScalarNode, Value: code, Line: 3},
 			}}
 			errs := r.Check(cfg)
-			if len(errs) != 1 || !strings.Contains(errs[0].Message, "100 to 599") {
+			if len(errs) != 1 || !strings.Contains(errs[0].Message, "200 to 599") {
 				t.Fatalf("status %d: got errs %v", code, errs)
+			}
+		}
+	})
+
+	t.Run("disallowed headers rejected in check", func(t *testing.T) {
+		for _, h := range []string{"Content-Length", "Transfer-Encoding", "Connection", "Keep-Alive", "Upgrade", "TE", "Trailer", "X-OnQ-Run-Id", "x-onq-run-id"} {
+			cfg := &Node{Kind: MapNode, Keys: []string{"headers"}, Map: map[string]*Node{
+				"headers": {Kind: MapNode, Keys: []string{h}, Map: map[string]*Node{
+					h: {Kind: ScalarNode, Value: "bad", Line: 4},
+				}},
+			}}
+			errs := r.Check(cfg)
+			if len(errs) != 1 || !strings.Contains(errs[0].Message, "cannot be set by a respond step") {
+				t.Fatalf("header %q: got errs %v", h, errs)
 			}
 		}
 	})
@@ -142,11 +156,24 @@ func TestRespondRun(t *testing.T) {
 	})
 
 	t.Run("invalid status fails at runtime", func(t *testing.T) {
-		_, err := r.Run(context.Background(), map[string]any{
-			"status": int64(999),
-		})
-		if err == nil || !strings.Contains(err.Error(), "100 to 599") {
-			t.Fatalf("got err = %v", err)
+		for _, code := range []int64{100, 199, 999} {
+			_, err := r.Run(context.Background(), map[string]any{
+				"status": code,
+			})
+			if err == nil || !strings.Contains(err.Error(), "200 to 599") {
+				t.Fatalf("status %d: got err = %v", code, err)
+			}
+		}
+	})
+
+	t.Run("disallowed headers fail at runtime", func(t *testing.T) {
+		for _, h := range []string{"Transfer-Encoding", "Content-Length", "X-OnQ-Run-Id"} {
+			_, err := r.Run(context.Background(), map[string]any{
+				"headers": map[string]any{h: "bad"},
+			})
+			if err == nil || !strings.Contains(err.Error(), "cannot be set by a respond step") {
+				t.Fatalf("header %q: got err = %v", h, err)
+			}
 		}
 	})
 }

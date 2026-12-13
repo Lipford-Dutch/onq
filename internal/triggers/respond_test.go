@@ -2,6 +2,7 @@ package triggers
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
 )
 
@@ -177,8 +179,8 @@ steps:
 	if rFail.Code != http.StatusInternalServerError {
 		t.Fatalf("rFail status = %d, body=%s", rFail.Code, rFail.Body.String())
 	}
-	if strings.Contains(rFail.Body.String(), "hook-token-for-tests") {
-		t.Fatalf("secret leaked in sync failure response: %s", rFail.Body.String())
+	if strings.Contains(rFail.Body.String(), "hook-token-for-tests") || strings.Contains(rFail.Body.String(), "leaked") {
+		t.Fatalf("internal error or secret leaked in sync failure response: %s", rFail.Body.String())
 	}
 	var bodyFail map[string]any
 	if err := json.Unmarshal(rFail.Body.Bytes(), &bodyFail); err != nil {
@@ -186,6 +188,12 @@ steps:
 	}
 	if bodyFail["status"] != out.Failed {
 		t.Fatalf("bodyFail = %#v", bodyFail)
+	}
+	if bodyFail["failed_step"] != "boom" {
+		t.Fatalf("failed_step = %v, want boom", bodyFail["failed_step"])
+	}
+	if _, hasErr := bodyFail["error"]; hasErr {
+		t.Fatalf("fallback 500 must not expose internal error field: %#v", bodyFail)
 	}
 }
 
@@ -333,5 +341,95 @@ steps:
 	outMap, _ := detail.Steps[0].Output.(map[string]any)
 	if outMap["sent"] != false {
 		t.Fatalf("async respond output = %#v, want sent=false", outMap)
+	}
+}
+
+func TestSyncResponderCloseRace(t *testing.T) {
+	sr := newSyncResponder()
+	if !sr.Send(steps.WebhookResponse{Status: 200, Body: []byte("ok")}) {
+		t.Fatal("first Send should succeed")
+	}
+	if !sr.Close() {
+		t.Fatal("Close after Send must report sent=true")
+	}
+	got := <-sr.ch
+	if got.Status != 200 || string(got.Body) != "ok" {
+		t.Fatalf("drained response = %#v", got)
+	}
+
+	sr2 := newSyncResponder()
+	if sr2.Close() {
+		t.Fatal("Close before Send must report sent=false")
+	}
+	if sr2.Send(steps.WebhookResponse{Status: 200}) {
+		t.Fatal("Send after Close must return false")
+	}
+}
+
+func TestWriteWebhookResponseProtectsRunIDHeader(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeWebhookResponse(rec, 42, steps.WebhookResponse{
+		Status:  http.StatusOK,
+		Headers: map[string]string{"X-OnQ-Run-Id": "spoofed", "X-Custom": "ok"},
+		Body:    []byte("hi"),
+	})
+	if rec.Header().Get("X-OnQ-Run-Id") != "42" {
+		t.Fatalf("X-OnQ-Run-Id = %q, want 42", rec.Header().Get("X-OnQ-Run-Id"))
+	}
+	if rec.Header().Get("X-Custom") != "ok" {
+		t.Fatalf("X-Custom = %q, want ok", rec.Header().Get("X-Custom"))
+	}
+}
+
+func TestWebhookSyncExtendsRealServerWriteDeadline(t *testing.T) {
+	resetGate()
+	f := newFixture(t, map[string]string{
+		"slow-reply.yaml": `name: Slow reply past WriteTimeout
+on:
+  webhook:
+    path: /hooks/slow-reply
+    respond:
+      mode: sync
+      timeout: 2s
+steps:
+  - name: pause
+    block:
+      label: pause-before-reply
+  - name: reply
+    respond:
+      status: 200
+      json:
+        ok: true
+`,
+	})
+	f.svc.Start()
+	defer f.svc.Stop(2 * time.Second)
+
+	srv := httptest.NewUnstartedServer(f.svc.Hooks())
+	// Intentionally shorter than the pause so the test proves SetWriteDeadline extends it.
+	srv.Config.WriteTimeout = 60 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	go func() {
+		<-gate.entered
+		time.Sleep(120 * time.Millisecond)
+		release()
+	}()
+
+	resp, err := srv.Client().Post(srv.URL+"/hooks/slow-reply", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("POST failed (write deadline not extended?): %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading body: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != `{"ok":true}` {
+		t.Fatalf("got %d %q, want 200 {\"ok\":true}", resp.StatusCode, string(body))
+	}
+	if resp.Header.Get("X-OnQ-Run-Id") != "1" {
+		t.Fatalf("X-OnQ-Run-Id = %q, want 1", resp.Header.Get("X-OnQ-Run-Id"))
 	}
 }

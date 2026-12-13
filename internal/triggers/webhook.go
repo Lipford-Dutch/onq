@@ -22,7 +22,6 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/out"
-	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -153,7 +152,7 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 	if timeout <= 0 {
 		timeout = workflow.DefaultRespondTimeout
 	}
-	// Extend the server's write deadline when the sync timeout exceeds the default.
+	// Extend the server's write deadline while waiting so sync timeouts can exceed WriteTimeout.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -162,20 +161,21 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		writeWebhookResponse(w, fired.ID, resp)
 	case res := <-sr.done:
 		// Prefer a respond step's reply if it arrived right as the run ended.
-		select {
-		case resp := <-sr.ch:
-			writeWebhookResponse(w, fired.ID, resp)
+		if sr.Close() {
+			writeWebhookResponse(w, fired.ID, <-sr.ch)
 			return
-		default:
 		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 		w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(fired.ID, 10))
 		if res.Status == out.Failed {
-			redactor := secrets.NewRedactor(s.secrets())
-			writeJSON(w, http.StatusInternalServerError, map[string]any{
+			body := map[string]any{
 				"run_id": fired.ID,
 				"status": res.Status,
-				"error":  redactor.String(res.Error),
-			})
+			}
+			if step := failedStepName(res); step != "" {
+				body["failed_step"] = step
+			}
+			writeJSON(w, http.StatusInternalServerError, body)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -183,13 +183,11 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 			"status": res.Status,
 		})
 	case <-timer.C:
-		select {
-		case resp := <-sr.ch:
-			writeWebhookResponse(w, fired.ID, resp)
+		if sr.Close() {
+			writeWebhookResponse(w, fired.ID, <-sr.ch)
 			return
-		default:
 		}
-		sr.Close()
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 		w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(fired.ID, 10))
 		writeJSON(w, http.StatusGatewayTimeout, map[string]any{
 			"run_id": fired.ID,
@@ -366,8 +364,18 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+func failedStepName(res *engine.Result) string {
+	for _, st := range res.Steps {
+		if st.Status == out.Failed {
+			return st.Name
+		}
+	}
+	return ""
+}
+
 func writeWebhookResponse(w http.ResponseWriter, runID int64, resp steps.WebhookResponse) {
-	w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(runID, 10))
+	// Refresh write deadline right before writing so slow clients get a full write window.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 	if resp.ContentType != "" {
 		w.Header().Set("Content-Type", resp.ContentType)
 	}
@@ -381,6 +389,8 @@ func writeWebhookResponse(w http.ResponseWriter, runID int64, resp steps.Webhook
 			w.Header().Set(k, resp.Headers[k])
 		}
 	}
+	// Always set X-OnQ-Run-Id after user headers so it cannot be spoofed or overridden.
+	w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(runID, 10))
 	w.WriteHeader(resp.Status)
 	if len(resp.Body) > 0 && resp.Status != http.StatusNoContent && resp.Status != http.StatusNotModified {
 		_, _ = w.Write(resp.Body)
@@ -415,10 +425,13 @@ func (sr *syncResponder) Send(resp steps.WebhookResponse) bool {
 	return true
 }
 
-func (sr *syncResponder) Close() {
+// Close marks the responder closed so late Send calls return false, and
+// reports whether a response was already sent and is waiting on sr.ch.
+func (sr *syncResponder) Close() bool {
 	sr.mu.Lock()
+	defer sr.mu.Unlock()
 	sr.closed = true
-	sr.mu.Unlock()
+	return sr.sent
 }
 
 func (sr *syncResponder) Finish(res *engine.Result) {

@@ -53,6 +53,19 @@ var respondFields = map[string]Field{
 	"body":    {Type: Text},
 }
 
+// disallowedResponseHeaders cannot be set by a respond step: framing/hop-by-hop
+// headers belong to the HTTP transport, and X-OnQ-Run-Id is owned by OnQ.
+var disallowedResponseHeaders = map[string]bool{
+	"content-length":    true,
+	"transfer-encoding": true,
+	"connection":        true,
+	"keep-alive":        true,
+	"upgrade":           true,
+	"te":                true,
+	"trailer":           true,
+	"x-onq-run-id":      true,
+}
+
 // Check validates a respond step's config.
 func (r *Respond) Check(cfg *Node) []FieldError {
 	errs := CheckMap(cfg, respondFields)
@@ -60,8 +73,15 @@ func (r *Respond) Check(cfg *Node) []FieldError {
 		return errs
 	}
 	if s, ok := cfg.Map["status"]; ok && s.Kind == ScalarNode && s.Expr == nil {
-		if n, ok := s.Value.(int64); ok && (n < 100 || n > 599) {
-			errs = append(errs, errorf("status", s.Line, "must be an HTTP status code from 100 to 599"))
+		if n, ok := s.Value.(int64); ok && (n < 200 || n > 599) {
+			errs = append(errs, errorf("status", s.Line, "must be an HTTP status code from 200 to 599"))
+		}
+	}
+	if h, ok := cfg.Map["headers"]; ok && h.Kind == MapNode {
+		for _, k := range h.Keys {
+			if disallowedResponseHeaders[strings.ToLower(k)] {
+				errs = append(errs, errorf("headers."+k, h.Map[k].Line, "header %q cannot be set by a respond step", k))
+			}
 		}
 	}
 	if _, j := cfg.Map["json"]; j {
@@ -87,8 +107,8 @@ func (r *Respond) Run(ctx context.Context, raw any) (any, error) {
 	if n, has, err := in.integer("status"); err != nil {
 		return nil, err
 	} else if has {
-		if n < 100 || n > 599 {
-			return nil, fmt.Errorf("status: must be an HTTP status code from 100 to 599, got %d", n)
+		if n < 200 || n > 599 {
+			return nil, fmt.Errorf("status: must be an HTTP status code from 200 to 599, got %d", n)
 		}
 		status = n
 	}
@@ -100,6 +120,9 @@ func (r *Respond) Run(ctx context.Context, raw any) (any, error) {
 	outHeaders := make(map[string]any, len(headers))
 	for _, k := range headerKeys {
 		lower := strings.ToLower(k)
+		if disallowedResponseHeaders[lower] {
+			return nil, fmt.Errorf("headers.%s: header %q cannot be set by a respond step", k, k)
+		}
 		if lower == "content-type" {
 			hasCT = true
 		}

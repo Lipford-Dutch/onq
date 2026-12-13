@@ -116,7 +116,8 @@ first `respond` step that runs flushes its status, headers and body to the
 caller right away (with `X-OnQ-Run-Id`), while any remaining steps keep running
 in the background. If the run finishes without running a `respond` step, OnQ
 answers `200` with `{"run_id": ..., "status": "ok"}` (or `"skipped"`), or `500`
-with the redacted error if the run failed.
+with `{"run_id": ..., "status": "failed", "failed_step": "..."}` if the run
+failed (full error details stay in run history).
 
 ```text
 curl -X POST http://127.0.0.1:8377/hooks/new-lead \
@@ -371,8 +372,8 @@ succeeds with `sent: false`.
 
 | Input | Required | What it is |
 |---|---|---|
-| `status` | no | HTTP status code from `100` to `599`. Default `200`. |
-| `headers` | no | A map of header name to text. |
+| `status` | no | HTTP status code from `200` to `599`. Default `200`. |
+| `headers` | no | A map of header name to text. Framing/hop-by-hop headers (`Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer`) and `X-OnQ-Run-Id` cannot be set. |
 | `json` | no | Any value; sent as JSON with `Content-Type: application/json` unless `headers` sets `Content-Type`. |
 | `body` | no | Plain text body; sent with `Content-Type: text/plain; charset=utf-8` unless `headers` sets `Content-Type`. A response has `json` or `body`, not both. |
 
