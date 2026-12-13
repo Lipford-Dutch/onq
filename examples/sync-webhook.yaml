@@ -1,0 +1,24 @@
+# Sync webhook: answers a POST to /hooks/verify immediately with a respond step
+# (such as a Slack URL verification challenge), while background steps keep running.
+# Triggers: webhook (sync). Steps: respond, command.
+#
+# Needs: nothing
+# Try it: onq run examples/sync-webhook.yaml --payload examples/payloads/sync-webhook.json
+# Live:   copy it into the workflows folder of the data folder, run onq serve, then
+#         curl -X POST localhost:8377/hooks/verify -H 'Content-Type: application/json' -d '{"challenge": "abc123"}'
+name: Sync webhook response
+on:
+  webhook:
+    path: /hooks/verify
+    respond:
+      mode: sync
+      timeout: 5s
+steps:
+  - name: reply
+    respond:
+      status: 200
+      json:
+        challenge: ${trigger.body.challenge}
+  - name: audit
+    command:
+      argv: [echo, "replied status=${steps.reply.status} sent=${steps.reply.sent}"]

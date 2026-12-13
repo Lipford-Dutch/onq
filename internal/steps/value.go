@@ -94,6 +94,21 @@ func (in input) boolean(k string) (bool, error) {
 	return b, nil
 }
 
+func (in input) integer(k string) (int64, bool, error) {
+	v, ok := in.m[k]
+	if !ok || v == nil {
+		return 0, false, nil
+	}
+	switch n := v.(type) {
+	case int64:
+		return n, true, nil
+	case int:
+		return int64(n), true, nil
+	default:
+		return 0, false, fmt.Errorf("%s: must be a whole number, got %s", k, typeWord(v))
+	}
+}
+
 func (in input) textMap(k string) (map[string]string, []string, error) {
 	v, ok := in.m[k]
 	if !ok || v == nil {

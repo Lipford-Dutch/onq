@@ -62,6 +62,25 @@ const (
 	DefaultSignatureTolerance = 5 * time.Minute
 )
 
+// Webhook response modes and bounds.
+const (
+	RespondAsync          = "async"
+	RespondSync           = "sync"
+	DefaultRespondTimeout = 10 * time.Second
+	MaxRespondTimeout     = 60 * time.Second
+)
+
+// WebhookRespond describes how a webhook answers its HTTP caller.
+type WebhookRespond struct {
+	Mode    string        // RespondAsync (default) or RespondSync
+	Timeout time.Duration // sync wait bound; default DefaultRespondTimeout
+}
+
+// IsSync reports whether the webhook waits for a respond step or run completion.
+func (r *WebhookRespond) IsSync() bool {
+	return r != nil && r.Mode == RespondSync
+}
+
 // WebhookSignature describes how an inbound webhook request is signed.
 type WebhookSignature struct {
 	Scheme    string        // SigHMACSHA256 or SigStandardWebhook
@@ -83,6 +102,7 @@ type Trigger struct {
 	Path      string            // webhook
 	Secret    string            // webhook, optional: the name of a secret
 	Signature *WebhookSignature // webhook, optional: signed payload verification
+	Respond   *WebhookRespond   // webhook, optional: synchronous response settings
 
 	URL     *steps.Node   // poll; may use secrets
 	Headers *steps.Node   // poll, optional; may use secrets
@@ -186,6 +206,9 @@ func (t Trigger) Detail() string {
 		}
 		return t.Cron
 	case Webhook:
+		if t.Respond.IsSync() {
+			return t.Path + " (sync)"
+		}
 		return t.Path
 	case Poll:
 		url := ""

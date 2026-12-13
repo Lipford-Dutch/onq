@@ -220,7 +220,7 @@ func (p *parser) trigger(on *steps.Node) {
 		}
 	case Webhook:
 		p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
-			"path": {Type: steps.Text, Required: true}, "secret": {Type: steps.Text}, "signature": {Type: steps.Map},
+			"path": {Type: steps.Text, Required: true}, "secret": {Type: steps.Text}, "signature": {Type: steps.Map}, "respond": {Type: steps.Map},
 		}), "webhook: {path: /hooks/new-lead}")
 		if n.Kind != steps.MapNode {
 			return
@@ -242,6 +242,9 @@ func (p *parser) trigger(on *steps.Node) {
 			if t.Secret == "" && n.Map["secret"] == nil {
 				p.add("", field+".signature", sig.Line, "requires secret to be set on the webhook trigger")
 			}
+		}
+		if resp, ok := n.Map["respond"]; ok {
+			t.Respond = p.webhookRespond(field+".respond", resp)
 		}
 	case Poll:
 		p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
@@ -372,6 +375,42 @@ func (p *parser) webhookSignature(field string, n *steps.Node) *WebhookSignature
 		return nil
 	}
 	return sig
+}
+
+func (p *parser) webhookRespond(field string, n *steps.Node) *WebhookRespond {
+	if n.Kind != steps.MapNode {
+		return nil
+	}
+	p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
+		"mode":    {Type: steps.Text, Required: true},
+		"timeout": {Type: steps.Text},
+	}), "respond: {mode: sync, timeout: 10s}")
+	mode := p.literal(field+".mode", n.Map["mode"])
+	if mode == "" {
+		return nil
+	}
+	resp := &WebhookRespond{Mode: mode}
+	switch mode {
+	case RespondAsync:
+		if tol, ok := n.Map["timeout"]; ok {
+			p.add("", field+".timeout", tol.Line, "only applies with mode: sync")
+		}
+	case RespondSync:
+		resp.Timeout = DefaultRespondTimeout
+		if tol, ok := n.Map["timeout"]; ok {
+			if d := p.duration("", field+".timeout", tol); d > 0 {
+				if d > MaxRespondTimeout {
+					p.add("", field+".timeout", tol.Line, "must be at most %s", MaxRespondTimeout)
+				} else {
+					resp.Timeout = d
+				}
+			}
+		}
+	default:
+		p.add("", field+".mode", n.Map["mode"].Line, "%q is not a respond mode; use async or sync", mode)
+		return nil
+	}
+	return resp
 }
 
 // literal returns the text of n, reporting an error when n holds an

@@ -313,6 +313,25 @@ hook() {
 hook /hooks/hello v1
 # burst keeps the default overlap for a webhook: queue.
 printf 'name: Burst\non:\n  webhook:\n    path: /hooks/burst\nsteps:\n  - name: say\n    command:\n      argv: [echo, "n ${trigger.body.word}"]\n' >"$srv/workflows/burst.yaml"
+# sync webhook: responds immediately with JSON while a background step finishes.
+cat >"$srv/workflows/sync-hook.yaml" <<'YAML'
+name: Sync hook
+on:
+  webhook:
+    path: /hooks/sync
+    respond:
+      mode: sync
+      timeout: 5s
+steps:
+  - name: reply
+    respond:
+      status: 200
+      json:
+        challenge: ${trigger.body.challenge}
+  - name: after
+    command:
+      argv: [echo, "bg ${trigger.body.challenge}"]
+YAML
 "$bin" --data "$srv" serve --listen 127.0.0.1:0 2>"$scratch/serve.log" &
 serve_pid=$!
 # wait_for <tries of 0.1s> <command...>: retry until the command succeeds.
@@ -327,7 +346,7 @@ wait_for() {
 wait_for 100 grep -q 'event=listening' "$scratch/serve.log"
 base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve.log" | head -n 1)"
 wait_for 100 curl -fsS "$base/healthz"
-grep -q '"workflows":2' <<<"$(curl -fsS "$base/healthz")"
+grep -q '"workflows":3' <<<"$(curl -fsS "$base/healthz")"
 grep -q 'web=open-loopback' "$scratch/serve.log"
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/")" = 200
 # post <path> <secret> <word>: prints the status code; the body goes to post.json.
@@ -364,6 +383,15 @@ wait_for 100 burst_ok
 if "$bin" --data "$srv" runs burst --json | grep -q '"status":"skipped"'; then echo "a burst webhook was skipped"; exit 1; fi
 # An unknown path is 404.
 test "$(post /hooks/nope "$ONQ_SECRET_HOOK_TOKEN" x)" = 404
+# A synchronous webhook returns the respond step's JSON and runs later steps in the background.
+sync_code="$(curl -sS -D "$scratch/sync.head" -o "$scratch/sync.json" -w '%{http_code}' -X POST "$base/hooks/sync" \
+  -H 'Content-Type: application/json' -d '{"challenge":"accept-sync-42"}')"
+test "$sync_code" = 200
+grep -qF '{"challenge":"accept-sync-42"}' "$scratch/sync.json"
+sync_id="$(tr -d '\r' <"$scratch/sync.head" | sed -n 's/^[Xx]-[Oo]n[Qq]-[Rr]un-[Ii]d: *\([0-9]*\).*/\1/p')"
+test -n "$sync_id"
+wait_for 100 run_ok "$sync_id"
+"$bin" --data "$srv" show "$sync_id" --json | grep -qF 'bg accept-sync-42'
 # Editing the workflow while serve runs takes effect: the new path answers.
 hook /hooks/hello-again v2
 wait_for 100 accepted /hooks/hello-again "$ONQ_SECRET_HOOK_TOKEN" three
@@ -635,7 +663,7 @@ for f in examples/*.yaml; do
 done
 if [ "$n" -lt 6 ]; then echo "want at least 6 examples, have $n"; exit 1; fi
 # Between them the examples use every trigger and every step kind.
-for key in 'schedule:' 'webhook:' 'poll:' 'http:' 'command:' 'mcp:' 'agent:' 'stop:'; do
+for key in 'schedule:' 'webhook:' 'poll:' 'http:' 'command:' 'mcp:' 'agent:' 'respond:' 'stop:'; do
   grep -q "^ *$key" examples/*.yaml || { echo "no example uses $key"; exit 1; }
 done
 # The examples that need nothing run, with the command their header gives.

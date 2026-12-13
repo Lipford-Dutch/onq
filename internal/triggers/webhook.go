@@ -17,9 +17,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/engine"
+	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
+	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -103,7 +108,29 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	fired, err := s.runner.Fire(wf, workflow.Webhook, payload)
+	if !wf.Trigger.Respond.IsSync() {
+		fired, err := s.runner.Fire(wf, workflow.Webhook, payload)
+		if errors.Is(err, ErrQueueFull) {
+			w.Header().Set("Retry-After", retryAfter)
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error() + "; try again later"})
+			return
+		}
+		if errors.Is(err, ErrStopping) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
+		if err != nil {
+			s.log.Log("fire-failed", "workflow", wf.Slug, "trigger", workflow.Webhook, "error", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the run could not be stored"})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, fired)
+		return
+	}
+
+	sr := newSyncResponder()
+	defer sr.Close()
+	fired, err := s.runner.fireWithResponder(wf, store.Meta{Trigger: workflow.Webhook}, payload, sr)
 	if errors.Is(err, ErrQueueFull) {
 		w.Header().Set("Retry-After", retryAfter)
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error() + "; try again later"})
@@ -118,7 +145,60 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the run could not be stored"})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, fired)
+	if fired.Status == out.Skipped {
+		writeJSON(w, http.StatusAccepted, fired)
+		return
+	}
+	timeout := wf.Trigger.Respond.Timeout
+	if timeout <= 0 {
+		timeout = workflow.DefaultRespondTimeout
+	}
+	// Extend the server's write deadline when the sync timeout exceeds the default.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case resp := <-sr.ch:
+		writeWebhookResponse(w, fired.ID, resp)
+	case res := <-sr.done:
+		// Prefer a respond step's reply if it arrived right as the run ended.
+		select {
+		case resp := <-sr.ch:
+			writeWebhookResponse(w, fired.ID, resp)
+			return
+		default:
+		}
+		w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(fired.ID, 10))
+		if res.Status == out.Failed {
+			redactor := secrets.NewRedactor(s.secrets())
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"run_id": fired.ID,
+				"status": res.Status,
+				"error":  redactor.String(res.Error),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"run_id": fired.ID,
+			"status": res.Status,
+		})
+	case <-timer.C:
+		select {
+		case resp := <-sr.ch:
+			writeWebhookResponse(w, fired.ID, resp)
+			return
+		default:
+		}
+		sr.Close()
+		w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(fired.ID, 10))
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{
+			"run_id": fired.ID,
+			"status": out.Running,
+			"error":  "timed out waiting for webhook response",
+		})
+	case <-r.Context().Done():
+		// Client disconnected; background steps continue running.
+	}
 }
 
 // sameSecret compares in constant time; hashing first hides the length too.
@@ -284,4 +364,66 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
+}
+
+func writeWebhookResponse(w http.ResponseWriter, runID int64, resp steps.WebhookResponse) {
+	w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(runID, 10))
+	if resp.ContentType != "" {
+		w.Header().Set("Content-Type", resp.ContentType)
+	}
+	if len(resp.Headers) > 0 {
+		keys := make([]string, 0, len(resp.Headers))
+		for k := range resp.Headers {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			w.Header().Set(k, resp.Headers[k])
+		}
+	}
+	w.WriteHeader(resp.Status)
+	if len(resp.Body) > 0 && resp.Status != http.StatusNoContent && resp.Status != http.StatusNotModified {
+		_, _ = w.Write(resp.Body)
+	}
+}
+
+// syncResponder bridges a respond step in a background run with a waiting
+// synchronous webhook HTTP handler.
+type syncResponder struct {
+	mu     sync.Mutex
+	closed bool
+	sent   bool
+	ch     chan steps.WebhookResponse
+	done   chan *engine.Result
+}
+
+func newSyncResponder() *syncResponder {
+	return &syncResponder{
+		ch:   make(chan steps.WebhookResponse, 1),
+		done: make(chan *engine.Result, 1),
+	}
+}
+
+func (sr *syncResponder) Send(resp steps.WebhookResponse) bool {
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	if sr.closed || sr.sent {
+		return false
+	}
+	sr.sent = true
+	sr.ch <- resp
+	return true
+}
+
+func (sr *syncResponder) Close() {
+	sr.mu.Lock()
+	sr.closed = true
+	sr.mu.Unlock()
+}
+
+func (sr *syncResponder) Finish(res *engine.Result) {
+	select {
+	case sr.done <- res:
+	default:
+	}
 }

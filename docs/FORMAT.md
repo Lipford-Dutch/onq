@@ -66,6 +66,7 @@ may use an expression except where the table says so. Whatever the trigger,
 | `webhook` | `path` | yes | Starts with `/hooks/`, then letters, digits, `.`, `_`, `~`, `-` and `/`. A POST to this path starts a run. |
 | | `secret` | no | The name of a secret. Without `signature`, the sender sends it in `X-OnQ-Secret`; with `signature`, it is the signing secret. A request with a missing or wrong secret/signature is refused with 401 and starts no run. |
 | | `signature` | no | Verify signed webhook bodies over the raw bytes: `{scheme: hmac-sha256, header: X-Hub-Signature-256, prefix: "sha256=", encoding: hex\|base64}` or `{scheme: standard-webhooks, tolerance: 5m}`. Requires `secret`. |
+| | `respond` | no | `{mode: sync, timeout: 10s}` waits for a `respond` step (or run completion) up to `timeout` (default `10s`, max `60s`) before answering the HTTP caller. Default `mode` is `async`. |
 | `poll` | `url` | yes | An `http` or `https` URL fetched every `every`. May use `secrets`. |
 | | `headers` | no | A map of header name to text. May use `secrets`. |
 | | `every` | yes | How often to fetch, a duration of at least `10s`. |
@@ -107,6 +108,15 @@ exactly that. It answers at once, without waiting for the run:
 | `413` | The body is over 1 MiB. |
 | `429` | The workflow has as much waiting or going as it may (`max_queue` in `config.yaml`; see Overlap and catch-up), or the path got too many requests: more than 300 at once, or 10 a second after that. Nothing is stored; the `Retry-After` header says how many seconds to wait before sending again. |
 | `503` | The workflow is paused (`enabled: false`) or OnQ is stopping; senders should retry later. |
+| `504` | Only with `respond.mode: sync`: the run did not answer within `respond.timeout`. The run keeps going in the background and `X-OnQ-Run-Id` names it. |
+
+With `respond: {mode: sync}` on the webhook trigger, OnQ holds the HTTP
+connection open for up to `respond.timeout` (default `10s`, max `60s`). The
+first `respond` step that runs flushes its status, headers and body to the
+caller right away (with `X-OnQ-Run-Id`), while any remaining steps keep running
+in the background. If the run finishes without running a `respond` step, OnQ
+answers `200` with `{"run_id": ..., "status": "ok"}` (or `"skipped"`), or `500`
+with the redacted error if the run failed.
 
 ```text
 curl -X POST http://127.0.0.1:8377/hooks/new-lead \
@@ -204,7 +214,7 @@ Every step is a map with a `name`, exactly one kind key, and optionally
 | `if` | no | One expression that gives true or false, like `${steps.check.exit_code != 0}`. When it is false the step is skipped. `true` and `false` are allowed too. |
 | `retry` | no | `{attempts: 3, delay: 10s}`: try up to `attempts` times in all. See Retries and timeouts. Default: one attempt. |
 | `timeout` | no | A duration one attempt may take; past it the attempt is stopped and fails. Default `10m`, and `5m` for an `agent` step. |
-| `http`, `command`, `mcp`, `agent` or `stop` | one of them | The kind of step and its settings, below. |
+| `http`, `command`, `mcp`, `agent`, `respond` or `stop` | one of them | The kind of step and its settings, below. |
 
 ### `http`: send one request
 
@@ -350,6 +360,28 @@ The step's default `timeout` is `5m`; set `timeout` on the step for an
 agent that thinks longer. `retry` works as for any step. Prompts, answers
 and errors are stored in the run history and pass through redaction like
 any step's input and output, so a secret an agent echoes back is hidden.
+
+### `respond`: answer a synchronous webhook
+
+Flushes an HTTP response to the caller of a webhook with `respond.mode: sync`
+while later steps continue running in the background. When no synchronous
+caller is waiting (for example under `onq run`, an async webhook, after a
+timeout, or after an earlier `respond` step already answered), the step still
+succeeds with `sent: false`.
+
+| Input | Required | What it is |
+|---|---|---|
+| `status` | no | HTTP status code from `100` to `599`. Default `200`. |
+| `headers` | no | A map of header name to text. |
+| `json` | no | Any value; sent as JSON with `Content-Type: application/json` unless `headers` sets `Content-Type`. |
+| `body` | no | Plain text body; sent with `Content-Type: text/plain; charset=utf-8` unless `headers` sets `Content-Type`. A response has `json` or `body`, not both. |
+
+| Output | Type | What it is |
+|---|---|---|
+| `status` | number | The status code. |
+| `headers` | map | Response headers, names in lower case. |
+| `body` | any | The response body value (`json`, `body`, or `""`). |
+| `sent` | true or false | `true` if this step delivered the HTTP response to a waiting caller. |
 
 ### `stop`: end the run early, as a success
 
