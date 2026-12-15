@@ -169,17 +169,6 @@ jobs:
           path: dist-desktop/*.dmg
           if-no-files-found: error
 
-      - name: Upload to GitHub Release
-        if: steps.meta.outputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
-        run: |
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --draft --title "OnQ ${RELEASE_TAG}" --generate-notes
-          fi
-          gh release upload "$RELEASE_TAG" dist-desktop/*.dmg --clobber
-
   windows:
     name: Windows (x64 signed NSIS)
     runs-on: windows-latest
@@ -297,20 +286,6 @@ jobs:
           path: dist-desktop/OnQ-*-Windows-x64-setup.exe
           if-no-files-found: error
 
-      - name: Upload to GitHub Release
-        if: steps.meta.outputs.release_tag != ''
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
-        run: |
-          gh release view "$env:RELEASE_TAG" 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create "$env:RELEASE_TAG" --draft --title "OnQ $($env:RELEASE_TAG)" --generate-notes
-          }
-          $files = Get-ChildItem -Path "dist-desktop" -Filter "OnQ-*-Windows-x64-setup.exe"
-          gh release upload "$env:RELEASE_TAG" $files.FullName --clobber
-
   linux:
     name: Linux (x64 deb & AppImage)
     runs-on: ubuntu-latest
@@ -406,13 +381,71 @@ jobs:
             dist-desktop/*.AppImage
           if-no-files-found: error
 
-      - name: Upload to GitHub Release
-        if: steps.meta.outputs.release_tag != ''
+  publish:
+    name: Publish desktop assets to GitHub Release
+    needs: [macos, windows, linux]
+    if: github.event_name == 'push' || inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Resolve release tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            RELEASE_TAG="$REF_NAME"
+          else
+            RELEASE_TAG="$INPUT_TAG"
+          fi
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: onq-desktop-*
+          merge-multiple: true
+          path: dist-desktop
+
+      - name: Verify downloaded assets
+        run: |
+          ls -lh dist-desktop/
+          test -n "$(find dist-desktop -maxdepth 1 -name 'OnQ-*-macOS-arm64-signed.dmg')"
+          test -n "$(find dist-desktop -maxdepth 1 -name 'OnQ-*-Windows-x64-setup.exe')"
+          test -n "$(find dist-desktop -maxdepth 1 -name 'OnQ-*-Linux-amd64.deb')"
+          test -n "$(find dist-desktop -maxdepth 1 -name 'OnQ-*-Linux-x86_64.AppImage')"
+
+      - name: Attach desktop assets to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
         run: |
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --draft --title "OnQ ${RELEASE_TAG}" --generate-notes
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            # Wait for the CLI Release workflow to pass acceptance and publish the release
+            # so desktop assets attach to the same published release without creating drafts.
+            for i in $(seq 1 60); do
+              if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx 'false'; then
+                break
+              fi
+              echo "Waiting for published release ${RELEASE_TAG} (attempt ${i}/60)..."
+              sleep 15
+            done
+            if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx 'false'; then
+              echo "::error::Published release ${RELEASE_TAG} not found after waiting 15 minutes; check the Release workflow." >&2
+              exit 1
+            fi
+          else
+            if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft --title "OnQ ${RELEASE_TAG}" --generate-notes
+            fi
           fi
-          gh release upload "$RELEASE_TAG" dist-desktop/*.deb dist-desktop/*.AppImage --clobber
+          gh release upload "$RELEASE_TAG" \
+            dist-desktop/OnQ-*-macOS-arm64-signed.dmg \
+            dist-desktop/OnQ-*-Windows-x64-setup.exe \
+            dist-desktop/OnQ-*-Linux-amd64.deb \
+            dist-desktop/OnQ-*-Linux-x86_64.AppImage \
+            --repo "$GITHUB_REPOSITORY" --clobber

@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
-## Unreleased
+## 0.3.0 (2026-12-15)
 
 Security:
 
@@ -71,6 +71,14 @@ Added:
 - Web UI accessibility, contrast, mobile layout, editor work preservation on
   expired sessions, and webhook test UX (full URL, `curl` example, prefilled
   payload).
+- Synchronous webhook responses: `respond: true` on a webhook trigger and the
+  `respond` step let a workflow return a custom status, headers, and body
+  directly to the HTTP caller.
+- Single-step `for_each` iteration with bounded `concurrency`, exposing `item`
+  and `index` to the repeated step and collecting its outputs in order.
+- Desktop app (Tauri v2) bundling `onq` as a signed and notarized macOS arm64
+  DMG, an Azure-signed Windows x64 installer, and Linux x64 `.deb` and
+  `.AppImage` packages.
 
 The history database updates itself; an older `onq` does not open it after.
 
