@@ -50,6 +50,8 @@ type Attempt struct {
 
 // Meta is what the store needs about a run that the engine does not know.
 type Meta struct {
+	FromStep     string
+	Prior        []engine.StepResult
 	Trigger      string // schedule, webhook, poll or manual
 	RerunOf      int64  // 0 unless this run re-runs another
 	FiredBy      string // the account that fired it from the web UI; "" otherwise

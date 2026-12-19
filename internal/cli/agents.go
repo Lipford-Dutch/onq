@@ -10,6 +10,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/notify"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 )
@@ -23,8 +24,12 @@ func (c *Context) loadStepContext(ctx context.Context, sec secrets.Store) (conte
 	if err != nil {
 		return nil, nil, err
 	}
+	ctx, err = notify.With(ctx, cfg, sec)
+	if err != nil {
+		return nil, nil, err
+	}
 	m := mcp.NewManager(cfg.MCPServers, sec)
-	return steps.WithAgents(mcp.WithManager(cfg.WithNetwork(ctx), m), cfg.Agents), m, nil
+	return steps.WithAgents(mcp.WithManager(ctx, m), cfg.Agents), m, nil
 }
 
 // stepContext loads config.yaml and returns ctx carrying what steps need

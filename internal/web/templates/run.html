@@ -28,8 +28,9 @@
         </form>
         {{- end}}
         <form method="post" action="/runs/{{.Run.ID}}/rerun">
+          <input type="hidden" name="all" value="true">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <button class="button{{if not .IsActive}} button--primary{{end}}" type="submit">{{icon "rotate-cw"}}Re-run</button>
+          <button class="button{{if and (not .IsActive) (not .FailedStep)}} button--primary{{end}}" type="submit">{{icon "rotate-cw"}}Re-run{{if .FailedStep}} all steps{{end}}</button>
         </form>
       </div>
       <p class="hint">Uses stored payload (secrets stay redacted).</p>
@@ -37,6 +38,18 @@
     {{- end}}
   </div>
 </div>
+
+{{- if and .CanRun .FailedStep}}
+<form method="post" action="/runs/{{.Run.ID}}/rerun">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="from_step" value="{{.FailedStep}}">
+  <details><summary>Edit trigger payload</summary>
+    <textarea name="payload" aria-label="Trigger payload" spellcheck="false">{{.EditPayload}}</textarea>
+  </details>
+  <button class="button button--primary" type="submit">{{icon "rotate-cw"}}Re-run from failed step</button>
+  <span class="hint">Starts at {{.FailedStep}} and reuses earlier stored outputs.</span>
+</form>
+{{- end}}
 
 {{- if .Error}}
 <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body step__error">{{.Error}}</div></div>

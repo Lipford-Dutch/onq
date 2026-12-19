@@ -399,3 +399,28 @@ func TestKindDefaultTimeoutAndSecrets(t *testing.T) {
 		t.Errorf("status %s, output %v", res.Status, res.Steps[0].Output)
 	}
 }
+
+func TestResumeRequiresCompatibleHistory(t *testing.T) {
+	wf := load(t, head+`  - name: first
+    shout: {text: original}
+  - name: second
+    shout: {text: "${steps.first.loud} ${trigger.word}"}
+`)
+	prior := StepResult{Name: "first", Kind: "shout", Status: out.OK, Output: map[string]any{"loud": "stored"}}
+	run := func(from string, p ...StepResult) *Result {
+		return Run(context.Background(), wf, map[string]any{"word": "edited"}, Options{FromStep: from, Prior: p})
+	}
+	res := run("second", prior)
+	if res.Status != out.OK || res.Steps[0].Status != out.Reused || res.Steps[1].Output.(map[string]any)["loud"] != "STORED EDITED" {
+		t.Fatalf("%+v", res)
+	}
+	noOutput := prior
+	noOutput.Output = nil
+	wrongKind := prior
+	wrongKind.Kind = "command"
+	for _, r := range []*Result{run("second"), run("second", noOutput), run("second", wrongKind), run("missing", prior)} {
+		if r.Status != out.Failed || len(r.Steps) != 0 {
+			t.Fatalf("unexpected execution: %+v", r)
+		}
+	}
+}

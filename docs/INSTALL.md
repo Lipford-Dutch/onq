@@ -241,6 +241,33 @@ secret's value, in run output, history and logs, it prints
 The `ONQ_SECRET_*` variables are not passed on to `command` steps or MCP
 servers; hand one on through the step's `env`.
 
+## Signed run notifications
+
+Store the receiver’s Standard Webhooks signing key with
+`onq secrets set lifecycle_key`. Use the complete `whsec_` value followed
+by its base64 key material. Add targets to `config.yaml` and restart serve.
+
+    notifications:
+      - url: https://example.org/onq
+        secret_ref: lifecycle_key
+        events: [run.failed, run.succeeded, run.started]
+
+Omit `events` for failures only. Each JSON POST includes `type`, `workflow`,
+`run_id`, `status` and `started`. Completed runs include `finished`. Failures
+include a redacted error summary and the failed step when known. Trigger
+payloads and step inputs and outputs stay out of the message.
+
+Verify the Standard Webhooks 1.0 headers `webhook-id`, `webhook-timestamp`
+and `webhook-signature` against the raw body. OnQ signs
+`id.timestamp.body` with HMAC-SHA256 and prefixes the base64 result with
+`v1,`. Deduplicate by message ID. Deliveries can arrive out of order.
+
+The same network rules apply as for HTTP steps. Redirects are disabled.
+Delivery runs in the background with a three-second timeout per attempt.
+Network errors, 408, 429 and 5xx responses get up to three retries after
+200, 400 and 800 ms. Delivery is best effort. OnQ drops new deliveries
+when 32 are in flight. Standalone commands wait for delivery before exiting.
+
 ## Connect an MCP server
 
 An `mcp` step calls a tool on an MCP server you already have. List the
@@ -403,7 +430,9 @@ step's input, output, duration and attempts, and a read-only Settings page
 (`/settings`) showing the version, data folder, listen address, concurrency
 and proxy settings, configured MCP servers (with secrets by name only) and
 defined secret names (never values). A workflow's page has a button
-to fire it by hand, and a run's page has Re-run. The header also includes a
+to fire it by hand. **Re-run** (or **Re-run all steps**) starts over. On a failed run, choose
+**Re-run from failed step** to reuse earlier results. Expand **Edit trigger
+payload** first to change the JSON for the remaining steps. The header also includes a
 theme toggle (system, light, or dark) and a `Docs` link, which opens
 `https://lipfordutch.com/onq/docs/` by default; set `docs_url` in `config.yaml`
 to point it at another `http` or `https` address. New workflow, Edit and

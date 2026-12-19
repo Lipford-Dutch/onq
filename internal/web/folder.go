@@ -12,6 +12,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/notify"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -81,7 +82,7 @@ func (f *Folder) Workflows() ([]File, error) {
 
 // Start loads the workflow file as it is now and starts a run of it in the
 // background, returning the run's id once it is stored.
-func (f *Folder) Start(slug string, payload any, rerunOf int64, firedBy string) (int64, error) {
+func (f *Folder) Start(slug string, payload any, meta store.Meta) (int64, error) {
 	if slug == "" || strings.ContainsAny(slug, `/\`) || strings.HasPrefix(slug, ".") {
 		return 0, ErrNoWorkflow
 	}
@@ -98,20 +99,30 @@ func (f *Folder) Start(slug string, payload any, rerunOf int64, firedBy string) 
 		return 0, err
 	}
 	m := mcp.NewManager(cfg.MCPServers, f.Secrets)
-	ctx := mcp.WithManager(cfg.WithNetwork(context.Background()), m)
+	ctx, err := notify.With(context.Background(), cfg, f.Secrets)
+	if err != nil {
+		m.Close()
+		return 0, err
+	}
+	ctx = mcp.WithManager(ctx, m)
 	wf, errs := workflow.Parse(filepath.Base(path), src, f.Secrets)
 	errs = workflow.Merge(errs, workflow.Link(ctx, wf, false))
 	if len(errs) > 0 {
 		m.Close()
 		return 0, &InvalidError{Errors: errorStrings(errs)}
 	}
-	rec := f.DB.Recorder(secrets.NewRedactor(f.Secrets), store.Meta{Trigger: "manual", RerunOf: rerunOf, FiredBy: firedBy})
+	if err := engine.ValidateResume(wf, meta.FromStep, meta.Prior); err != nil {
+		m.Close()
+		return 0, &InvalidError{Errors: []string{err.Error()}}
+	}
+	rec := f.DB.Recorder(secrets.NewRedactor(f.Secrets), meta)
 	started := &startSignal{Recorder: rec, id: make(chan int64, 1)}
 	f.wg.Add(1)
 	go func() {
 		defer f.wg.Done()
+		defer notify.Wait(ctx)
 		defer m.Close()
-		engine.Run(ctx, wf, payload, engine.Options{Secrets: f.Secrets, Recorder: started, Clock: f.Clock})
+		engine.Run(ctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Secrets: f.Secrets, Recorder: started, Clock: f.Clock})
 	}()
 	id := <-started.id
 	if err := rec.Err(); err != nil || id == 0 {

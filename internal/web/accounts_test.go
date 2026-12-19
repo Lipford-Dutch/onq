@@ -39,10 +39,10 @@ type recordingRunner struct {
 	fired []string
 }
 
-func (r *recordingRunner) Start(slug string, _ any, _ int64, firedBy string) (int64, error) {
+func (r *recordingRunner) Start(slug string, _ any, meta store.Meta) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.fired = append(r.fired, firedBy)
+	r.fired = append(r.fired, meta.FiredBy)
 	return 7, nil
 }
 

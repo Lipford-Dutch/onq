@@ -20,11 +20,18 @@ import (
 // FileName is the config file inside the data folder.
 const FileName = "config.yaml"
 
-// Config is config.yaml. Later milestones add sections.
+// Notification identifies an outbound webhook and the name of its signing secret.
+type Notification struct {
+	URL       string   `yaml:"url"`
+	SecretRef string   `yaml:"secret_ref"`
+	Events    []string `yaml:"events"`
+}
+
 type Config struct {
-	Network    Network              `yaml:"network"`
-	MCPServers map[string]MCPServer `yaml:"mcp_servers"` // M4: the MCP servers steps may call
-	Agents     map[string]Agent     `yaml:"agents"`      // the agents agent steps may ask
+	Notifications []Notification       `yaml:"notifications"`
+	Network       Network              `yaml:"network"`
+	MCPServers    map[string]MCPServer `yaml:"mcp_servers"` // M4: the MCP servers steps may call
+	Agents        map[string]Agent     `yaml:"agents"`      // the agents agent steps may ask
 
 	// M3: serve. Zero values mean the defaults below.
 	Listen        string `yaml:"listen"`         // the address serve listens on
@@ -86,6 +93,19 @@ func Load(dir string) (Config, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return c, fmt.Errorf("%s: %v", FileName, err)
+	}
+	for i, t := range c.Notifications {
+		u, err := url.Parse(t.URL)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") || strings.TrimSpace(t.SecretRef) == "" {
+			return c, fmt.Errorf("config.yaml: notifications[%d] requires an HTTP(S) URL without credentials and a secret_ref", i)
+		}
+		for _, event := range t.Events {
+			switch event {
+			case "run.started", "run.failed", "run.succeeded":
+			default:
+				return c, fmt.Errorf("config.yaml: notifications[%d] has an unknown event", i)
+			}
+		}
 	}
 	if err := c.Network.validate(); err != nil {
 		return c, fmt.Errorf("%s: %v", FileName, err)

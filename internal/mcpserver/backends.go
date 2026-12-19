@@ -14,6 +14,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/notify"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -343,7 +344,11 @@ func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload an
 		}
 		m := mcp.NewManager(cfg.MCPServers, sec)
 		defer m.Close()
-		rctx = mcp.WithManager(cfg.WithNetwork(f.runCtx), m)
+		rctx, err = notify.With(f.runCtx, cfg, sec)
+		if err != nil {
+			return RunResult{}, err
+		}
+		rctx = mcp.WithManager(rctx, m)
 	}
 	wf, errs := workflow.Parse(file.File, []byte(file.Text), sec)
 	errs = workflow.Merge(errs, workflow.Link(rctx, wf, false))
@@ -361,6 +366,7 @@ func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload an
 	}
 	red := secrets.NewRedactor(sec)
 	rec := db.Recorder(red, store.Meta{Trigger: TriggerMCP, RerunOf: rerunOf, FiredBy: firedBy})
+	defer notify.Wait(rctx)
 	res := engine.Run(rctx, wf, payload, engine.Options{Secrets: sec, Recorder: rec, Clock: f.clock})
 	if err := rec.Err(); err != nil {
 		return RunResult{}, err

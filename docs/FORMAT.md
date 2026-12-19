@@ -666,7 +666,7 @@ ends with a note like `[cut at 64 KiB of 1.2 MiB]`.
 ```text
 onq runs [<workflow>] [--query <text>] [--from <date>] [--to <date>] [--status <status>] [--before <id>] [--limit 20] [--json]   newest first
 onq show <run-id> [--json]                    the run and every try of every step
-onq rerun <run-id>                            a new run of the same workflow with the stored payload
+onq rerun <run-id> [--from <step> | --all] [--payload <file>]
 ```
 
 `--query` (and `?q=` on `/runs` and `GET /api/v1/runs`) matches the workflow
@@ -675,7 +675,20 @@ slug, error text, payload, or step name, kind and error. `--from` and `--to`
 inclusive of the whole day) or RFC 3339 timestamps. All filters compose with
 keyset cursor pagination (`--before` / `?before=` / `?cursor=`).
 
-`rerun` uses the payload as stored, which is the redacted one: where the
+If step `send` failed after `charge` succeeded, `onq rerun 42` starts at
+`send`. Use `onq rerun 42 --from send --payload fixed.json` to choose the
+first step and replace the trigger JSON. Earlier successful steps show as
+`reused` with their stored outputs and `ran` true. Skipped steps stay skipped.
+Only steps from the chosen point see the new payload. Check stored outputs
+for redaction or truncation before relying on them. The earlier step names,
+order and kinds must match and successful outputs must be available.
+
+Use `--all` to start over. Runs without a failed step start over by default.
+The new run records `rerun_of`. The REST endpoint
+`POST /api/v1/runs/42/rerun` accepts the same options as JSON, for example
+`{"from_step":"send","payload":{"name":"Ada"}}` or `{"all":true}`.
+
+Without `--payload`, `rerun` uses the payload as stored, which is the redacted one: where the
 original payload held a secret's value, the rerun's holds
 `•••• ${secrets.<name>}`. It reads the workflow file as it is now.
 

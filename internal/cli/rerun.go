@@ -1,27 +1,48 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
+	"os"
 
+	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/exit"
-	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
 func init() { Register("rerun", runRerun) }
 
-// runRerun starts a new run of a stored run's workflow with the stored
-// payload. That payload is the redacted one: a secret's value in it reads
-// •••• ${secrets.<name>}, not the value.
+// runRerun uses the stored, redacted payload unless a replacement is supplied.
 func runRerun(c *Context) int {
-	args, err := c.Parse("rerun", nil)
-	if err != nil || len(args) != 1 {
-		return usage(c, "rerun <run-id> [--json]")
+	var from, file string
+	var all bool
+	args, err := c.Parse("rerun", func(fs *flag.FlagSet) {
+		fs.StringVar(&from, "from", "", "first step to execute")
+		fs.StringVar(&file, "payload", "", "replacement JSON payload file")
+		fs.BoolVar(&all, "all", false, "execute all steps")
+	})
+	if err != nil || len(args) != 1 || (from != "" && all) {
+		return usage(c, "rerun <run-id> [--from <step> | --all] [--payload <file>] [--json]")
+	}
+	body := map[string]any{"from_step": from, "all": all}
+	if file != "" {
+		f, err := os.Open(file)
+		if err != nil {
+			fmt.Fprintln(c.Env.Stderr, err)
+			return exit.Error
+		}
+		defer f.Close()
+		body["payload"], err = steps.DecodeJSON(f)
+		if err != nil {
+			fmt.Fprintln(c.Env.Stderr, err)
+			return exit.Invalid
+		}
 	}
 	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
 		return code
 	} else if isRemote {
-		return c.remoteRerun(rc, args[0])
+		return c.remoteRerun(rc, args[0], body)
 	}
 	old, code := c.getRun(args[0])
 	if code != exit.OK {
@@ -42,8 +63,16 @@ func runRerun(c *Context) int {
 		}
 		return exit.Invalid
 	}
-	if !c.JSON {
+	meta := old.Rerun(from, all)
+	meta.Trigger = "manual"
+	if err := engine.ValidateResume(wf, meta.FromStep, meta.Prior); err != nil {
+		fmt.Fprintln(c.Env.Stderr, err)
+		return exit.Invalid
+	}
+	if file != "" {
+		old.Payload = body["payload"]
+	} else if !c.JSON {
 		fmt.Fprintf(c.Env.Stdout, "rerun of run %d with its stored payload; secret values in it were stored redacted and stay so\n", old.ID)
 	}
-	return c.fire(wf, old.Payload, sec, store.Meta{Trigger: "manual", RerunOf: old.ID})
+	return c.fire(wf, old.Payload, sec, meta)
 }

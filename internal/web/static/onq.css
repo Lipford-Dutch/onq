@@ -261,7 +261,7 @@ code { font-size: 12px; line-height: 16px; }
 .status--ok { color: var(--ok); background: var(--ok-surface); border-color: var(--ok-border); text-transform: uppercase; }
 .status--failed { color: var(--failed); background: var(--failed-surface); border-color: var(--failed-border); }
 .status--skipped { color: var(--skipped); background: var(--skipped-surface); border-color: var(--skipped-border); }
-.status--paused { color: var(--ink-muted); background: var(--surface-200); border-color: var(--line-strong); }
+.status--reused, .status--paused { color: var(--ink-muted); background: var(--surface-200); border-color: var(--line-strong); }
 
 /* Tables of workflows and runs. */
 .table-wrap { position: relative; max-width: 100%; overflow-x: auto; background: var(--surface-panel); border: 1px solid var(--line); border-radius: var(--radius-lg); }

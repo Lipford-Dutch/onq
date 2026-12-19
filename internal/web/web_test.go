@@ -199,7 +199,7 @@ func TestPages(t *testing.T) {
 		{"/runs?status=done", 400, []string{"is not a run status"}},
 		{"/runs?before=x", 400, []string{"is not a run id"}},
 		{"/runs/1", 200, []string{
-			`<h1>Run 1</h1><span class="status status--failed">failed</span>`, `<button class="button button--primary" type="submit">Re-run</button>`,
+			`<h1>Run 1</h1><span class="status status--failed">failed</span>`, `<button class="button button--primary" type="submit">Re-run from failed step</button>`, `<button class="button" type="submit">Re-run all steps</button>`,
 			`<time datetime="2026-11-30T09:00:00Z">`, "attempt 3 of 3", "Earlier attempts", "attempt 1 of 3",
 			"exit code 1: still down", `<li class="chain__step chain__step--trigger"><span class="chain__marker" role="img" aria-label="trigger: manual">`,
 			`aria-label="flaky: failed"`, `aria-label="never: not reached"`, `<span class="step__name">never</span>`, "not reached",
@@ -499,4 +499,39 @@ func TestCSRFCookieIsLax(t *testing.T) {
 		}
 	}
 	t.Error("no form token cookie")
+}
+
+func TestResumeForm(t *testing.T) {
+	skipWithoutShell(t)
+	s := newSite(t, fixtureSecrets, map[string]string{"resume.yaml": `name: Resume
+on: {webhook: {path: /hooks/resume}}
+steps:
+  - name: first
+    command: {argv: [printf, paid]}
+  - name: finish
+    command: {argv: [test, "${steps.first.stdout}-${trigger.mode}", "=", paid-good]}
+`})
+	path := s.fire(t, "resume", `{"mode":"bad"}`)
+	_, page, _ := s.get(t, path)
+	if !strings.Contains(page, "Re-run from failed step") || !strings.Contains(page, `name="from_step" value="finish"`) {
+		t.Fatal("missing resume action")
+	}
+	form := url.Values{"from_step": {"finish"}, "payload": {`{"mode":"good"}`}}
+	if code, _, _ := s.post(t, path+"/rerun", form, nil); code != 403 {
+		t.Fatalf("no CSRF: %d", code)
+	}
+	form.Set("csrf", s.token(t, path))
+	code, loc, body := s.post(t, path+"/rerun", form, nil)
+	if code != 303 || loc != "/runs/2" {
+		t.Fatalf("%d %s %s", code, loc, body)
+	}
+	s.folder.Wait()
+	run, err := s.folder.DB.Get(2)
+	if err != nil || run.Status != "ok" || run.RerunOf != 1 || run.Steps[0].Status != "reused" {
+		t.Fatalf("%+v %v", run, err)
+	}
+	_, page, _ = s.get(t, loc)
+	if !strings.Contains(page, "status--reused") {
+		t.Fatal("missing reused status")
+	}
 }

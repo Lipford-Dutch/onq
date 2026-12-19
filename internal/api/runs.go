@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
@@ -179,8 +182,11 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		return
 	}
 	var body struct {
-		Wait          bool `json:"wait"`
-		WaitTimeoutMS int  `json:"wait_timeout_ms"`
+		From          string          `json:"from_step"`
+		All           bool            `json:"all"`
+		Payload       json.RawMessage `json:"payload"`
+		Wait          bool            `json:"wait"`
+		WaitTimeoutMS int             `json:"wait_timeout_ms"`
 	}
 	if err := h.decodeBody(r, &body); err != nil {
 		writeProblem(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON", err.Error(), nil)
@@ -189,7 +195,18 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	idemScope := fmt.Sprintf("rerun:%d", id)
-	idemFP := store.Fingerprint(idemScope, map[string]any{"run_id": id})
+	if body.All && body.From != "" {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Conflicting options", "choose all or from_step", nil)
+		return
+	}
+	if body.Payload != nil {
+		old.Payload, err = steps.DecodeJSON(bytes.NewReader(body.Payload))
+		if err != nil {
+			writeProblem(w, http.StatusBadRequest, "INVALID_JSON", "Invalid payload", err.Error(), nil)
+			return
+		}
+	}
+	idemFP := store.Fingerprint(idemScope, map[string]any{"run_id": id, "from_step": body.From, "all": body.All, "payload": body.Payload})
 	if idemKey != "" && h.opts.DB != nil {
 		rec, err := h.opts.DB.GetIdempotency(idemScope, idemKey, h.opts.Now())
 		if err != nil {
@@ -226,11 +243,13 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		return
 	}
 
-	fired, err := h.opts.Service.Runner().FireMeta(target, store.Meta{
-		Trigger: TriggerAPI,
-		RerunOf: old.ID,
-		FiredBy: p.FiredBy(),
-	}, old.Payload)
+	meta := old.Rerun(body.From, body.All)
+	meta.Trigger, meta.FiredBy = TriggerAPI, p.FiredBy()
+	if err := engine.ValidateResume(target, meta.FromStep, meta.Prior); err != nil {
+		writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Cannot resume", err.Error(), nil)
+		return
+	}
+	fired, err := h.opts.Service.Runner().FireMeta(target, meta, old.Payload)
 	if err != nil {
 		if errors.Is(err, triggers.ErrStopping) {
 			writeProblem(w, http.StatusServiceUnavailable, "STOPPING", "Server is stopping", err.Error(), nil)
