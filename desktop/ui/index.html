@@ -8,15 +8,25 @@
     :root {
       --surface-100: #0f1113;
       --surface-panel: #16181b;
+      --surface-200: #1c1f24;
       --surface-300: #23272d;
       --line: #272b30;
+      --line-strong: #393f47;
       --ink: #eceef0;
       --ink-muted: #9da3ae;
       --cue: #f5c518;
+      --cue-hover: #f7d046;
+      --on-cue: #18191a;
       --cue-tint: #2e2508;
+      --ok: #34d399;
+      --ok-surface: rgba(52, 211, 153, 0.14);
       --failed: #f97066;
       --failed-surface: #2d1616;
       --failed-border: #592522;
+      --radius-sm: 3px;
+      --radius-md: 6px;
+      --radius-lg: 10px;
+      --motion: 150ms ease-out;
     }
 
     * {
@@ -27,7 +37,7 @@
 
     html,
     body {
-      height: 100%;
+      min-height: 100%;
       width: 100%;
       background-color: var(--surface-100);
       color: var(--ink);
@@ -36,58 +46,80 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      padding: 24px;
       user-select: none;
     }
 
     .sheet {
       width: 100%;
-      max-width: 420px;
-      margin: 24px;
-      padding: 36px 32px;
+      max-width: 540px;
+      padding: 32px;
       background-color: var(--surface-panel);
       border: 1px solid var(--line);
-      border-radius: 10px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-      gap: 20px;
+      border-radius: var(--radius-lg);
     }
 
-    .logo {
+    .sheet.compact {
+      max-width: 440px;
+      text-align: center;
+    }
+
+    .header-row {
+      margin-bottom: 20px;
       display: flex;
       align-items: center;
       justify-content: center;
+      gap: 12px;
+    }
+
+    .sheet:not(.compact) .header-row {
+      justify-content: space-between;
     }
 
     .logo svg {
-      height: 36px;
+      height: 32px;
       width: auto;
+      display: block;
     }
 
-    .status-row {
-      display: flex;
+    .hidden {
+      display: none !important;
+    }
+
+    .target-pill {
+      display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
+      padding: 4px 10px;
+      border-radius: var(--radius-md);
+      background: var(--surface-200);
+      border: 1px solid var(--line);
+      font-size: 12px;
       color: var(--ink-muted);
-      font-size: 14px;
-      line-height: 1.5;
+      margin-bottom: 16px;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
-    .spinner {
-      width: 16px;
-      height: 16px;
+    .dot {
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      border: 2px solid var(--cue-tint);
-      border-top-color: var(--cue);
-      animation: spin 0.85s linear infinite;
-      flex-shrink: 0;
+      background: var(--cue);
+      flex: 0 0 auto;
     }
 
-    @keyframes spin {
-      to {
-        transform: rotate(360deg);
-      }
+    .dot.error {
+      background: var(--failed);
+    }
+
+    .status {
+      font-size: 14px;
+      color: var(--ink-muted);
+      margin-bottom: 16px;
+      line-height: 1.5;
     }
 
     .progress-track {
@@ -96,6 +128,7 @@
       border-radius: 999px;
       background-color: var(--surface-300);
       overflow: hidden;
+      margin-bottom: 20px;
     }
 
     .progress-bar {
@@ -107,116 +140,711 @@
     }
 
     @keyframes slide {
-      0% {
-        transform: translateX(-100%);
-      }
-      50% {
-        transform: translateX(130%);
-      }
-      100% {
-        transform: translateX(280%);
-      }
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(280%); }
     }
 
     .error-box {
-      display: none;
-      width: 100%;
-      padding: 14px 16px;
-      border-radius: 6px;
+      margin: 12px 0 20px;
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
       background-color: var(--failed-surface);
       border: 1px solid var(--failed-border);
       border-left: 3px solid var(--failed);
       color: var(--ink);
-      text-align: left;
-      user-select: text;
-    }
-
-    .error-box.visible {
-      display: block;
-    }
-
-    .error-title {
-      color: var(--failed);
-      font-size: 14px;
-      font-weight: 600;
-      margin-bottom: 6px;
-    }
-
-    .error-detail {
       font-size: 13px;
       line-height: 1.45;
-      color: var(--ink);
+      text-align: left;
       word-break: break-word;
+      user-select: text;
       font-family: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
     }
 
-    .error-hint {
-      margin-top: 10px;
-      font-size: 12px;
-      color: var(--ink-muted);
-      line-height: 1.4;
+    h1 {
+      font-size: 18px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      letter-spacing: -0.01em;
     }
 
-    .hidden {
-      display: none !important;
+    .subtitle {
+      font-size: 13px;
+      color: var(--ink-muted);
+      margin-bottom: 18px;
+      line-height: 1.5;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: center;
+    }
+
+    .actions.left {
+      justify-content: flex-start;
+    }
+
+    button {
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--line-strong);
+      background: var(--surface-200);
+      color: var(--ink);
+      cursor: pointer;
+      transition: background-color var(--motion), border-color var(--motion), opacity var(--motion);
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--surface-300);
+      border-color: var(--ink-muted);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    button.primary {
+      background: var(--cue);
+      border-color: var(--cue);
+      color: var(--on-cue);
+      font-weight: 600;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--cue-hover);
+      border-color: var(--cue-hover);
+    }
+
+    button.ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--ink-muted);
+      padding: 6px 10px;
+    }
+
+    button.ghost:hover:not(:disabled) {
+      background: var(--surface-200);
+      color: var(--ink);
+    }
+
+    button.danger {
+      color: var(--failed);
+      border-color: var(--failed-border);
+      background: transparent;
+    }
+
+    button.danger:hover:not(:disabled) {
+      background: var(--failed-surface);
+      border-color: var(--failed);
+    }
+
+    button.small {
+      padding: 5px 10px;
+      font-size: 12px;
+    }
+
+    .profile-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 16px;
+      max-height: 280px;
+      overflow-y: auto;
+    }
+
+    .profile-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      background: var(--surface-200);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+    }
+
+    .profile-item.active {
+      border-color: var(--cue);
+    }
+
+    .profile-meta {
+      min-width: 0;
+      flex: 1;
+      text-align: left;
+    }
+
+    .profile-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .profile-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .badge {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-300);
+      color: var(--ink-muted);
+    }
+
+    .badge.active {
+      background: var(--ok-surface);
+      color: var(--ok);
+    }
+
+    .profile-url {
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-top: 3px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      user-select: text;
+      font-family: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+
+    .profile-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+
+    .form-box {
+      padding: 16px;
+      background: var(--surface-100);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      margin-top: 8px;
+      text-align: left;
+    }
+
+    .form-title {
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 12px;
+      color: var(--ink);
+    }
+
+    .field {
+      margin-bottom: 12px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-bottom: 4px;
+    }
+
+    .field input {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--line-strong);
+      background: var(--surface-panel);
+      color: var(--ink);
+      font: inherit;
+      font-size: 13px;
+      outline: none;
+      user-select: text;
+    }
+
+    .field input:focus {
+      border-color: var(--cue);
+    }
+
+    .form-error {
+      margin: 8px 0 12px;
+      font-size: 12px;
+      color: var(--failed);
+      line-height: 1.45;
+    }
+
+    .footnote {
+      margin-top: 16px;
+      font-size: 12px;
+      color: var(--ink-muted);
+      line-height: 1.5;
+      text-align: left;
+    }
+
+    .shortcut-hint {
+      margin-top: 16px;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    kbd {
+      font-family: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      font-size: 11px;
+      padding: 1px 5px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line-strong);
+      background: var(--surface-200);
+      color: var(--ink);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .progress-bar {
+        animation: none;
+      }
+      button {
+        transition: none;
+      }
     }
   </style>
 </head>
 <body>
-  <main class="sheet">
-    <div class="logo">
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 103 32" width="103" height="32" role="img" aria-label="OnQ">
-        <rect width="32" height="32" rx="7" fill="#f2b705"/>
-        <g fill="none" stroke="#18191a" stroke-width="4" stroke-linecap="round">
-          <circle cx="15.5" cy="15.5" r="7.5"/>
-          <path d="M17 17L25 25"/>
-        </g>
-        <path fill="#ededeb" d="M53.06 26.86Q50 26.86 47.8 25.57Q45.6 24.27 44.42 21.86Q43.25 19.46 43.25 16.13Q43.25 12.81 44.42 10.39Q45.6 7.97 47.8 6.66Q50 5.35 53.06 5.35Q56.15 5.35 58.34 6.66Q60.54 7.97 61.71 10.39Q62.89 12.81 62.89 16.13Q62.89 19.46 61.71 21.86Q60.54 24.27 58.34 25.57Q56.15 26.86 53.06 26.86ZM53.06 23.58Q54.93 23.58 56.25 22.7Q57.58 21.81 58.29 20.15Q58.99 18.49 58.99 16.13Q58.99 13.78 58.29 12.1Q57.58 10.42 56.25 9.53Q54.93 8.63 53.06 8.63Q51.21 8.63 49.88 9.53Q48.56 10.42 47.85 12.1Q47.14 13.78 47.14 16.13Q47.14 18.49 47.85 20.15Q48.56 21.81 49.89 22.7Q51.21 23.58 53.06 23.58Z M65.59 26.4V10.91H68.95L69.09 15.26L68.64 15.08Q68.88 13.46 69.6 12.47Q70.32 11.48 71.37 11.02Q72.43 10.57 73.67 10.57Q75.38 10.57 76.55 11.31Q77.72 12.06 78.33 13.38Q78.93 14.7 78.93 16.44V26.4H75.22V17.64Q75.22 16.33 74.97 15.43Q74.72 14.53 74.13 14.05Q73.53 13.58 72.54 13.58Q71.05 13.58 70.17 14.62Q69.3 15.66 69.3 17.64V26.4Z M96.65 28.26 95.02 26.2Q94.35 26.5 93.41 26.68Q92.47 26.86 91.37 26.86Q88.35 26.86 86.18 25.47Q84 24.07 82.82 21.64Q81.64 19.21 81.64 16.13Q81.64 13.08 82.77 10.65Q83.89 8.21 86.07 6.78Q88.25 5.35 91.37 5.35Q94.52 5.35 96.7 6.78Q98.87 8.21 99.99 10.65Q101.1 13.08 101.1 16.13Q101.1 18.99 100.12 21.23Q99.13 23.48 97.3 24.93L99.97 28.26ZM91.37 23.58Q91.85 23.58 92.22 23.53Q92.6 23.47 92.91 23.34L90.01 19.75H93.33L95.07 22.05Q96.12 21.13 96.66 19.66Q97.2 18.2 97.2 16.13Q97.2 14.11 96.58 12.41Q95.96 10.71 94.67 9.67Q93.38 8.63 91.37 8.63Q89.36 8.63 88.08 9.67Q86.79 10.71 86.16 12.41Q85.54 14.11 85.54 16.13Q85.54 18.13 86.17 19.83Q86.8 21.53 88.1 22.55Q89.39 23.58 91.37 23.58Z"/>
-      </svg>
+  <main id="sheet" class="sheet compact">
+    <div class="header-row">
+      <div class="logo">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 103 32" width="103" height="32" role="img" aria-label="OnQ">
+          <rect width="32" height="32" rx="7" fill="#f2b705"/>
+          <g fill="none" stroke="#18191a" stroke-width="4" stroke-linecap="round">
+            <circle cx="15.5" cy="15.5" r="7.5"/>
+            <path d="M17 17L25 25"/>
+          </g>
+          <path fill="#ededeb" d="M53.06 26.86Q50 26.86 47.8 25.57Q45.6 24.27 44.42 21.86Q43.25 19.46 43.25 16.13Q43.25 12.81 44.42 10.39Q45.6 7.97 47.8 6.66Q50 5.35 53.06 5.35Q56.15 5.35 58.34 6.66Q60.54 7.97 61.71 10.39Q62.89 12.81 62.89 16.13Q62.89 19.46 61.71 21.86Q60.54 24.27 58.34 25.57Q56.15 26.86 53.06 26.86ZM53.06 23.58Q54.93 23.58 56.25 22.7Q57.58 21.81 58.29 20.15Q58.99 18.49 58.99 16.13Q58.99 13.78 58.29 12.1Q57.58 10.42 56.25 9.53Q54.93 8.63 53.06 8.63Q51.21 8.63 49.88 9.53Q48.56 10.42 47.85 12.1Q47.14 13.78 47.14 16.13Q47.14 18.49 47.85 20.15Q48.56 21.81 49.89 22.7Q51.21 23.58 53.06 23.58Z M65.59 26.4V10.91H68.95L69.09 15.26L68.64 15.08Q68.88 13.46 69.6 12.47Q70.32 11.48 71.37 11.02Q72.43 10.57 73.67 10.57Q75.38 10.57 76.55 11.31Q77.72 12.06 78.33 13.38Q78.93 14.7 78.93 16.44V26.4H75.22V17.64Q75.22 16.33 74.97 15.43Q74.72 14.53 74.13 14.05Q73.53 13.58 72.54 13.58Q71.05 13.58 70.17 14.62Q69.3 15.66 69.3 17.64V26.4Z M96.65 28.26 95.02 26.2Q94.35 26.5 93.41 26.68Q92.47 26.86 91.37 26.86Q88.35 26.86 86.18 25.47Q84 24.07 82.82 21.64Q81.64 19.21 81.64 16.13Q81.64 13.08 82.77 10.65Q83.89 8.21 86.07 6.78Q88.25 5.35 91.37 5.35Q94.52 5.35 96.7 6.78Q98.87 8.21 99.99 10.65Q101.1 13.08 101.1 16.13Q101.1 18.99 100.12 21.23Q99.13 23.48 97.3 24.93L99.97 28.26ZM91.37 23.58Q91.85 23.58 92.22 23.53Q92.6 23.47 92.91 23.34L90.01 19.75H93.33L95.07 22.05Q96.12 21.13 96.66 19.66Q97.2 18.2 97.2 16.13Q97.2 14.11 96.58 12.41Q95.96 10.71 94.67 9.67Q93.38 8.63 91.37 8.63Q89.36 8.63 88.08 9.67Q86.79 10.71 86.16 12.41Q85.54 14.11 85.54 16.13Q85.54 18.13 86.17 19.83Q86.8 21.53 88.1 22.55Q89.39 23.58 91.37 23.58Z"/>
+        </svg>
+      </div>
+      <button id="btn-return" class="ghost small hidden" type="button">Return to workspace</button>
     </div>
 
-    <div id="status-row" class="status-row">
-      <span class="spinner" aria-hidden="true"></span>
-      <span id="status-text">Starting local OnQ server…</span>
-    </div>
+    <!-- Connecting View -->
+    <section id="view-connecting">
+      <div id="connecting-pill" class="target-pill">
+        <span class="dot"></span>
+        <span id="connecting-target">Local Workspace</span>
+      </div>
+      <p id="status" class="status">Starting local OnQ server…</p>
+      <div id="progress-track" class="progress-track" aria-hidden="true">
+        <div class="progress-bar"></div>
+      </div>
+      <div class="actions">
+        <button id="btn-open-switcher-from-loading" class="ghost" type="button">Switch Server / Workspace…</button>
+      </div>
+      <p class="shortcut-hint">Press <kbd>Cmd/Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> anytime to switch servers.</p>
+    </section>
 
-    <div id="progress-track" class="progress-track" aria-hidden="true">
-      <div class="progress-bar"></div>
-    </div>
+    <!-- Error / Offline Recovery View -->
+    <section id="view-error" class="hidden" role="alert">
+      <div id="error-pill" class="target-pill">
+        <span class="dot error"></span>
+        <span id="error-target">OnQ</span>
+      </div>
+      <h1 id="error-heading">Could not connect</h1>
+      <div id="error" class="error-box"></div>
+      <div class="actions">
+        <button id="btn-retry" class="primary" type="button">Retry</button>
+        <button id="btn-open-switcher-from-error" type="button">Switch Server…</button>
+        <button id="btn-fallback-local" class="hidden" type="button">Use Local Workspace</button>
+      </div>
+    </section>
 
-    <section id="error-box" class="error-box" role="alert">
-      <div class="error-title">Unable to start OnQ</div>
-      <div id="error-detail" class="error-detail"></div>
-      <div class="error-hint">Close and reopen OnQ to try again. Check onq.log in your app data folder for details.</div>
+    <!-- Server / Workspace Switcher View -->
+    <section id="view-switcher" class="hidden">
+      <h1>Workspaces &amp; Servers</h1>
+      <p class="subtitle">Run workflows on your bundled Local Workspace or connect to a self-hosted remote OnQ server.</p>
+
+      <div id="profile-list" class="profile-list"></div>
+
+      <div id="add-trigger-row" class="actions left">
+        <button id="btn-show-add-form" type="button">+ Add Remote Server</button>
+      </div>
+
+      <form id="remote-form" class="form-box hidden" novalidate>
+        <div id="form-title" class="form-title">Add Remote Server</div>
+        <div class="field">
+          <label for="input-name">Friendly Name</label>
+          <input id="input-name" type="text" placeholder="Production Ops — onq.example.org" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="input-url">Server URL (origin only)</label>
+          <input id="input-url" type="url" placeholder="https://onq.example.org" autocomplete="off" required />
+        </div>
+        <div id="form-error" class="form-error hidden"></div>
+        <div class="actions left">
+          <button id="btn-form-submit" class="primary" type="submit">Save &amp; Connect</button>
+          <button id="btn-form-save-only" type="button">Save Only</button>
+          <button id="btn-form-cancel" class="ghost" type="button">Cancel</button>
+        </div>
+      </form>
+
+      <p class="footnote">
+        Remote profiles accept origin-only <strong>https://</strong> URLs (or <strong>http://localhost</strong> / <strong>http://127.0.0.1</strong> for local dev). Passwords and API tokens are never stored by the desktop app — sign in normally on your server.
+      </p>
     </section>
   </main>
 
   <script>
-    const statusRow = document.getElementById("status-row");
-    const statusText = document.getElementById("status-text");
-    const progressTrack = document.getElementById("progress-track");
-    const errorBox = document.getElementById("error-box");
-    const errorDetail = document.getElementById("error-detail");
+    (function () {
+      var invoke =
+        window.__TAURI__ &&
+        window.__TAURI__.core &&
+        typeof window.__TAURI__.core.invoke === "function"
+          ? window.__TAURI__.core.invoke
+          : null;
 
-    window.__onqSetStatus = function (message) {
-      statusText.textContent = String(message || "Starting local OnQ server…");
-    };
+      var state = null;
+      var currentView = "connecting";
+      var editingProfileId = null;
 
-    window.__onqSetError = function (message) {
-      statusRow.classList.add("hidden");
-      progressTrack.classList.add("hidden");
-      errorDetail.textContent = String(message || "The local server failed to respond.");
-      errorBox.classList.add("visible");
-    };
+      var sheetEl = document.getElementById("sheet");
+      var viewConnecting = document.getElementById("view-connecting");
+      var viewError = document.getElementById("view-error");
+      var viewSwitcher = document.getElementById("view-switcher");
 
-    if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
-      window.__TAURI__.event.listen("onq-status", (event) => {
-        window.__onqSetStatus(event.payload);
+      var connectingTarget = document.getElementById("connecting-target");
+      var statusEl = document.getElementById("status");
+      var errorTarget = document.getElementById("error-target");
+      var errorHeading = document.getElementById("error-heading");
+      var errorEl = document.getElementById("error");
+      var btnFallbackLocal = document.getElementById("btn-fallback-local");
+      var btnReturn = document.getElementById("btn-return");
+
+      var profileListEl = document.getElementById("profile-list");
+      var addTriggerRow = document.getElementById("add-trigger-row");
+      var remoteForm = document.getElementById("remote-form");
+      var formTitle = document.getElementById("form-title");
+      var inputName = document.getElementById("input-name");
+      var inputUrl = document.getElementById("input-url");
+      var formError = document.getElementById("form-error");
+      var btnFormSubmit = document.getElementById("btn-form-submit");
+      var btnFormSaveOnly = document.getElementById("btn-form-save-only");
+
+      function setView(view) {
+        currentView = view;
+        viewConnecting.classList.toggle("hidden", view !== "connecting");
+        viewError.classList.toggle("hidden", view !== "error");
+        viewSwitcher.classList.toggle("hidden", view !== "switcher");
+        sheetEl.classList.toggle("compact", view !== "switcher");
+
+        var canReturn = Boolean(view === "switcher" && state && state.active_origin);
+        btnReturn.classList.toggle("hidden", !canReturn);
+        if (canReturn && state && state.active_profile) {
+          btnReturn.textContent = "Return to " + state.active_profile.name;
+        }
+      }
+
+      function describeProfile(profile) {
+        if (!profile) return "Local Workspace";
+        if (profile.mode === "remote" && profile.url) {
+          return profile.name + " · " + profile.url;
+        }
+        return profile.name;
+      }
+
+      function renderConnecting() {
+        if (state && state.active_profile) {
+          connectingTarget.textContent = describeProfile(state.active_profile);
+          if (state.status_message) {
+            statusEl.textContent = state.status_message;
+          }
+        }
+      }
+
+      function renderError(msg) {
+        var profile = state && state.active_profile;
+        errorTarget.textContent = describeProfile(profile);
+        var isRemote = profile && profile.mode === "remote";
+        errorHeading.textContent = isRemote
+          ? "Could not reach remote server"
+          : "OnQ could not start";
+        errorEl.textContent = msg || "An unknown error occurred.";
+        btnFallbackLocal.classList.toggle("hidden", !isRemote);
+        setView("error");
+      }
+
+      function renderProfiles() {
+        profileListEl.innerHTML = "";
+        if (!state || !Array.isArray(state.profiles)) return;
+
+        state.profiles.forEach(function (profile) {
+          var isActive = profile.id === state.active_profile_id;
+          var item = document.createElement("div");
+          item.className = "profile-item" + (isActive ? " active" : "");
+
+          var meta = document.createElement("div");
+          meta.className = "profile-meta";
+
+          var titleRow = document.createElement("div");
+          titleRow.className = "profile-title-row";
+
+          var nameSpan = document.createElement("span");
+          nameSpan.className = "profile-name";
+          nameSpan.textContent = profile.name;
+          titleRow.appendChild(nameSpan);
+
+          if (profile.mode === "local") {
+            var localBadge = document.createElement("span");
+            localBadge.className = "badge";
+            localBadge.textContent = state.local_running ? "Default · Running" : "Default · Local";
+            titleRow.appendChild(localBadge);
+          }
+
+          if (isActive) {
+            var activeBadge = document.createElement("span");
+            activeBadge.className = "badge active";
+            activeBadge.textContent = "Active";
+            titleRow.appendChild(activeBadge);
+          }
+
+          meta.appendChild(titleRow);
+
+          var urlDiv = document.createElement("div");
+          urlDiv.className = "profile-url";
+          urlDiv.textContent =
+            profile.mode === "local"
+              ? "Bundled local onq server (127.0.0.1)"
+              : profile.url || "";
+          meta.appendChild(urlDiv);
+
+          var actions = document.createElement("div");
+          actions.className = "profile-actions";
+
+          var connectBtn = document.createElement("button");
+          connectBtn.type = "button";
+          connectBtn.className = isActive ? "small" : "primary small";
+          connectBtn.textContent = isActive ? "Open" : "Connect";
+          connectBtn.addEventListener("click", function () {
+            connectProfile(profile.id);
+          });
+          actions.appendChild(connectBtn);
+
+          if (profile.mode === "remote") {
+            var editBtn = document.createElement("button");
+            editBtn.type = "button";
+            editBtn.className = "small";
+            editBtn.textContent = "Edit";
+            editBtn.addEventListener("click", function () {
+              openFormForEdit(profile);
+            });
+            actions.appendChild(editBtn);
+
+            var removeBtn = document.createElement("button");
+            removeBtn.type = "button";
+            removeBtn.className = "danger small";
+            removeBtn.textContent = "Remove";
+            removeBtn.addEventListener("click", function () {
+              removeProfile(profile.id);
+            });
+            actions.appendChild(removeBtn);
+          }
+
+          item.appendChild(meta);
+          item.appendChild(actions);
+          profileListEl.appendChild(item);
+        });
+      }
+
+      function showFormError(msg) {
+        if (!msg) {
+          formError.classList.add("hidden");
+          formError.textContent = "";
+        } else {
+          formError.textContent = String(msg);
+          formError.classList.remove("hidden");
+        }
+      }
+
+      function openFormForAdd() {
+        editingProfileId = null;
+        formTitle.textContent = "Add Remote Server";
+        btnFormSubmit.textContent = "Save & Connect";
+        btnFormSaveOnly.classList.remove("hidden");
+        inputName.value = "";
+        inputUrl.value = "";
+        showFormError("");
+        addTriggerRow.classList.add("hidden");
+        remoteForm.classList.remove("hidden");
+        inputUrl.focus();
+      }
+
+      function openFormForEdit(profile) {
+        editingProfileId = profile.id;
+        formTitle.textContent = "Edit Remote Server";
+        btnFormSubmit.textContent = "Save Changes";
+        btnFormSaveOnly.classList.add("hidden");
+        inputName.value = profile.name || "";
+        inputUrl.value = profile.url || "";
+        showFormError("");
+        addTriggerRow.classList.add("hidden");
+        remoteForm.classList.remove("hidden");
+        inputName.focus();
+      }
+
+      function closeForm() {
+        editingProfileId = null;
+        showFormError("");
+        remoteForm.classList.add("hidden");
+        addTriggerRow.classList.remove("hidden");
+      }
+
+      async function refreshState() {
+        if (!invoke) return;
+        state = await invoke("get_desktop_state");
+        renderConnecting();
+        renderProfiles();
+      }
+
+      async function connectProfile(id) {
+        if (!invoke) return;
+        closeForm();
+        setView("connecting");
+        try {
+          state = await invoke("connect_profile", { id: id });
+          renderConnecting();
+          renderProfiles();
+        } catch (err) {
+          renderError(String(err));
+        }
+      }
+
+      async function retryActive() {
+        if (!invoke) return;
+        setView("connecting");
+        try {
+          state = await invoke("retry_active");
+          renderConnecting();
+        } catch (err) {
+          renderError(String(err));
+        }
+      }
+
+      async function saveRemote(andConnect) {
+        if (!invoke) return;
+        showFormError("");
+        var name = inputName.value.trim();
+        var url = inputUrl.value.trim();
+        try {
+          if (editingProfileId) {
+            state = await invoke("update_remote_profile", {
+              id: editingProfileId,
+              name: name,
+              url: url
+            });
+            closeForm();
+            renderProfiles();
+          } else {
+            var beforeIds = new Set((state ? state.profiles : []).map(function (p) { return p.id; }));
+            state = await invoke("add_remote_profile", {
+              name: name,
+              url: url
+            });
+            closeForm();
+            renderProfiles();
+            if (andConnect) {
+              var created = state.profiles.find(function (p) { return !beforeIds.has(p.id); });
+              if (created) {
+                await connectProfile(created.id);
+              }
+            }
+          }
+        } catch (err) {
+          showFormError(err);
+        }
+      }
+
+      async function removeProfile(id) {
+        if (!invoke) return;
+        try {
+          state = await invoke("remove_remote_profile", { id: id });
+          if (editingProfileId === id) closeForm();
+          renderProfiles();
+          setView("switcher");
+        } catch (err) {
+          showFormError(err);
+        }
+      }
+
+      // Hooks called by Rust during startup and profile transitions.
+      window.__onqSetStatus = function (msg) {
+        if (state) state.status_message = msg;
+        statusEl.textContent = msg;
+        if (currentView !== "switcher") {
+          setView("connecting");
+        }
+      };
+
+      window.__onqSetError = function (msg) {
+        if (state) state.last_error = msg;
+        if (currentView !== "switcher") {
+          renderError(msg);
+        }
+      };
+
+      document.getElementById("btn-open-switcher-from-loading").addEventListener("click", function () {
+        renderProfiles();
+        setView("switcher");
       });
-      window.__TAURI__.event.listen("onq-error", (event) => {
-        window.__onqSetError(event.payload);
+      document.getElementById("btn-open-switcher-from-error").addEventListener("click", function () {
+        renderProfiles();
+        setView("switcher");
       });
-    }
+      document.getElementById("btn-retry").addEventListener("click", retryActive);
+      btnFallbackLocal.addEventListener("click", function () {
+        connectProfile("local");
+      });
+      btnReturn.addEventListener("click", async function () {
+        if (!invoke) return;
+        try {
+          await invoke("return_to_active");
+        } catch (err) {
+          renderError(String(err));
+        }
+      });
+
+      document.getElementById("btn-show-add-form").addEventListener("click", openFormForAdd);
+      document.getElementById("btn-form-cancel").addEventListener("click", closeForm);
+      btnFormSaveOnly.addEventListener("click", function () {
+        saveRemote(false);
+      });
+      remoteForm.addEventListener("submit", function (e) {
+        e.preventDefault();
+        saveRemote(!editingProfileId);
+      });
+
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") {
+          if (!remoteForm.classList.contains("hidden")) {
+            closeForm();
+          } else if (currentView === "switcher" && state && state.active_origin && invoke) {
+            invoke("return_to_active");
+          }
+        }
+      });
+
+      // Initialize view based on query param and backend state.
+      (async function init() {
+        var params = new URLSearchParams(window.location.search);
+        var requestedView = params.get("view");
+        await refreshState();
+        if (requestedView === "switcher") {
+          setView("switcher");
+        } else if (state && state.last_error) {
+          renderError(state.last_error);
+        } else {
+          setView("connecting");
+        }
+      })();
+    })();
   </script>
 </body>
 </html>

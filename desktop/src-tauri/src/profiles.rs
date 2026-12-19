@@ -1,0 +1,771 @@
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+use url::Url;
+
+pub const LOCAL_PROFILE_ID: &str = "local";
+pub const LOCAL_PROFILE_NAME: &str = "Local Workspace";
+const STORE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerMode {
+    Local,
+    Remote,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerProfile {
+    pub id: String,
+    pub name: String,
+    pub mode: ServerMode,
+    pub url: Option<String>,
+}
+
+impl ServerProfile {
+    pub fn local() -> Self {
+        Self {
+            id: LOCAL_PROFILE_ID.to_string(),
+            name: LOCAL_PROFILE_NAME.to_string(),
+            mode: ServerMode::Local,
+            url: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteProfileRecord {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileStore {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default = "default_active_profile_id")]
+    pub active_profile_id: String,
+    #[serde(default)]
+    pub remote_profiles: Vec<RemoteProfileRecord>,
+}
+
+fn default_version() -> u32 {
+    STORE_VERSION
+}
+
+fn default_active_profile_id() -> String {
+    LOCAL_PROFILE_ID.to_string()
+}
+
+impl Default for ProfileStore {
+    fn default() -> Self {
+        Self {
+            version: STORE_VERSION,
+            active_profile_id: LOCAL_PROFILE_ID.to_string(),
+            remote_profiles: Vec::new(),
+        }
+    }
+}
+
+/// Validates and normalizes a remote OnQ server origin.
+///
+/// Rules:
+/// - Must be an `https://` origin, OR `http://localhost` / `http://127.0.0.1` for local dev.
+/// - Origin-only: no credentials (`user:pass@`), no non-root path, no query, no fragment.
+/// - Normalized to canonical `scheme://host[:port]` without a trailing slash.
+pub fn validate_and_normalize_origin(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a server URL (for example, https://onq.example.org).".to_string());
+    }
+
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        "Enter a valid URL starting with https:// (for example, https://onq.example.org)."
+            .to_string()
+    })?;
+
+    let scheme = parsed.scheme();
+    if scheme != "https" && scheme != "http" {
+        return Err(
+            "Only https:// URLs (or http://localhost / http://127.0.0.1 for local dev) are allowed."
+                .to_string(),
+        );
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "Do not include a username or password in the server URL. Sign in on the server's login page instead."
+                .to_string(),
+        );
+    }
+
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Server URL must include a hostname.".to_string())?;
+
+    if scheme == "http" {
+        let lower_host = host.to_ascii_lowercase();
+        if lower_host != "localhost" && lower_host != "127.0.0.1" {
+            return Err(
+                "Remote servers must use https:// (http:// is only allowed for localhost or 127.0.0.1)."
+                    .to_string(),
+            );
+        }
+    }
+
+    if parsed.path() != "" && parsed.path() != "/" {
+        return Err(
+            "Enter the server origin only, without a path (for example, https://onq.example.org)."
+                .to_string(),
+        );
+    }
+
+    if parsed.query().is_some() {
+        return Err("Server URL must not include a query string.".to_string());
+    }
+
+    if parsed.fragment().is_some() {
+        return Err("Server URL must not include a URL fragment (#...).".to_string());
+    }
+
+    // url::Url normalizes scheme and ASCII host to lowercase and omits default ports via port().
+    let canonical = match parsed.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    };
+
+    Ok(canonical)
+}
+
+/// Extracts the canonical `scheme://host[:port]` origin from an http(s) URL.
+pub fn canonical_http_origin(url: &Url) -> Option<String> {
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+/// Returns true if `url` is one of Tauri's built-in bundled UI origins.
+pub fn is_bundled_ui_url(url: &Url) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" => url.host_str() == Some("tauri.localhost"),
+        "about" => url.as_str() == "about:blank",
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavigationDecision {
+    AllowInWebview,
+    OpenExternal,
+    Block,
+}
+
+/// Decides whether the main webview may navigate to `target`.
+///
+/// - Built-in Tauri UI origins are always allowed so the launcher/switcher works.
+/// - `http`/`https` URLs without embedded credentials matching `allowed_app_origin`
+///   stay inside the webview.
+/// - Other `http`/`https` URLs without embedded credentials open in the system browser.
+/// - All other schemes (`javascript:`, `file:`, `data:`, `ftp:`, etc.) or URLs with
+///   embedded credentials are blocked.
+pub fn evaluate_navigation(target: &Url, allowed_app_origin: Option<&str>) -> NavigationDecision {
+    if is_bundled_ui_url(target) {
+        return NavigationDecision::AllowInWebview;
+    }
+
+    let scheme = target.scheme();
+    if scheme != "http" && scheme != "https" {
+        return NavigationDecision::Block;
+    }
+
+    if !target.username().is_empty() || target.password().is_some() {
+        return NavigationDecision::Block;
+    }
+
+    let Some(target_origin) = canonical_http_origin(target) else {
+        return NavigationDecision::Block;
+    };
+
+    if let Some(allowed) = allowed_app_origin {
+        if target_origin == allowed {
+            return NavigationDecision::AllowInWebview;
+        }
+    }
+
+    NavigationDecision::OpenExternal
+}
+
+fn generate_profile_id() -> String {
+    let mut bytes = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    let mut hex = String::with_capacity(16);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    format!("remote-{hex}")
+}
+
+fn normalize_profile_name(raw_name: &str, canonical_origin: &str) -> String {
+    let trimmed = raw_name.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    Url::parse(canonical_origin)
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|host| match u.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            })
+        })
+        .unwrap_or_else(|| canonical_origin.to_string())
+}
+
+impl ProfileStore {
+    pub fn load(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(mut store) = serde_json::from_str::<Self>(&raw) else {
+            return Self::default();
+        };
+
+        // Sanitize loaded remote profiles: drop invalid URLs or reserved/empty IDs.
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_urls = std::collections::HashSet::new();
+        let mut valid_remotes = Vec::new();
+
+        for rec in store.remote_profiles.drain(..) {
+            let id = rec.id.trim().to_string();
+            if id.is_empty() || id == LOCAL_PROFILE_ID || !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            let Ok(canonical_url) = validate_and_normalize_origin(&rec.url) else {
+                continue;
+            };
+            if !seen_urls.insert(canonical_url.clone()) {
+                continue;
+            }
+            let name = normalize_profile_name(&rec.name, &canonical_url);
+            valid_remotes.push(RemoteProfileRecord {
+                id,
+                name,
+                url: canonical_url,
+            });
+        }
+        store.remote_profiles = valid_remotes;
+        store.version = STORE_VERSION;
+
+        // Guarantee active_profile_id refers to an existing profile, else fall back to Local.
+        if store.active_profile_id != LOCAL_PROFILE_ID
+            && !store
+                .remote_profiles
+                .iter()
+                .any(|p| p.id == store.active_profile_id)
+        {
+            store.active_profile_id = LOCAL_PROFILE_ID.to_string();
+        }
+
+        store
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed creating config directory: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("failed serializing server profiles: {e}"))?;
+        let tmp_path = path.with_extension("json.tmp");
+        fs::write(&tmp_path, json.as_bytes())
+            .map_err(|e| format!("failed writing server profiles: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        }
+        fs::rename(&tmp_path, path).map_err(|e| format!("failed saving server profiles: {e}"))?;
+        Ok(())
+    }
+
+    pub fn all_profiles(&self) -> Vec<ServerProfile> {
+        let mut list = Vec::with_capacity(1 + self.remote_profiles.len());
+        list.push(ServerProfile::local());
+        for rec in &self.remote_profiles {
+            list.push(ServerProfile {
+                id: rec.id.clone(),
+                name: rec.name.clone(),
+                mode: ServerMode::Remote,
+                url: Some(rec.url.clone()),
+            });
+        }
+        list
+    }
+
+    pub fn find_profile(&self, id: &str) -> Option<ServerProfile> {
+        if id == LOCAL_PROFILE_ID {
+            return Some(ServerProfile::local());
+        }
+        self.remote_profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|rec| ServerProfile {
+                id: rec.id.clone(),
+                name: rec.name.clone(),
+                mode: ServerMode::Remote,
+                url: Some(rec.url.clone()),
+            })
+    }
+
+    pub fn active_profile(&self) -> ServerProfile {
+        self.find_profile(&self.active_profile_id)
+            .unwrap_or_else(ServerProfile::local)
+    }
+
+    pub fn select_profile(&mut self, id: &str) -> Result<ServerProfile, String> {
+        let profile = self
+            .find_profile(id)
+            .ok_or_else(|| format!("Server profile '{id}' was not found."))?;
+        self.active_profile_id = profile.id.clone();
+        Ok(profile)
+    }
+
+    pub fn add_remote(&mut self, name: &str, raw_url: &str) -> Result<ServerProfile, String> {
+        let canonical_url = validate_and_normalize_origin(raw_url)?;
+        if self.remote_profiles.iter().any(|p| p.url == canonical_url) {
+            return Err(format!("A profile for {canonical_url} already exists."));
+        }
+        let clean_name = normalize_profile_name(name, &canonical_url);
+        let rec = RemoteProfileRecord {
+            id: generate_profile_id(),
+            name: clean_name,
+            url: canonical_url,
+        };
+        let profile = ServerProfile {
+            id: rec.id.clone(),
+            name: rec.name.clone(),
+            mode: ServerMode::Remote,
+            url: Some(rec.url.clone()),
+        };
+        self.remote_profiles.push(rec);
+        Ok(profile)
+    }
+
+    pub fn update_remote(
+        &mut self,
+        id: &str,
+        name: &str,
+        raw_url: &str,
+    ) -> Result<ServerProfile, String> {
+        if id == LOCAL_PROFILE_ID {
+            return Err("The built-in Local Workspace profile cannot be edited.".to_string());
+        }
+        let canonical_url = validate_and_normalize_origin(raw_url)?;
+        if self
+            .remote_profiles
+            .iter()
+            .any(|p| p.id != id && p.url == canonical_url)
+        {
+            return Err(format!("Another profile already uses {canonical_url}."));
+        }
+        let rec = self
+            .remote_profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("Server profile '{id}' was not found."))?;
+        rec.name = normalize_profile_name(name, &canonical_url);
+        rec.url = canonical_url;
+        Ok(ServerProfile {
+            id: rec.id.clone(),
+            name: rec.name.clone(),
+            mode: ServerMode::Remote,
+            url: Some(rec.url.clone()),
+        })
+    }
+
+    /// Removes a remote profile. Returns `Ok(true)` if the removed profile was active
+    /// (in which case `active_profile_id` falls back to `local`).
+    pub fn remove_remote(&mut self, id: &str) -> Result<bool, String> {
+        if id == LOCAL_PROFILE_ID {
+            return Err("The built-in Local Workspace profile cannot be removed.".to_string());
+        }
+        let before = self.remote_profiles.len();
+        self.remote_profiles.retain(|p| p.id != id);
+        if self.remote_profiles.len() == before {
+            return Err(format!("Server profile '{id}' was not found."));
+        }
+        let was_active = self.active_profile_id == id;
+        if was_active {
+            self.active_profile_id = LOCAL_PROFILE_ID.to_string();
+        }
+        Ok(was_active)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeSnapshot {
+    pub local_port: Option<u16>,
+    pub active_origin: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchPlan {
+    /// Reuse the already-running local `onq` server on `port`.
+    ReuseLocal { port: u16, origin: String },
+    /// Start the bundled local `onq` server on loopback.
+    StartLocal,
+    /// Stop the local `onq` server (if running) and connect to the remote origin.
+    ConnectRemote {
+        stop_local: bool,
+        origin: String,
+        profile_name: String,
+    },
+}
+
+/// Computes the lifecycle transition for activating `target`.
+pub fn plan_switch(
+    runtime: &RuntimeSnapshot,
+    target: &ServerProfile,
+    local_is_healthy: bool,
+) -> Result<SwitchPlan, String> {
+    match target.mode {
+        ServerMode::Local => {
+            if let Some(port) = runtime.local_port {
+                if local_is_healthy {
+                    return Ok(SwitchPlan::ReuseLocal {
+                        port,
+                        origin: format!("http://127.0.0.1:{port}"),
+                    });
+                }
+            }
+            Ok(SwitchPlan::StartLocal)
+        }
+        ServerMode::Remote => {
+            let raw = target
+                .url
+                .as_deref()
+                .ok_or_else(|| "Remote profile is missing a server URL.".to_string())?;
+            let origin = validate_and_normalize_origin(raw)?;
+            Ok(SwitchPlan::ConnectRemote {
+                stop_local: runtime.local_port.is_some(),
+                origin,
+                profile_name: target.name.clone(),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    fn temp_config_path(label: &str) -> std::path::PathBuf {
+        let mut bytes = [0u8; 6];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        let mut suffix = String::new();
+        for b in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut suffix, "{b:02x}");
+        }
+        env::temp_dir()
+            .join(format!("onq-desktop-test-{label}-{suffix}"))
+            .join("server-profiles.json")
+    }
+
+    #[test]
+    fn default_store_selects_local_workspace() {
+        let path = temp_config_path("missing");
+        let store = ProfileStore::load(&path);
+        assert_eq!(store.active_profile_id, LOCAL_PROFILE_ID);
+        let active = store.active_profile();
+        assert_eq!(active.id, LOCAL_PROFILE_ID);
+        assert_eq!(active.name, LOCAL_PROFILE_NAME);
+        assert_eq!(active.mode, ServerMode::Local);
+        assert_eq!(active.url, None);
+        assert_eq!(store.all_profiles().len(), 1);
+    }
+
+    #[test]
+    fn validates_and_normalizes_origins() {
+        assert_eq!(
+            validate_and_normalize_origin("https://onq.example.org").unwrap(),
+            "https://onq.example.org"
+        );
+        assert_eq!(
+            validate_and_normalize_origin("  HTTPS://OnQ.Example.ORG/  ").unwrap(),
+            "https://onq.example.org"
+        );
+        assert_eq!(
+            validate_and_normalize_origin("https://onq.example.org:443/").unwrap(),
+            "https://onq.example.org"
+        );
+        assert_eq!(
+            validate_and_normalize_origin("https://onq.example.org:8443/").unwrap(),
+            "https://onq.example.org:8443"
+        );
+        assert_eq!(
+            validate_and_normalize_origin("http://localhost:8080/").unwrap(),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            validate_and_normalize_origin("http://127.0.0.1:8080").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            validate_and_normalize_origin("http://localhost:80").unwrap(),
+            "http://localhost"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_or_unsafe_urls() {
+        let bad = [
+            "",
+            "   ",
+            "onq.example.org",
+            "http://onq.example.org",
+            "http://192.168.1.50:8080",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "ftp://onq.example.org",
+            "tauri://localhost",
+            "https://user:pass@onq.example.org",
+            "https://user@onq.example.org",
+            "https://onq.example.org/workflows",
+            "https://onq.example.org/runs/1",
+            "https://onq.example.org/?next=/settings",
+            "https://onq.example.org/#section",
+            "http://localhost:8080/workflows",
+            "http://127.0.0.1:8080?a=1",
+        ];
+        for input in bad {
+            assert!(
+                validate_and_normalize_origin(input).is_err(),
+                "expected '{input}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn persistence_round_trip_and_crud() {
+        let path = temp_config_path("crud");
+        let mut store = ProfileStore::default();
+
+        let added = store
+            .add_remote("Production Ops", "https://onq.example.org/")
+            .unwrap();
+        assert_eq!(added.name, "Production Ops");
+        assert_eq!(added.url.as_deref(), Some("https://onq.example.org"));
+        assert_eq!(added.mode, ServerMode::Remote);
+
+        // Duplicate origin is rejected.
+        assert!(store
+            .add_remote("Duplicate", "https://ONQ.EXAMPLE.ORG")
+            .is_err());
+
+        // Blank name falls back to hostname.
+        let dev = store.add_remote("   ", "http://localhost:8080").unwrap();
+        assert_eq!(dev.name, "localhost:8080");
+
+        // Select remote profile and save.
+        store.select_profile(&added.id).unwrap();
+        store.save(&path).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Reload from disk.
+        let mut reloaded = ProfileStore::load(&path);
+        assert_eq!(reloaded.active_profile_id, added.id);
+        assert_eq!(reloaded.all_profiles().len(), 3);
+        assert_eq!(
+            reloaded.active_profile().url.as_deref(),
+            Some("https://onq.example.org")
+        );
+
+        // Edit remote profile.
+        let updated = reloaded
+            .update_remote(&added.id, "Ops Staging", "https://onq.example.org:8443")
+            .unwrap();
+        assert_eq!(updated.name, "Ops Staging");
+        assert_eq!(
+            updated.url.as_deref(),
+            Some("https://onq.example.org:8443")
+        );
+
+        // Built-in local profile cannot be edited or removed.
+        assert!(reloaded
+            .update_remote(LOCAL_PROFILE_ID, "Renamed", "https://example.com")
+            .is_err());
+        assert!(reloaded.remove_remote(LOCAL_PROFILE_ID).is_err());
+
+        // Removing the active remote profile falls back to Local Workspace.
+        let was_active = reloaded.remove_remote(&added.id).unwrap();
+        assert!(was_active);
+        assert_eq!(reloaded.active_profile_id, LOCAL_PROFILE_ID);
+        assert_eq!(reloaded.active_profile().mode, ServerMode::Local);
+
+        // Cleanup temp dir.
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn corrupt_or_invalid_persisted_file_falls_back_safely() {
+        let path = temp_config_path("corrupt");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{ not valid json").unwrap();
+        let store = ProfileStore::load(&path);
+        assert_eq!(store.active_profile_id, LOCAL_PROFILE_ID);
+        assert!(store.remote_profiles.is_empty());
+
+        // Valid JSON with an unsafe URL and dangling active_profile_id.
+        fs::write(
+            &path,
+            r#"{
+                "version": 1,
+                "active_profile_id": "remote-bad",
+                "remote_profiles": [
+                    {"id": "remote-bad", "name": "Bad", "url": "javascript:alert(1)"},
+                    {"id": "remote-good", "name": "Good", "url": "https://onq.example.org/"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let sanitized = ProfileStore::load(&path);
+        assert_eq!(sanitized.active_profile_id, LOCAL_PROFILE_ID);
+        assert_eq!(sanitized.remote_profiles.len(), 1);
+        assert_eq!(sanitized.remote_profiles[0].url, "https://onq.example.org");
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn navigation_policy_enforces_active_origin_and_opens_external() {
+        let allowed = Some("https://onq.example.org");
+
+        assert_eq!(
+            evaluate_navigation(
+                &Url::parse("tauri://localhost/index.html").unwrap(),
+                allowed
+            ),
+            NavigationDecision::AllowInWebview
+        );
+        assert_eq!(
+            evaluate_navigation(
+                &Url::parse("http://tauri.localhost/index.html").unwrap(),
+                allowed
+            ),
+            NavigationDecision::AllowInWebview
+        );
+        assert_eq!(
+            evaluate_navigation(
+                &Url::parse("https://onq.example.org/runs/42").unwrap(),
+                allowed
+            ),
+            NavigationDecision::AllowInWebview
+        );
+        assert_eq!(
+            evaluate_navigation(
+                &Url::parse("https://github.com/Lipford-Dutch/onq").unwrap(),
+                allowed
+            ),
+            NavigationDecision::OpenExternal
+        );
+        assert_eq!(
+            evaluate_navigation(&Url::parse("http://onq.example.org/").unwrap(), allowed),
+            NavigationDecision::OpenExternal
+        );
+        assert_eq!(
+            evaluate_navigation(&Url::parse("javascript:alert(1)").unwrap(), allowed),
+            NavigationDecision::Block
+        );
+        assert_eq!(
+            evaluate_navigation(&Url::parse("file:///etc/passwd").unwrap(), allowed),
+            NavigationDecision::Block
+        );
+        assert_eq!(
+            evaluate_navigation(
+                &Url::parse("https://user:pass@onq.example.org/").unwrap(),
+                allowed
+            ),
+            NavigationDecision::Block
+        );
+    }
+
+    #[test]
+    fn switch_plan_transitions() {
+        let local = ServerProfile::local();
+        let remote = ServerProfile {
+            id: "remote-1".to_string(),
+            name: "Production Ops".to_string(),
+            mode: ServerMode::Remote,
+            url: Some("https://onq.example.org".to_string()),
+        };
+
+        // Initial launch to local: starts local server.
+        let empty = RuntimeSnapshot {
+            local_port: None,
+            active_origin: None,
+        };
+        assert_eq!(
+            plan_switch(&empty, &local, false).unwrap(),
+            SwitchPlan::StartLocal
+        );
+
+        // Local running -> Remote: stops local server and connects to remote.
+        let running_local = RuntimeSnapshot {
+            local_port: Some(41234),
+            active_origin: Some("http://127.0.0.1:41234".to_string()),
+        };
+        assert_eq!(
+            plan_switch(&running_local, &remote, true).unwrap(),
+            SwitchPlan::ConnectRemote {
+                stop_local: true,
+                origin: "https://onq.example.org".to_string(),
+                profile_name: "Production Ops".to_string(),
+            }
+        );
+
+        // Local running -> Local healthy: reuses existing local server.
+        assert_eq!(
+            plan_switch(&running_local, &local, true).unwrap(),
+            SwitchPlan::ReuseLocal {
+                port: 41234,
+                origin: "http://127.0.0.1:41234".to_string(),
+            }
+        );
+
+        // Remote -> Local: starts local server.
+        let on_remote = RuntimeSnapshot {
+            local_port: None,
+            active_origin: Some("https://onq.example.org".to_string()),
+        };
+        assert_eq!(
+            plan_switch(&on_remote, &local, false).unwrap(),
+            SwitchPlan::StartLocal
+        );
+    }
+}
