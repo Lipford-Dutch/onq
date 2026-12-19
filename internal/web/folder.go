@@ -105,6 +105,7 @@ func (f *Folder) Start(slug string, payload any, meta store.Meta) (int64, error)
 		return 0, err
 	}
 	ctx = mcp.WithManager(ctx, m)
+	ctx = steps.WithUploadDir(ctx, filepath.Join(f.Data, "uploads"))
 	wf, errs := workflow.Parse(filepath.Base(path), src, f.Secrets)
 	errs = workflow.Merge(errs, workflow.Link(ctx, wf, false))
 	if len(errs) > 0 {
@@ -198,8 +199,8 @@ func (f *Folder) Save(ctx context.Context, slug, text, expectedHash string) (wfi
 }
 
 // Delete removes a workflow file.
-func (f *Folder) Delete(slug string) error {
-	return f.files().Delete(slug)
+func (f *Folder) Delete(ctx context.Context, slug string) error {
+	return f.files().DeleteContext(ctx, slug)
 }
 
 // startSignal passes the run's id on as soon as the recorder has stored it.

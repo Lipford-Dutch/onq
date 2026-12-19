@@ -28,10 +28,11 @@ type Notification struct {
 }
 
 type Config struct {
-	Notifications []Notification       `yaml:"notifications"`
-	Network       Network              `yaml:"network"`
-	MCPServers    map[string]MCPServer `yaml:"mcp_servers"` // M4: the MCP servers steps may call
-	Agents        map[string]Agent     `yaml:"agents"`      // the agents agent steps may ask
+	GitCommitOnSave bool                 `yaml:"git_commit_on_save"`
+	Notifications   []Notification       `yaml:"notifications"`
+	Network         Network              `yaml:"network"`
+	MCPServers      map[string]MCPServer `yaml:"mcp_servers"` // M4: the MCP servers steps may call
+	Agents          map[string]Agent     `yaml:"agents"`      // the agents agent steps may ask
 
 	// M3: serve. Zero values mean the defaults below.
 	Listen        string `yaml:"listen"`         // the address serve listens on

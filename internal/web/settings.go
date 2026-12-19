@@ -24,6 +24,7 @@ type agentRow struct {
 }
 
 type settingsPage struct {
+	CanWriteSecrets bool
 	base
 	Version       string
 	DataDir       string
@@ -41,7 +42,7 @@ type settingsPage struct {
 	SecretNames   []string
 }
 
-// settings is GET /settings: read-only server, MCP, and secret-name facts.
+// settings is GET /settings: server, MCP, and secret-name facts.
 func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 	st := s.Settings
 	dataDir := s.dataDir()
@@ -129,21 +130,53 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := settingsPage{
-		base:          s.base(w, r, "settings"),
-		Version:       version,
-		DataDir:       dataDir,
-		ConfigFile:    s.clean(filepath.Join(dataDir, config.FileName)),
-		SecretsFile:   s.clean(filepath.Join(dataDir, secrets.FileName)),
-		Listen:        listen,
-		MaxRuns:       maxRuns,
-		MaxQueue:      maxQueue,
-		ShutdownGrace: grace.String(),
-		TrustProxy:    st.TrustProxy || s.TrustProxy,
-		Access:        access,
-		DocsURL:       s.docsURL(),
-		MCPServers:    servers,
-		Agents:        agents,
-		SecretNames:   secretNames,
+		CanWriteSecrets: st.SecretPath != "",
+		base:            s.base(w, r, "settings"),
+		Version:         version,
+		DataDir:         dataDir,
+		ConfigFile:      s.clean(filepath.Join(dataDir, config.FileName)),
+		SecretsFile:     s.clean(filepath.Join(dataDir, secrets.FileName)),
+		Listen:          listen,
+		MaxRuns:         maxRuns,
+		MaxQueue:        maxQueue,
+		ShutdownGrace:   grace.String(),
+		TrustProxy:      st.TrustProxy || s.TrustProxy,
+		Access:          access,
+		DocsURL:         s.docsURL(),
+		MCPServers:      servers,
+		Agents:          agents,
+		SecretNames:     secretNames,
 	}
 	s.page(w, http.StatusOK, "settings", p)
+}
+
+// changeSecret only accepts form body fields. Never reflect submitted text or file errors.
+func (s *server) changeSecret(w http.ResponseWriter, r *http.Request) {
+	name, action, value := r.PostFormValue("name"), r.PostFormValue("action"), r.PostFormValue("value")
+	if !secrets.ValidName(name) || (action != "delete" && action != "set") || (action == "set" && len(value) < secrets.MinLength) {
+		http.Error(w, "Use a lowercase secret name and at least eight bytes for a new value.", http.StatusBadRequest)
+		return
+	}
+	s.secretMu.Lock()
+	defer s.secretMu.Unlock()
+	if s.Settings.SecretPath == "" {
+		http.Error(w, "Secret changes unavailable.", http.StatusServiceUnavailable)
+		return
+	}
+	file, err := secrets.OpenFile(s.Settings.SecretPath)
+	if err == nil {
+		if action == "set" {
+			err = file.Set(name, value)
+		} else {
+			_, err = file.Remove(name)
+		}
+	}
+	if err != nil {
+		http.Error(w, "Could not update the secrets file.", http.StatusInternalServerError)
+		return
+	}
+	if reload := s.Settings.AfterSecretChange; reload != nil {
+		reload()
+	}
+	http.Redirect(w, r, "/settings", http.StatusSeeOther)
 }

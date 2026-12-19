@@ -515,7 +515,7 @@ func (s *server) workflowDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := r.PathValue("slug")
-	err := ed.Delete(slug)
+	err := ed.Delete(r.Context(), slug)
 	switch {
 	case errors.Is(err, wfiles.ErrNotFound), errors.Is(err, wfiles.ErrInvalidSlug):
 		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)

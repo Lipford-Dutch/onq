@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
@@ -43,7 +44,7 @@ type Editor interface {
 	WebhookConflict(file string, wf *workflow.Workflow) string
 	Create(ctx context.Context, slug, text string) (wfiles.File, error)
 	Save(ctx context.Context, slug, text, expectedHash string) (wfiles.File, error)
-	Delete(slug string) error
+	Delete(ctx context.Context, slug string) error
 }
 
 // File is one workflow file and its validation state.
@@ -132,21 +133,24 @@ type Options struct {
 // Settings is what GET /settings shows. Secret values are never stored here;
 // MCPServer holds its raw config values with ${secrets.<name>} unexpanded.
 type Settings struct {
-	Version       string
-	DataDir       string
-	Listen        string
-	MaxRuns       int
-	MaxQueue      int
-	ShutdownGrace time.Duration
-	TrustProxy    bool
-	Access        string // how the UI is protected
-	DocsURL       string // empty: config.DefaultDocsURL
-	MCPServers    map[string]config.MCPServer
-	Agents        map[string]config.Agent
-	SecretNames   func() []string // names only; values are never read
+	SecretPath        string
+	AfterSecretChange func()
+	Version           string
+	DataDir           string
+	Listen            string
+	MaxRuns           int
+	MaxQueue          int
+	ShutdownGrace     time.Duration
+	TrustProxy        bool
+	Access            string // how the UI is protected
+	DocsURL           string // empty: config.DefaultDocsURL
+	MCPServers        map[string]config.MCPServer
+	Agents            map[string]config.Agent
+	SecretNames       func() []string // names only; values are never read
 }
 
 type server struct {
+	secretMu sync.Mutex
 	Options
 	pages    map[string]*template.Template
 	csrf     *http.CrossOriginProtection
@@ -253,7 +257,7 @@ type base struct {
 	LoggedIn       bool   // show the log out button
 	Account        string // the account's display name, linking to /profile; "" without accounts
 	CanRun         bool   // the role may fire and re-run (editor or admin)
-	IsAdmin        bool   // the role may see the settings and manage accounts
+	IsAdmin        bool   // the role may manage secrets and accounts
 }
 
 func (s *server) docsURL() string {

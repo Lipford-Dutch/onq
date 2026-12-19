@@ -238,6 +238,12 @@ value must be at least 8 characters. Wherever OnQ would print or store a
 secret's value, in run output, history and logs, it prints
 `•••• ${secrets.chat_webhook}` instead.
 
+Admins can also add or replace a secret on **Settings** by entering its
+name and new value. **Delete file entry** removes the stored value. Both
+use the same private file as the CLI. The page never returns a value.
+An environment variable still wins after an edit or deletion. Restart
+`onq serve` to change the shared login password (`web_password`).
+
 The `ONQ_SECRET_*` variables are not passed on to `command` steps or MCP
 servers; hand one on through the step's `env`.
 
@@ -426,7 +432,7 @@ an agent step and when a plain step does the job.
 `onq serve` also serves a web UI on the same address, at
 <http://127.0.0.1:8377/>. It shows the workflows (each with its file path,
 its trigger and any validation errors), the runs, one run with every
-step's input, output, duration and attempts, and a read-only Settings page
+step's input, output, duration and attempts, and a Settings page
 (`/settings`) showing the version, data folder, listen address, concurrency
 and proxy settings, configured MCP servers (with secrets by name only) and
 defined secret names (never values). A workflow's page has a button
@@ -439,7 +445,17 @@ to point it at another `http` or `https` address. New workflow, Edit and
 Delete change the workflow files themselves, as plain text, after
 checking them as `onq validate` does. What each person may do follows their
 role (see [Accounts](#accounts)): only an editor or admin fires, re-runs or
-changes a workflow, and only an admin opens Settings.
+changes a workflow. Editors see only secret, MCP server and agent names
+on Settings. Admins also see server details and can manage secrets.
+
+To record workflow changes locally, set `git_commit_on_save: true` in
+`config.yaml` and restart OnQ. This is off by default. Install Git and put
+`workflows/` inside a trusted Git repository first. Keep the secrets file
+and the rest of the data folder outside version control. Each create, edit,
+pause, resume or deletion through the web UI, REST or MCP commits just that
+workflow, with the account or token name when available. The local pause
+and resume commands also use this setting. OnQ never pushes. An unchanged
+save skips the commit. Git errors are logged and the file change stands.
 
 ![The run page](screenshots/run-light.png#only-light)
 ![The run page](screenshots/run-dark.png#only-dark)
@@ -500,8 +516,8 @@ each password stored only as a salted PBKDF2-SHA256 hash. Change them with
 | Role | May |
 |---|---|
 | `viewer` | read workflows and runs, set the theme, change their own display name and password |
-| `editor` | also fire and re-run workflows, and create, edit and delete them |
-| `admin` | also open Settings and manage accounts on the Users page |
+| `editor` | also see names on Settings and fire, re-run, create, edit and delete workflows |
+| `admin` | also manage secrets, see server details and manage accounts on the Users page |
 
 **An editor is trusted with the machine.** A `command` step runs anything
 as the user OnQ runs as, so whoever can fire or change a workflow can run

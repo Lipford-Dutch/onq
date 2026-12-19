@@ -240,8 +240,20 @@ Every step is a map with a `name`, exactly one kind key, and optionally
 | `method` | no | `GET` (the default), `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`. |
 | `headers` | no | A map of header name to text. |
 | `json` | no | Any value; sent as JSON with `Content-Type: application/json`. |
-| `form` | no | A map of field name to text; sent as `application/x-www-form-urlencoded`. A request has `json` or `form`, not both. |
+| `form` | no | A map of field name to text; sent as `application/x-www-form-urlencoded`. |
+| `query` | no | A map of names to text. OnQ URL-encodes each value, replaces matching parameters in `url` and keeps other parameters. |
+| `raw_body` | no | Exact text after template expansion. Set `Content-Type` in `headers` if needed. |
+| `multipart` | no | A map with optional `fields` (name to text) and `files` (name to file name). OnQ sets the multipart boundary and content type. |
 | `allow_failure` | no | `true` keeps a status outside 200 to 299 from failing the step; read `ok` and `status` instead. |
+
+Choose at most one of `json`, `form`, `raw_body` and `multipart`.
+For example, to attach `uploads/report.csv` from the data folder, use
+`multipart: {fields: {title: "Daily report"}, files: {report: report.csv}}`.
+Only regular files directly inside `uploads` are eligible. Paths and symbolic
+links are refused. Keep only files suitable for sending in this directory.
+The entire encoded multipart request body must fit in 10 MiB.
+The same `network` rules apply to every request. Dry runs preview resolved
+fields and file names with secrets masked, without reading file contents.
 
 | Output | Type | What it is |
 |---|---|---|

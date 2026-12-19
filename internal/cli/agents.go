@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -24,6 +25,7 @@ func (c *Context) loadStepContext(ctx context.Context, sec secrets.Store) (conte
 	if err != nil {
 		return nil, nil, err
 	}
+	ctx = steps.WithUploadDir(ctx, filepath.Join(c.DataDir(), "uploads"))
 	ctx, err = notify.With(ctx, cfg, sec)
 	if err != nil {
 		return nil, nil, err

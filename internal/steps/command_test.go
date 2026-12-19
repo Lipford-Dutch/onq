@@ -113,7 +113,7 @@ func TestCheckMap(t *testing.T) {
 	}
 	want := []string{
 		"url: must be text, not a number; put it in quotes",
-		`nope: unknown key "nope"; the keys are allow_failure, form, headers, json, method and url`,
+		`nope: unknown key "nope"; the keys are allow_failure, form, headers, json, method, multipart, query, raw_body and url`,
 		"headers.A: must be text, not true or false; put it in quotes",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {

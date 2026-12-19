@@ -363,7 +363,7 @@ func (h *Handler) handleSkillMD(w http.ResponseWriter, _ *http.Request, p tokens
 
 	b.WriteString("\n## Workflow YAML & CEL Quick Reference\n")
 	b.WriteString("- Triggers (`on:`): `schedule` (`cron`, `tz`), `webhook` (`path`, `secret`, `verify`), `poll` (`every`, `url`, `items`, `key`), `run` (`status`, `workflows`).\n")
-	b.WriteString("- Step kinds: `http`, `command`, `mcp` (`server`, `tool`, `arguments`, `allow_failure`), `agent` (`use`, `prompt`, `system`, `input`, `json`, `schema`, `model`, `temperature`, `max_tokens`), `stop`.\n")
+	b.WriteString("- Step kinds: `http` (`url`, `method`, `headers`, `query`, one optional body from `json`, `form`, `raw_body`, `multipart`), `command`, `mcp` (`server`, `tool`, `arguments`, `allow_failure`), `agent` (`use`, `prompt`, `system`, `input`, `json`, `schema`, `model`, `temperature`, `max_tokens`), `stop`.\n")
 	b.WriteString("- Expressions: `${trigger.body.field}`, `${steps.<name>.<field>}`, `${secrets.<name>}`, `${run.id}`, `parse_json()`, `to_json()`, `now()`, CEL string functions.\n")
 	b.WriteString("- Always validate via `POST /api/v1/workflows/validate` before saving.\n")
 

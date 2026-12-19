@@ -5,10 +5,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/config"
 )
 
 // echoServer answers with what it received, as JSON, or as the test asks.
@@ -275,3 +279,56 @@ func TestHTTPRedirectDropsRefererAcrossHostOrScheme(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestHTTPPayloads(t *testing.T) {
+	dir := t.TempDir()
+	ctx := WithUploadDir(t.Context(), dir)
+	if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "a=one%26two+%2B&keep=x&keep=y" {
+			t.Errorf("query %s", r.URL.RawQuery)
+		}
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			f, h, err := r.FormFile("attachment")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer f.Close()
+			b, _ := io.ReadAll(f)
+			if string(b) != "data" || h.Filename != "file.txt" || r.FormValue("title") != "caption" {
+				t.Error("bad multipart")
+			}
+		} else if b, _ := io.ReadAll(r.Body); string(b) != "a=+\n" {
+			t.Errorf("raw %q", b)
+		}
+	}))
+	defer srv.Close()
+	step := HTTP{MaxBody: 1024}
+	in := map[string]any{"url": srv.URL + "?a=old&keep=x&keep=y", "method": "POST", "query": map[string]any{"a": "one&two +"}, "raw_body": "a=+\n"}
+	if _, err := step.Run(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	delete(in, "raw_body")
+	files := map[string]any{"attachment": "file.txt"}
+	in["multipart"] = map[string]any{"fields": map[string]any{"title": "caption"}, "files": files}
+	if _, err := step.Run(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	blocked := (config.Config{Network: config.Network{AllowPrivate: new(false)}}).WithNetwork(ctx)
+	if _, err := step.Run(blocked, in); err == nil || !strings.Contains(err.Error(), "network policy blocked") {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(dir, "file.txt"), maxMultipart); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink("file.txt", filepath.Join(dir, "link"))
+	for _, name := range []string{"file.txt", "link", "../secrets", "/etc/passwd", "a\\b", "a\r\nb", "."} {
+		files["attachment"] = name
+		if _, err := step.Run(ctx, in); err == nil {
+			t.Errorf("accepted %q", name)
+		}
+	}
+}

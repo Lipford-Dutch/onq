@@ -210,7 +210,8 @@ func runMCPServe(c *Context) int {
 	if _, code := c.workflowFiles(); code != exit.OK {
 		return code
 	}
-	if _, err := config.Load(c.DataDir()); err != nil {
+	cfg, err := config.Load(c.DataDir())
+	if err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
 		return exit.Invalid
 	}
@@ -232,6 +233,9 @@ func runMCPServe(c *Context) int {
 			return outCtx, func() { m.Close() }, nil
 		},
 	})
+	if cfg.GitCommitOnSave {
+		backend.Files().EnableGit(c.Env.Stderr)
+	}
 	srv := mcpserver.NewServer(backend, c.Env.Version)
 	transport := &drainingTransport{
 		inner: &sdk.IOTransport{
@@ -239,7 +243,7 @@ func runMCPServe(c *Context) int {
 			Writer: nopWriteCloser{c.Env.Stdout},
 		},
 	}
-	err := srv.Run(ctx, transport)
+	err = srv.Run(ctx, transport)
 	backend.Wait()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(c.Env.Stderr, "onq: mcp serve: %v\n", err)

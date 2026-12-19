@@ -169,8 +169,8 @@ func (s *Served) Save(ctx context.Context, slug, text, expectedHash string) (wfi
 }
 
 // Delete removes a workflow file, then synchronously reloads serve.
-func (s *Served) Delete(slug string) error {
-	err := s.files().Delete(slug)
+func (s *Served) Delete(ctx context.Context, slug string) error {
+	err := s.files().DeleteContext(ctx, slug)
 	if err == nil {
 		s.Service.Scan()
 	}

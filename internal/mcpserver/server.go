@@ -405,7 +405,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
 			return nil, writeWorkflowOutput{}, err
 		}
-		f, err := b.Files().Save(ctx, in.Slug, in.Text, in.ExpectedHash)
+		f, err := b.Files().Save(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug, in.Text, in.ExpectedHash)
 		if err != nil {
 			return nil, writeWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
@@ -422,7 +422,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
 			return nil, deleteWorkflowOutput{}, err
 		}
-		if err := b.Files().Delete(in.Slug); err != nil {
+		if err := b.Files().DeleteContext(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug); err != nil {
 			return nil, deleteWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
 		b.AfterChange()
@@ -643,7 +643,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
-		saved, err := b.Files().Save(ctx, in.Slug, wfiles.SetEnabled(f.Text, false), f.Hash)
+		saved, err := b.Files().Save(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug, wfiles.SetEnabled(f.Text, false), f.Hash)
 		if err != nil {
 			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
@@ -664,7 +664,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
-		saved, err := b.Files().Save(ctx, in.Slug, wfiles.SetEnabled(f.Text, true), f.Hash)
+		saved, err := b.Files().Save(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug, wfiles.SetEnabled(f.Text, true), f.Hash)
 		if err != nil {
 			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}

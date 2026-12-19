@@ -16,6 +16,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/lockout"
 	"github.com/Lipford-Dutch/onq/internal/users"
+	"github.com/Lipford-Dutch/onq/internal/wfiles"
 )
 
 // Login settings.
@@ -254,7 +255,7 @@ func (s *server) allow(least level, h http.HandlerFunc) http.Handler {
 			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), whoKey{}, id))
+		r = r.WithContext(context.WithValue(wfiles.WithActor(r.Context(), id.account), whoKey{}, id))
 		if id.level() < least {
 			s.fail(w, r, http.StatusForbidden, "Not allowed",
 				fmt.Sprintf("Your role, %s, may not do this. An admin can change roles on the Users page.", id.role), nil)
