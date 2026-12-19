@@ -62,6 +62,7 @@ type Service struct {
 	scanning sync.Mutex
 
 	hookLimit *rateLimit // by webhook path
+	dedupeMu  sync.Mutex // serializes webhook dedupe check-and-fire
 }
 
 // TriggerHealth is the live trigger state of one workflow.

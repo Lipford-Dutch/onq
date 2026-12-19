@@ -1,0 +1,13 @@
+name: Deduped event webhook
+on:
+  webhook:
+    path: /hooks/events
+    secret: hook_token
+    dedupe: ${trigger.headers['webhook-id']}
+steps:
+  - name: notify
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "Event ${trigger.body.type}: ${trigger.body.id}"

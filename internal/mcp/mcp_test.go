@@ -462,6 +462,148 @@ func TestHTTPNotFoundRetriesOnce(t *testing.T) {
 	}
 }
 
+// TestHTTPUnauthorizedRecoversOnce checks an HTTP 401 retires the session
+// and retries once, recovering when the new session succeeds and stopping
+// after a single retry without leaking secrets when 401 persists.
+func TestHTTPUnauthorizedRecoversOnce(t *testing.T) {
+	t.Run("recovers", func(t *testing.T) {
+		var handler atomic.Pointer[http.Handler]
+		start := func() {
+			h := (&mcpfake.Fake{}).Handler()
+			handler.Store(&h)
+		}
+		start()
+		var first401 atomic.Bool
+		var refused atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), `"tools/call"`) && first401.CompareAndSwap(true, false) {
+				refused.Add(1)
+				start()
+				http.Error(w, "session expired", http.StatusUnauthorized)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			(*handler.Load()).ServeHTTP(w, r)
+		}))
+		defer ts.Close()
+		m := NewManager(map[string]config.MCPServer{"remote": {URL: ts.URL}}, nil)
+		defer m.Close()
+		ctx := context.Background()
+		if _, err := m.Call(ctx, "remote", "echo", map[string]any{"text": "up"}); err != nil {
+			t.Fatal(err)
+		}
+		first401.Store(true)
+		res, err := m.Call(ctx, "remote", "echo", map[string]any{"text": "recovered"})
+		if err != nil || res.Text != "recovered" {
+			t.Fatalf("after 401: %+v, %v", res, err)
+		}
+		if refused.Load() != 1 {
+			t.Errorf("refused %d times, want 1", refused.Load())
+		}
+	})
+
+	t.Run("retries once and hides secrets", func(t *testing.T) {
+		fake := (&mcpfake.Fake{}).Handler()
+		var calls atomic.Int32
+		secretVal := "top-secret-bearer-401"
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), `"tools/call"`) {
+				calls.Add(1)
+				http.Error(w, "unauthorized for "+secretVal, http.StatusUnauthorized)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			fake.ServeHTTP(w, r)
+		}))
+		defer ts.Close()
+		store := secrets.Map{"tok": secretVal}
+		m := NewManager(map[string]config.MCPServer{
+			"remote": {URL: ts.URL, Headers: map[string]string{"Authorization": "Bearer ${secrets.tok}"}},
+		}, store)
+		defer m.Close()
+		_, err := m.Call(context.Background(), "remote", "echo", map[string]any{"text": "x"})
+		if err == nil {
+			t.Fatal("expected error on persistent 401")
+		}
+		if strings.Contains(err.Error(), secretVal) {
+			t.Errorf("error leaked secret: %v", err)
+		}
+		if n := calls.Load(); n != 2 {
+			t.Errorf("%d calls, want 2", n)
+		}
+	})
+}
+
+// TestHTTPClosedConnectionRecoversOnce checks an unexpected HTTP connection
+// close retires the session and retries once, recovering when the fresh
+// session succeeds and stopping after one retry when closes persist.
+func TestHTTPClosedConnectionRecoversOnce(t *testing.T) {
+	t.Run("recovers", func(t *testing.T) {
+		fake := (&mcpfake.Fake{}).Handler()
+		var dropNext atomic.Bool
+		var dropped atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), `"tools/call"`) && dropNext.CompareAndSwap(true, false) {
+				dropped.Add(1)
+				if hj, ok := w.(http.Hijacker); ok {
+					if c, _, err := hj.Hijack(); err == nil {
+						c.Close()
+						return
+					}
+				}
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			fake.ServeHTTP(w, r)
+		}))
+		defer ts.Close()
+		m := NewManager(map[string]config.MCPServer{"remote": {URL: ts.URL}}, nil)
+		defer m.Close()
+		ctx := context.Background()
+		if _, err := m.Call(ctx, "remote", "echo", map[string]any{"text": "up"}); err != nil {
+			t.Fatal(err)
+		}
+		dropNext.Store(true)
+		res, err := m.Call(ctx, "remote", "echo", map[string]any{"text": "back"})
+		if err != nil || res.Text != "back" {
+			t.Fatalf("after closed conn: %+v, %v", res, err)
+		}
+		if dropped.Load() != 1 {
+			t.Errorf("dropped %d times, want 1", dropped.Load())
+		}
+	})
+
+	t.Run("retries once", func(t *testing.T) {
+		fake := (&mcpfake.Fake{}).Handler()
+		var calls atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), `"tools/call"`) {
+				calls.Add(1)
+				if hj, ok := w.(http.Hijacker); ok {
+					if c, _, err := hj.Hijack(); err == nil {
+						c.Close()
+						return
+					}
+				}
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			fake.ServeHTTP(w, r)
+		}))
+		defer ts.Close()
+		m := NewManager(map[string]config.MCPServer{"remote": {URL: ts.URL}}, nil)
+		defer m.Close()
+		if _, err := m.Call(context.Background(), "remote", "echo", map[string]any{"text": "x"}); err == nil {
+			t.Fatal("expected error on persistent closed connection")
+		}
+		if n := calls.Load(); n != 2 {
+			t.Errorf("%d calls, want 2", n)
+		}
+	})
+}
+
 type sessionRecorder struct {
 	http.ResponseWriter
 	known *sync.Map

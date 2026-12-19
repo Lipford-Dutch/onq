@@ -1,0 +1,19 @@
+name: Paginated event feed
+on:
+  poll:
+    url: https://api.example.com/events?after=${cursor}
+    headers:
+      Authorization: Bearer ${secrets.api_token}
+    every: 1m
+    items: ${response.body.events}
+    cursor:
+      start: "0"
+      next: ${item.id}
+      more: ${response.body.has_more}
+steps:
+  - name: post
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "Event ${trigger.item.id}: ${trigger.item.title}"

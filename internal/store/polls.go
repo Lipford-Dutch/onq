@@ -33,7 +33,8 @@ func (d *DB) PollSeen(workflow, key string, hashes []string, now time.Time) ([]s
 		}
 	}
 	if !primed && (err == nil || errors.Is(err, sql.ErrNoRows)) {
-		_, err = tx.Exec(`INSERT OR REPLACE INTO polls (workflow, first_poll, key_expr) VALUES (?, ?, ?)`, workflow, at, key)
+		_, err = tx.Exec(`INSERT INTO polls (workflow, first_poll, key_expr) VALUES (?, ?, ?)
+			ON CONFLICT (workflow) DO UPDATE SET first_poll = excluded.first_poll, key_expr = excluded.key_expr`, workflow, at, key)
 	}
 	if err != nil {
 		return nil, err
@@ -70,6 +71,81 @@ func (d *DB) MarkSeen(workflow, hash string, now time.Time) error {
 	_, err := d.db.Exec(`INSERT INTO poll_seen (workflow, item, seen) VALUES (?, ?, ?)
 		ON CONFLICT (workflow, item) DO UPDATE SET seen = excluded.seen`, workflow, hash, formatTime(now))
 	return err
+}
+
+// PollCursor returns the persisted cursor value for a cursor-based poll
+// workflow, or ("", false, nil) if none has been saved yet or if the
+// workflow's cursor expression changed.
+func (d *DB) PollCursor(workflow, cursorExpr string) (string, bool, error) {
+	var val, hadExpr string
+	var set int
+	err := d.db.QueryRow(
+		`SELECT cursor_value, cursor_set, cursor_expr FROM polls WHERE workflow = ?`,
+		workflow,
+	).Scan(&val, &set, &hadExpr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if set == 0 || hadExpr != cursorExpr {
+		return "", false, nil
+	}
+	return val, true, nil
+}
+
+// SetPollCursor persists the cursor value for a cursor-based poll workflow.
+func (d *DB) SetPollCursor(workflow, cursorExpr, value string, now time.Time) error {
+	at := formatTime(now)
+	_, err := d.db.Exec(
+		`INSERT INTO polls (workflow, first_poll, key_expr, cursor_value, cursor_set, cursor_expr)
+		 VALUES (?, ?, '', ?, 1, ?)
+		 ON CONFLICT (workflow) DO UPDATE SET
+		   cursor_value = excluded.cursor_value,
+		   cursor_set   = 1,
+		   cursor_expr  = excluded.cursor_expr`,
+		workflow, at, value, cursorExpr,
+	)
+	return err
+}
+
+// PollItemSeen reports whether hash has already been seen for a cursor poll
+// that also sets a key expression. If key_expr changed since the last check,
+// previous seen hashes for the workflow are cleared.
+func (d *DB) PollItemSeen(workflow, keyExpr, hash string, now time.Time) (bool, error) {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	at := formatTime(now)
+	var had string
+	err = tx.QueryRow(`SELECT key_expr FROM polls WHERE workflow = ?`, workflow).Scan(&had)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := tx.Exec(`INSERT INTO polls (workflow, first_poll, key_expr) VALUES (?, ?, ?)`, workflow, at, keyExpr); err != nil {
+			return false, err
+		}
+		return false, tx.Commit()
+	}
+	if err != nil {
+		return false, err
+	}
+	if had != keyExpr {
+		if _, err := tx.Exec(`DELETE FROM poll_seen WHERE workflow = ?`, workflow); err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`UPDATE polls SET key_expr = ? WHERE workflow = ?`, keyExpr, workflow); err != nil {
+			return false, err
+		}
+		return false, tx.Commit()
+	}
+	res, err := tx.Exec(`UPDATE poll_seen SET seen = ? WHERE workflow = ? AND item = ?`, at, workflow, hash)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, tx.Commit()
 }
 
 func contains(list []string, s string) bool {

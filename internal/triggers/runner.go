@@ -77,10 +77,12 @@ type firing struct {
 const Queued = "queued"
 
 // Fired says what became of a firing: its run id, and out.Running, Queued
-// or out.Skipped.
+// or out.Skipped. Duplicate is true when a webhook's dedupe key matched an
+// earlier delivery.
 type Fired struct {
-	ID     int64  `json:"run_id"`
-	Status string `json:"status"`
+	ID        int64  `json:"run_id"`
+	Status    string `json:"status"`
+	Duplicate bool   `json:"duplicate,omitempty"`
 }
 
 // NewRunner returns a Runner; maxRuns or maxQueue below 1 means the default.
@@ -181,7 +183,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 			b.skipped++
 		}
 		r.log.Log("skipped", "workflow", wf.Slug, "trigger", kind, "run", id, "reason", reason)
-		return Fired{id, out.Skipped}, nil
+		return Fired{ID: id, Status: out.Skipped}, nil
 	}
 	if b.active > 0 && wf.Overlap == workflow.OverlapQueue {
 		id, err := rec.ReserveQueued(wf.Slug, payload, r.now())
@@ -191,7 +193,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
 		b.queue = append(b.queue, f)
 		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
-		return Fired{id, Queued}, nil
+		return Fired{ID: id, Status: Queued}, nil
 	}
 	id, err := rec.Reserve(wf.Slug, payload, r.now())
 	if err != nil {
@@ -200,7 +202,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 	f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
 	b.active++
 	r.start(f)
-	return Fired{id, out.Running}, nil
+	return Fired{ID: id, Status: out.Running}, nil
 }
 
 // Cancel stops a running or queued run by id. It returns true if the run was

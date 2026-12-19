@@ -1,6 +1,7 @@
 package triggers
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -107,8 +108,49 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	var dedupeHash string
+	if wf.Trigger.Dedupe != nil && s.opts.DB != nil {
+		var ok bool
+		dedupeHash, ok = s.webhookDedupeKey(r.Context(), wf, payload)
+		if ok {
+			s.dedupeMu.Lock()
+			rec, err := s.opts.DB.GetWebhookDedupe(wf.Slug, dedupeHash, s.clock.Now())
+			if err != nil {
+				s.dedupeMu.Unlock()
+				s.log.Log("dedupe-failed", "workflow", wf.Slug, "error", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the run could not be stored"})
+				return
+			}
+			if rec != nil {
+				s.dedupeMu.Unlock()
+				if wf.Trigger.Respond.IsSync() {
+					w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(rec.RunID, 10))
+				}
+				writeJSON(w, http.StatusAccepted, Fired{ID: rec.RunID, Status: rec.Status, Duplicate: true})
+				return
+			}
+		}
+	}
+	releaseDedupe := func(fired Fired, fireErr error) {
+		if dedupeHash == "" {
+			return
+		}
+		if fireErr == nil {
+			if err := s.opts.DB.PutWebhookDedupe(store.WebhookDedupeRecord{
+				Workflow:  wf.Slug,
+				Key:       dedupeHash,
+				RunID:     fired.ID,
+				Status:    fired.Status,
+				CreatedAt: s.clock.Now(),
+			}); err != nil {
+				s.log.Log("dedupe-store-failed", "workflow", wf.Slug, "error", err)
+			}
+		}
+		s.dedupeMu.Unlock()
+	}
 	if !wf.Trigger.Respond.IsSync() {
 		fired, err := s.runner.Fire(wf, workflow.Webhook, payload)
+		releaseDedupe(fired, err)
 		if errors.Is(err, ErrQueueFull) {
 			w.Header().Set("Retry-After", retryAfter)
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error() + "; try again later"})
@@ -130,6 +172,7 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 	sr := newSyncResponder()
 	defer sr.Close()
 	fired, err := s.runner.fireWithResponder(wf, store.Meta{Trigger: workflow.Webhook}, payload, sr)
+	releaseDedupe(fired, err)
 	if errors.Is(err, ErrQueueFull) {
 		w.Header().Set("Retry-After", retryAfter)
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error() + "; try again later"})
@@ -203,6 +246,36 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 func sameSecret(got, want string) bool {
 	a, b := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(want))
 	return got != "" && subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
+
+// webhookDedupeKey evaluates wf.Trigger.Dedupe against payload and returns
+// its SHA-256 hex digest. When the expression fails to evaluate or yields
+// null or an empty string, it returns ("", false) so the webhook proceeds
+// without deduplication.
+func (s *Service) webhookDedupeKey(ctx context.Context, wf *workflow.Workflow, payload map[string]any) (string, bool) {
+	v, err := workflow.Resolve(ctx, wf.Trigger.Dedupe, workflow.Vars{Trigger: payload})
+	if err != nil {
+		s.log.Log("dedupe-skipped", "workflow", wf.Slug, "error", err)
+		return "", false
+	}
+	var key string
+	switch t := v.(type) {
+	case string:
+		key = t
+	case int64:
+		key = strconv.FormatInt(t, 10)
+	case float64:
+		key = strconv.FormatFloat(t, 'f', -1, 64)
+	case bool:
+		key = strconv.FormatBool(t)
+	default:
+		return "", false
+	}
+	if key == "" {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:]), true
 }
 
 // verifySignature verifies an inbound webhook signature on raw body bytes.

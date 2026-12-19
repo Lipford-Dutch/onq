@@ -220,7 +220,7 @@ func (p *parser) trigger(on *steps.Node) {
 		}
 	case Webhook:
 		p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
-			"path": {Type: steps.Text, Required: true}, "secret": {Type: steps.Text}, "signature": {Type: steps.Map}, "respond": {Type: steps.Map},
+			"path": {Type: steps.Text, Required: true}, "secret": {Type: steps.Text}, "signature": {Type: steps.Map}, "respond": {Type: steps.Map}, "dedupe": {Type: steps.Any},
 		}), "webhook: {path: /hooks/new-lead}")
 		if n.Kind != steps.MapNode {
 			return
@@ -246,15 +246,31 @@ func (p *parser) trigger(on *steps.Node) {
 		if resp, ok := n.Map["respond"]; ok {
 			t.Respond = p.webhookRespond(field+".respond", resp)
 		}
+		if d, ok := n.Map["dedupe"]; ok {
+			p.expressions("", field+".dedupe", d, &scope{roots: []string{"trigger"}, self: -1, secrets: p.store})
+			if _, broken := d.Expr.(brokenExpr); broken {
+				// already reported
+			} else if tmpl, _ := d.Expr.(*Template); tmpl == nil {
+				p.add("", field+".dedupe", d.Line, "must be an expression that identifies a delivery, like ${trigger.headers['webhook-id']}")
+			} else if typ := d.ExprType; typ == steps.Map || typ == steps.List || typ == steps.Null {
+				p.add("", field+".dedupe", d.Line, "must give text, a number or true or false, not %s", typ.Word())
+			}
+			t.Dedupe = d
+		}
 	case Poll:
 		p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
 			"url": {Type: steps.Text, Required: true}, "headers": {Type: steps.TextMap},
-			"every": {Type: steps.Text, Required: true}, "items": {Type: steps.Any, Required: true}, "key": {Type: steps.Any},
+			"every": {Type: steps.Text, Required: true}, "items": {Type: steps.Any, Required: true}, "key": {Type: steps.Any}, "cursor": {Type: steps.Map},
 		}), "")
 		if n.Kind != steps.MapNode {
 			return
 		}
-		sec := &scope{roots: []string{"secrets"}, self: -1, secrets: p.store}
+		urlRoots := []string{"secrets"}
+		if cur, ok := n.Map["cursor"]; ok {
+			urlRoots = []string{"secrets", "cursor"}
+			t.Cursor = p.pollCursor(field+".cursor", cur)
+		}
+		sec := &scope{roots: urlRoots, self: -1, secrets: p.store}
 		if u, ok := n.Map["url"]; ok {
 			p.expressions("", field+".url", u, sec)
 			t.URL = u
@@ -411,6 +427,47 @@ func (p *parser) webhookRespond(field string, n *steps.Node) *WebhookRespond {
 		return nil
 	}
 	return resp
+}
+
+func (p *parser) pollCursor(field string, n *steps.Node) *PollCursor {
+	if n.Kind != steps.MapNode {
+		return nil
+	}
+	p.fieldErrs("", field, steps.CheckMap(n, map[string]steps.Field{
+		"start": {Type: steps.Text},
+		"next":  {Type: steps.Any, Required: true},
+		"more":  {Type: steps.Any},
+	}), `cursor: {start: "0", next: "${item.id}", more: "${response.body.has_more}"}`)
+	cur := &PollCursor{}
+	if st, ok := n.Map["start"]; ok {
+		p.expressions("", field+".start", st, &scope{roots: []string{"secrets"}, self: -1, secrets: p.store})
+		cur.Start = st
+	}
+	if nx, ok := n.Map["next"]; ok {
+		sc := &scope{roots: []string{"item", "response"}, self: -1, secrets: p.store}
+		p.expressions("", field+".next", nx, sc)
+		if _, broken := nx.Expr.(brokenExpr); broken {
+			// already reported
+		} else if tmpl, _ := nx.Expr.(*Template); tmpl == nil {
+			p.add("", field+".next", nx.Line, "must be an expression giving the next cursor, like ${item.id} or ${response.body.next_cursor}")
+		} else if typ := nx.ExprType; typ == steps.Map || typ == steps.List || typ == steps.Null {
+			p.add("", field+".next", nx.Line, "must give text, a number or true or false, not %s", typ.Word())
+		}
+		cur.Next = nx
+		cur.NextUsesItem = sc.usedItem
+	}
+	if mo, ok := n.Map["more"]; ok {
+		p.expressions("", field+".more", mo, &scope{roots: []string{"response"}, self: -1, secrets: p.store})
+		if _, broken := mo.Expr.(brokenExpr); broken {
+			// already reported
+		} else if tmpl, _ := mo.Expr.(*Template); tmpl == nil || !tmpl.whole {
+			p.add("", field+".more", mo.Line, "must be one expression that gives true or false, like ${response.body.has_more}")
+		} else if typ := mo.ExprType; typ != steps.Bool && typ != steps.Any {
+			p.add("", field+".more", mo.Line, "must give true or false, not %s", typ.Word())
+		}
+		cur.More = mo
+	}
+	return cur
 }
 
 // literal returns the text of n, reporting an error when n holds an
