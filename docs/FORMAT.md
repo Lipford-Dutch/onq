@@ -67,11 +67,13 @@ may use an expression except where the table says so. Whatever the trigger,
 | | `secret` | no | The name of a secret. Without `signature`, the sender sends it in `X-OnQ-Secret`; with `signature`, it is the signing secret. A request with a missing or wrong secret/signature is refused with 401 and starts no run. |
 | | `signature` | no | Verify signed webhook bodies over the raw bytes: `{scheme: hmac-sha256, header: X-Hub-Signature-256, prefix: "sha256=", encoding: hex\|base64}` or `{scheme: standard-webhooks, tolerance: 5m}`. Requires `secret`. |
 | | `respond` | no | `{mode: sync, timeout: 10s}` waits for a `respond` step (or run completion) up to `timeout` (default `10s`, max `60s`) before answering the HTTP caller. Default `mode` is `async`. |
-| `poll` | `url` | yes | An `http` or `https` URL fetched every `every`. May use `secrets`. |
-| | `headers` | no | A map of header name to text. May use `secrets`. |
+| | `dedupe` | no | An expression over `trigger` that identifies a delivery, like `${trigger.headers['webhook-id']}` or `${trigger.body.delivery}`. Repeated deliveries resolving to the same non-empty key within 24 hours return the original `run_id` (`"duplicate": true`) without starting a second run. |
+| `poll` | `url` | yes | An `http` or `https` URL fetched every `every`. May use `secrets` (and `cursor` when `cursor` is set). |
+| | `headers` | no | A map of header name to text. May use `secrets` (and `cursor` when `cursor` is set). |
 | | `every` | yes | How often to fetch, a duration of at least `10s`. |
 | | `items` | yes | One expression that picks a list out of the response, like `${response.body.items}`. `response` has `status`, `headers`, `body` and `ok`, as an `http` step's output. Each item OnQ has not seen before starts one run. |
 | | `key` | no | An expression that tells one item from another, like `${item.id}`; it may use only `item`, and must give text, a number or true or false. Two items with the same key count as one. Default: the whole item, so that any change to it makes it new. See Polls below. |
+| | `cursor` | no | `{start, next, more}` for paginated or oldest-first feeds. `start` (optional text, default `""`) is the first cursor; `next` (required expression over `item` and/or `response`) gives the next cursor; `more` (optional boolean expression over `response`) fetches another page while `true` (up to 20 pages per poll). See Polls below. |
 | `run` | `status` | yes | Run status to match: `failed`, `ok` or `skipped`. Fires when another workflow's run finishes with that status. A run triggered by `on.run` never triggers `on.run` again. |
 | | `workflows` | no | Optional list of workflow slugs to watch; omitted watches all other workflows. |
 
@@ -168,6 +170,17 @@ workflow, or every item of the latest response when it held more.
   file starts again with a first poll. Adding, changing or removing `key`
   does too. An item whose `key` cannot be read, or is null, fails the
   whole poll like a fetch that fails.
+
+With `cursor`, the poll tracks a persistent cursor instead of priming on the
+first fetch. On the first poll, `${cursor}` starts at `cursor.start` (default
+`""`). When `cursor.next` uses `item` (such as `${item.id}`), OnQ persists
+the cursor after each fired item, so a restart or backpressure resumes at the
+next unfired item without duplicates. When `cursor.next` uses only `response`
+(such as `${response.body.next_cursor}`), OnQ persists it after all items on
+the page have fired. If `cursor.more` is set and evaluates to `true` (and the
+cursor advanced), OnQ fetches the next page immediately, up to 20 pages per
+poll interval. Changing `cursor.next` resets the stored cursor back to
+`cursor.start`.
 
 ### Overlap and catch-up
 
@@ -934,6 +947,56 @@ steps:
       url: ${secrets.chat_webhook}
       json:
         text: "Urgent: ${steps.triage.json.summary}"
+```
+
+### A webhook with delivery deduplication
+
+A sender retries deliveries with a stable `Webhook-Id` header; `dedupe`
+ensures retries return the original `run_id` without spawning duplicate runs.
+
+<!-- fixture: testdata/workflows/valid/webhook-dedupe.yaml -->
+```yaml
+name: Deduped event webhook
+on:
+  webhook:
+    path: /hooks/events
+    secret: hook_token
+    dedupe: ${trigger.headers['webhook-id']}
+steps:
+  - name: notify
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "Event ${trigger.body.type}: ${trigger.body.id}"
+```
+
+### A cursor-paginated poll
+
+An oldest-first event API paginates via `?after=${cursor}`. OnQ persists the
+cursor after each fired item and follows pages while `has_more` is `true`.
+
+<!-- fixture: testdata/workflows/valid/poll-cursor.yaml -->
+```yaml
+name: Paginated event feed
+on:
+  poll:
+    url: https://api.example.com/events?after=${cursor}
+    headers:
+      Authorization: Bearer ${secrets.api_token}
+    every: 1m
+    items: ${response.body.events}
+    cursor:
+      start: "0"
+      next: ${item.id}
+      more: ${response.body.has_more}
+steps:
+  - name: post
+    http:
+      method: POST
+      url: ${secrets.chat_webhook}
+      json:
+        text: "Event ${trigger.item.id}: ${trigger.item.title}"
 ```
 
 More in `testdata/workflows/valid/`: a form body with `retry` and `timeout`

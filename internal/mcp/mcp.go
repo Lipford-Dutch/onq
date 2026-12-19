@@ -253,11 +253,11 @@ func (m *Manager) Close() error {
 
 // do runs f on a live session for server, starting it when needed. When f
 // fails because the server went away, the session is dropped so the next
-// call starts it again; when an HTTP server answers 404, as one does that
-// restarted and has forgotten the session, f is run once more on a new
-// session. f must use the context it is given. what names the operation in
-// errors. An error never carries a secret: a failed request names its URL,
-// and a server that exits may have printed anything.
+// call starts it again; when an HTTP server answers 404 or 401, or closes
+// the connection unexpectedly, the session is retired and f is run once
+// more on a new session. f must use the context it is given. what names
+// the operation in errors. An error never carries a secret: a failed
+// request names its URL, and a server that exits may have printed anything.
 func (m *Manager) do(ctx context.Context, server, what string, f func(context.Context, *sdk.ClientSession) error) (err error) {
 	defer func() {
 		if err != nil {
@@ -275,17 +275,17 @@ func (m *Manager) do(ctx context.Context, server, what string, f func(context.Co
 	return err
 }
 
-// try is one attempt of do. again reports that the server no longer knows
-// the session, which has been dropped, so nothing was done and another
-// attempt may work.
+// try is one attempt of do. again reports that an HTTP session was retired
+// after 404, 401, or an unexpected connection close, so another attempt on
+// a fresh session may work.
 func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.Context, *sdk.ClientSession) error) (again bool, err error) {
 	l, err := c.acquire(ctx, m)
 	if err != nil {
 		return false, err
 	}
 	defer c.release(l)
-	var notFound atomic.Bool
-	err = f(context.WithValue(ctx, notFoundKey{}, &notFound), l.session)
+	var reconnect atomic.Bool
+	err = f(context.WithValue(ctx, reconnectKey{}, &reconnect), l.session)
 	if err == nil {
 		return false, nil
 	}
@@ -299,11 +299,14 @@ func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.
 		}
 		return false, fmt.Errorf("stopped: %v", context.Cause(ctx))
 	}
-	if proc == nil && (errors.Is(err, sdk.ErrSessionMissing) || notFound.Load()) {
+	closed := errors.Is(err, sdk.ErrConnectionClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	if proc == nil && (errors.Is(err, sdk.ErrSessionMissing) || reconnect.Load() || closed) {
 		c.retire(l)
+		if closed {
+			return true, fmt.Errorf("MCP server %q closed the connection during %s", c.name, what)
+		}
 		return true, fmt.Errorf("MCP server %q: %v", c.name, err)
 	}
-	closed := errors.Is(err, sdk.ErrConnectionClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 	if proc != nil && (proc.exited() || closed && proc.waitExit(time.Second)) {
 		c.drop(l)
 		return false, fmt.Errorf("MCP server %q exited during %s%s", c.name, what, proc.why())
@@ -315,10 +318,10 @@ func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.
 	return false, fmt.Errorf("MCP server %q: %v", c.name, err)
 }
 
-// notFoundKey holds the *atomic.Bool headerTransport sets when the server
-// answers 404: the SDK's error does not say so when the answer carries a
-// JSON-RPC error.
-type notFoundKey struct{}
+// reconnectKey holds the *atomic.Bool headerTransport sets when an HTTP
+// server answers 404 or 401: the SDK's error does not always carry the
+// status when the answer holds a JSON-RPC error or auth challenge.
+type reconnectKey struct{}
 
 // conn returns the connection slot for a configured server.
 func (m *Manager) conn(server string) (*conn, error) {
@@ -657,8 +660,8 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	resp, err := http.DefaultTransport.RoundTrip(r)
-	if err == nil && resp.StatusCode == http.StatusNotFound {
-		if seen, ok := r.Context().Value(notFoundKey{}).(*atomic.Bool); ok {
+	if err == nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized) {
+		if seen, ok := r.Context().Value(reconnectKey{}).(*atomic.Bool); ok {
 			seen.Store(true)
 		}
 	}

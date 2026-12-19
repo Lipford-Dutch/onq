@@ -90,6 +90,14 @@ type WebhookSignature struct {
 	Tolerance time.Duration // standard-webhooks: replay window (default 5m)
 }
 
+// PollCursor describes cursor-based pagination for a poll trigger.
+type PollCursor struct {
+	Start        *steps.Node // optional: initial cursor value (default "")
+	Next         *steps.Node // required: expression over item and/or response giving the next cursor
+	More         *steps.Node // optional: boolean expression over response reporting whether another page follows
+	NextUsesItem bool        // true when Next references item (advance after each fired item)
+}
+
 // Trigger is the one trigger under on:. Only the fields of its Kind are set.
 type Trigger struct {
 	Kind string
@@ -103,12 +111,14 @@ type Trigger struct {
 	Secret    string            // webhook, optional: the name of a secret
 	Signature *WebhookSignature // webhook, optional: signed payload verification
 	Respond   *WebhookRespond   // webhook, optional: synchronous response settings
+	Dedupe    *steps.Node       // webhook, optional: expression over trigger identifying a delivery
 
-	URL     *steps.Node   // poll; may use secrets
-	Headers *steps.Node   // poll, optional; may use secrets
+	URL     *steps.Node   // poll; may use secrets (and cursor when Cursor is set)
+	Headers *steps.Node   // poll, optional; may use secrets (and cursor when Cursor is set)
 	Every   time.Duration // poll
 	Items   *steps.Node   // poll: an expression over response
 	Key     *steps.Node   // poll, optional: an expression over item that names it; nil to know an item by all of it
+	Cursor  *PollCursor   // poll, optional: persistent cursor-based pagination
 
 	RunStatus    string   // run: status to match (e.g. "failed")
 	RunWorkflows []string // run, optional: workflow slugs to match; empty matches all

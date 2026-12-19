@@ -112,12 +112,13 @@ func exprEnd(s string, i int) int {
 
 // scope is the set of names an expression may use where it is written.
 type scope struct {
-	roots   []string       // allowed names, in the order messages list them
-	steps   map[string]int // every step's index
-	kinds   []string       // every step's kind
-	forEach []bool         // whether step i iterates with for_each
-	self    int            // this step's index; -1 outside steps
-	secrets secrets.Store
+	roots    []string       // allowed names, in the order messages list them
+	steps    map[string]int // every step's index
+	kinds    []string       // every step's kind
+	forEach  []bool         // whether step i iterates with for_each
+	self     int            // this step's index; -1 outside steps
+	secrets  secrets.Store
+	usedItem bool // set during compilation if an expression references item
 }
 
 func (s *scope) withForEach() *scope {
@@ -230,6 +231,8 @@ func (s *scope) env() (*cel.Env, error) {
 		switch r {
 		case "trigger", "response", "item":
 			opts = append(opts, cel.Variable(r, cel.DynType))
+		case "cursor":
+			opts = append(opts, cel.Variable(r, cel.StringType))
 		case "index":
 			opts = append(opts, cel.Variable(r, cel.IntType))
 		case "secrets":
@@ -450,6 +453,8 @@ func (sc *scope) root(name string, chain []string, msgs *[]string) {
 		return
 	}
 	switch name {
+	case "item":
+		sc.usedItem = true
 	case "secrets":
 		if len(chain) == 0 {
 			add("use one secret by name: secrets.<name>")
@@ -546,7 +551,7 @@ func parseMessage(src string, errs []*cel.Error) string {
 		msg += " (" + strings.TrimPrefix(first, "Syntax error: ") + ")"
 	}
 	msg += "; write $${ for a literal ${"
-	if name := leadingName.FindString(src); name != "" && name != "trigger" && name != "steps" && name != "secrets" && name != "run" && name != "item" && name != "index" {
+	if name := leadingName.FindString(src); name != "" && name != "trigger" && name != "steps" && name != "secrets" && name != "run" && name != "item" && name != "index" && name != "cursor" {
 		msg += ", or use $" + name + " without braces"
 	}
 	return msg
@@ -620,9 +625,10 @@ type Vars struct {
 	Trigger       any
 	Steps         map[string]any // outputs of the steps that have run
 	Secrets       secrets.Store
-	Response      any   // poll items only
-	Item          any   // poll key and for_each
-	Index         int64 // for_each 0-based index
+	Response      any    // poll items / cursor
+	Item          any    // poll key / cursor and for_each
+	Cursor        string // poll url / headers when cursor is configured
+	Index         int64  // for_each 0-based index
 	RunID         int64
 	RunWorkflow   string
 	RunError      string
@@ -651,6 +657,7 @@ func (v Vars) activation() map[string]any {
 		"secrets":         sec,
 		"response":        v.Response,
 		"item":            v.Item,
+		"cursor":          v.Cursor,
 		"index":           v.Index,
 		"run":             runMap,
 		"run.id":          v.RunID,
