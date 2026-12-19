@@ -1,0 +1,54 @@
+# Penciled booking follow-up: every five minutes OnQ reads Penciled's upcoming
+# confirmed bookings; each new one becomes a contact (matched by email) and a
+# follow-up task in Rapport due on the booking's day, and a card in Cairn due
+# the same day. The first poll only records what is there.
+# Triggers: poll (key). Steps: http, mcp.
+#
+# In Penciled: penciled tokens create --name onq --scope read, and store it:
+#   printf '%s' 'pen_v1_...' | onq secrets set penciled_token
+# Board 1 is a placeholder: use your Cairn board's id.
+#
+# Needs: Penciled, Rapport and Cairn, the cairn server from examples/suite/config.yaml,
+#   and the secrets penciled_url, penciled_token, rapport_url, rapport_token
+# Try it: onq run examples/suite/penciled-booking-followup.yaml --payload examples/suite/payloads/penciled-booking-followup.json
+name: Penciled booking to Rapport follow-up and a Cairn card
+on:
+  poll:
+    url: ${secrets.penciled_url}/api/v1/bookings?status=upcoming
+    headers:
+      Authorization: Bearer ${secrets.penciled_token}
+    every: 5m
+    items: ${response.body.bookings}
+    key: ${item.id}
+steps:
+  - name: contact
+    http:
+      method: POST
+      url: ${secrets.rapport_url}/api/v1/contacts/upsert
+      headers:
+        Authorization: Bearer ${secrets.rapport_token}
+      json:
+        match_by: email
+        first_name: ${trigger.item.name}
+        email: ${trigger.item.email}
+  - name: task
+    http:
+      method: POST
+      url: ${secrets.rapport_url}/api/v1/tasks
+      headers:
+        Authorization: Bearer ${secrets.rapport_token}
+        Idempotency-Key: penciled-${string(trigger.item.id)}
+      json:
+        title: "Follow up after ${trigger.item.event_type} with ${trigger.item.name}"
+        due_on: ${trigger.item.start.split("T")[0]}
+        subject_type: Contact
+        subject_id: ${steps.contact.body.data.id}
+  - name: card
+    mcp:
+      server: cairn
+      tool: create_card
+      arguments:
+        board_id: 1
+        title: "${trigger.item.event_type}: ${trigger.item.name}"
+        description: "Booked in Penciled for ${trigger.item.start}. Rapport contact ${string(steps.contact.body.data.id)}."
+        due_on: ${trigger.item.start.split("T")[0]}

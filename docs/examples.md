@@ -1,6 +1,6 @@
 # Examples
 
-Nine workflows to copy, from the [`examples` folder](https://github.com/Lipford-Dutch/onq/tree/main/examples) of the repository. Each file's header says what it does, what it needs and how to try it in one command.
+Nine workflows to copy, from the [`examples` folder](https://github.com/Lipford-Dutch/onq/tree/main/examples) of the repository. Each file's header says what it does, what it needs and how to try it in one command. Recipes that connect OnQ to the other Lipford-Dutch apps are in [The Lipford-Dutch suite](SUITE.md).
 
 ## Backup workflows
 

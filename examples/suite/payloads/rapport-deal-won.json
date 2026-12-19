@@ -1,0 +1,13 @@
+{
+  "body": {
+    "id": "evt_4182",
+    "event_id": 4182,
+    "event_type": "deal.won",
+    "occurred_at": "2026-12-18T15:04:05Z",
+    "subject_type": "Deal",
+    "subject_id": 57,
+    "actor_id": 3,
+    "agent_name": null,
+    "data": {"from_status": "open"}
+  }
+}

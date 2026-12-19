@@ -1,0 +1,17 @@
+# The config.yaml the suite recipes need: Cairn's MCP server and, for the
+# optional summary in cairn-eod-digest.yaml, a local model. Copy these blocks
+# into the config.yaml in your data folder. Every address and token is a
+# secret, so no host or key is written here (see docs/SUITE.md).
+mcp_servers:
+  # Cairn's MCP endpoint, like https://cairn.example.com/mcp, reached with a
+  # Cairn access token scoped read and write. Never start_agents.
+  cairn:
+    url: ${secrets.cairn_mcp_url}
+    headers:
+      Authorization: Bearer ${secrets.cairn_token}
+agents:
+  # An OpenAI-compatible server on this machine, such as Ollama. No tools,
+  # so it can only answer in text.
+  local:
+    url: http://127.0.0.1:11434/v1
+    model: llama3.2

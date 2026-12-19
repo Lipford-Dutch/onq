@@ -35,5 +35,11 @@ VOLUME /data
 WORKDIR /data
 USER 65532:65532
 EXPOSE 8377
+# The image has no shell and no curl, so onq asks itself: healthcheck gets
+# /healthz from the serve in this container (listen in config.yaml, or
+# port 8377 on loopback) and exits 1 when it does not answer ok.
+# If you serve on another port, pass it: onq healthcheck --listen 0.0.0.0:<port>.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
+  CMD ["/onq", "healthcheck"]
 ENTRYPOINT ["/onq"]
 CMD ["serve", "--listen", "0.0.0.0:8377"]

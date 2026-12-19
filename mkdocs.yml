@@ -87,6 +87,7 @@ nav:
   - Workflows:
       - The workflow format: FORMAT.md
       - Examples: examples.md
+      - The Lipford-Dutch suite: SUITE.md
   - For agents: AGENTS-GUIDE.md
   - Reference:
       - Changelog: reference/changelog.md

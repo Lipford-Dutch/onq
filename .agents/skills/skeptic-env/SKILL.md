@@ -102,7 +102,7 @@ Scratch data: `ONQ_DATA` or `--data <dir>` moves workflows, `config.yaml`,
 - `web_password` is read at start, not hot-reloaded, and documented so.
 - With no `mcp_token` set, `/mcp` answers 404 on purpose.
 - Deleting a workflow leaves its queued runs to finish; the page says so.
-- `ONQ_TEST_CLOCK` is honored by the real binary (known, listed for later).
+- `ONQ_TEST_CLOCK` is honored only by a binary built with `-tags onq_test_clock`; a release build ignores it.
 - The Docker image has no health check (known). No Windows build, no Homebrew
   formula, no image in a registry, by design.
 - Editing is a text box, not a visual editor; Save refuses invalid text.

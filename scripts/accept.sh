@@ -32,6 +32,9 @@ staticcheck ./...
 
 echo "== build"
 CGO_ENABLED=0 go build -trimpath -o "$bin" ./cmd/onq
+# Only a binary built with the onq_test_clock tag honors ONQ_TEST_CLOCK; the
+# history goldens below use it, and $bin, built as a release is, must not.
+CGO_ENABLED=0 go build -trimpath -tags onq_test_clock -o "$scratch/onq-testclock" ./cmd/onq
 # M4: the fake MCP server the live checks call. Built here, before HOME moves.
 CGO_ENABLED=0 go build -o "$scratch/fakemcp" ./internal/mcp/mcpfake/fakemcp
 ver="$("$bin" version)"
@@ -131,7 +134,8 @@ if grep -q 'never' "$scratch/out.txt"; then echo "a step after the failure ran";
 if grep -qF "$ONQ_SECRET_API_TOKEN" "$scratch/out.txt"; then echo "a secret appears in run output"; exit 1; fi
 grep -qF '•••• ${secrets.api_token}' "$scratch/out.txt"
 # M2: run history, retries and secrets.
-# History goldens. ONQ_TEST_CLOCK, set only by the tests and this script,
+# History goldens. ONQ_TEST_CLOCK, set only by the tests and this script and
+# honored only by a binary built with -tags onq_test_clock,
 # starts every run at a fixed time and moves 10ms per clock read, so times
 # and durations are the same on every machine and a retry's wait takes no
 # real time; TZ=UTC fixes the local time the text output shows.
@@ -140,7 +144,7 @@ mkdir -p "$hist/workflows"
 cp testdata/workflows/valid/*.yaml "$hist/workflows/"
 for run in command-fails:5 retry-fails:5 secret-echo:0 early-stop:0; do
   code=0
-  ONQ_TEST_CLOCK=2026-11-30T09:00:00Z "$bin" --data "$hist" run "${run%%:*}" >/dev/null || code=$?
+  ONQ_TEST_CLOCK=2026-11-30T09:00:00Z "$scratch/onq-testclock" --data "$hist" run "${run%%:*}" >/dev/null || code=$?
   if [ "$code" -ne "${run##*:}" ]; then echo "run ${run%%:*} exited $code, want ${run##*:}"; exit 1; fi
 done
 "$bin" --data "$hist" runs --json >"$scratch/got.json"
@@ -157,6 +161,12 @@ diff -u testdata/golden/show-2.txt "$scratch/got.txt"
 code=0
 "$bin" --data "$hist" show 99 >/dev/null 2>&1 || code=$?
 test "$code" -eq 3
+# The release-built binary ignores ONQ_TEST_CLOCK: its run starts now.
+noclock="$scratch/noclock"
+mkdir -p "$noclock/workflows"
+cp testdata/workflows/valid/early-stop.yaml "$noclock/workflows/"
+ONQ_TEST_CLOCK=2026-11-30T09:00:00Z "$bin" --data "$noclock" run early-stop >/dev/null
+if "$bin" --data "$noclock" runs --json | grep -q '2026-11-30T09:00'; then echo "a release build honored ONQ_TEST_CLOCK"; exit 1; fi
 # A step that always fails is tried the set number of times, on the real
 # clock (2s, then 4s), and the run exits 5.
 code=0
@@ -347,6 +357,12 @@ wait_for 100 grep -q 'event=listening' "$scratch/serve.log"
 base="http://$(sed -n 's/.*event=listening addr=\([^ ]*\).*/\1/p' "$scratch/serve.log" | head -n 1)"
 wait_for 100 curl -fsS "$base/healthz"
 grep -q '"workflows":3' <<<"$(curl -fsS "$base/healthz")"
+# The probe the Docker HEALTHCHECK runs: ok against this serve, 1 when
+# nothing listens.
+"$bin" --data "$srv" healthcheck --listen "${base#http://}" | grep -q '^healthy: onq '
+code=0
+"$bin" --data "$srv" healthcheck --listen 127.0.0.1:1 >/dev/null 2>&1 || code=$?
+test "$code" -eq 1
 grep -q 'web=open-loopback' "$scratch/serve.log"
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/")" = 200
 # post <path> <secret> <word>: prints the status code; the body goes to post.json.
@@ -676,6 +692,30 @@ for f in examples/*.yaml; do
   ran=$((ran + 1))
 done
 if [ "$ran" -lt 2 ]; then echo "want at least 2 examples that run here, ran $ran"; exit 1; fi
+# #47: the suite recipes in examples/suite/ validate with their config, and
+# each has its Needs and Try it lines. TestSuiteRecipes* in the gate run them
+# against fakes of the sibling apps, under run and under serve.
+suite="$scratch/suite"
+mkdir -p "$suite/workflows"
+cp examples/suite/config.yaml "$suite/config.yaml"
+# The secrets they name, and the webhook signing secrets named by secret:.
+for name in $({ grep -oh 'secrets\.[a-z_0-9]*' examples/suite/*.yaml | sed 's/^secrets\.//'
+                grep -h '^ *secret: [a-z_0-9]*$' examples/suite/*.yaml | sed 's/^ *secret: //'; } | sort -u); do
+  upper="$(printf '%s' "$name" | tr 'a-z' 'A-Z')"
+  export "ONQ_SECRET_$upper=dummy-$name-value"
+done
+n=0
+for f in examples/suite/*.yaml; do
+  [ "$(basename "$f")" = config.yaml ] && continue
+  "$bin" --data "$suite" validate "$f" >/dev/null
+  grep -q '^# Needs: ' "$f" || { echo "$f has no Needs line"; exit 1; }
+  grep -q '^# Try it: onq run examples/suite/' "$f" || { echo "$f has no Try it line"; exit 1; }
+  payload="$(sed -n 's/^# Try it: .*--payload \([^ ]*\).*/\1/p' "$f")"
+  if [ -n "$payload" ]; then test -f "$payload" || { echo "$f names a missing payload $payload"; exit 1; }; fi
+  n=$((n + 1))
+done
+if [ "$n" -lt 5 ]; then echo "want at least 5 suite recipes, have $n"; exit 1; fi
+go test -count=1 -run '^TestSuiteRecipes' ./internal/cli >/dev/null
 
 echo "== docs examples"
 # Each yaml block in INSTALL.md, AGENTS-GUIDE.md and README.md follows a

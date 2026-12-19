@@ -201,6 +201,7 @@ onq users add|list|rm|passwd|role   accounts for the web UI (v0.2)
 onq mcp list [<server>] [--json]   MCP servers in config.yaml, or one server's tools
 onq agents list [--json]        the agents in config.yaml (v0.2)
 onq mcp serve                   OnQ as an MCP server over stdio (v0.2)
+onq healthcheck [--listen <addr> | --url <server-url>]   exit 0 when serve's /healthz answers ok (the Docker HEALTHCHECK)
 onq version
 
 POST /hooks/<path>                 webhook trigger (outside the login and the form checks)
