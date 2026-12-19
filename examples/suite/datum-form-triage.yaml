@@ -1,0 +1,50 @@
+# Datum form triage: a public form adds a row to a Datum table, Datum sends a
+# signed row.created webhook, OnQ upserts the lead in Rapport by an
+# external_id built from the row id (a redelivery updates the same contact),
+# and only a new lead gets a triage card in Cairn. Form text is untrusted:
+# this recipe hands it to no agent (see docs/SUITE.md).
+# Triggers: webhook (Standard Webhooks signature, dedupe). Steps: stop, http, mcp.
+#
+# In Datum: the table's webhooks, add https://onq.example.com/hooks/datum/form
+# for row.created with Standard Webhooks signing, and store its secret:
+#   printf '%s' 'whsec_...' | onq secrets set datum_webhook_secret
+# The form's fields are name, email and message; change the keys to yours.
+# Board 1 is a placeholder: use your Cairn board's id.
+#
+# Needs: Datum, Rapport and Cairn, the cairn server from examples/suite/config.yaml,
+#   and the secrets datum_webhook_secret, rapport_url, rapport_token
+# Try it: onq run examples/suite/datum-form-triage.yaml --payload examples/suite/payloads/datum-form-triage.json
+name: Datum form to a Rapport lead and a Cairn triage card
+on:
+  webhook:
+    path: /hooks/datum/form
+    secret: datum_webhook_secret
+    signature:
+      scheme: standard-webhooks
+    dedupe: ${trigger.headers['webhook-id']}
+steps:
+  - name: not_created
+    if: ${!has(trigger.body.event) || trigger.body.event != "row.created"}
+    stop: not a row.created event
+  - name: lead
+    http:
+      method: POST
+      url: ${secrets.rapport_url}/api/v1/contacts/upsert
+      headers:
+        Authorization: Bearer ${secrets.rapport_token}
+      json:
+        match_by: external_id
+        external_id: datum-row-${string(trigger.body.row.id)}
+        first_name: ${trigger.body.row.values.name}
+        email: ${trigger.body.row.values.email}
+        notes: ${trigger.body.row.values.message}
+    retry: {attempts: 3, delay: 5s}
+  - name: triage
+    if: ${steps.lead.body.action == "created"}
+    mcp:
+      server: cairn
+      tool: create_card
+      arguments:
+        board_id: 1
+        title: "Triage new lead: ${trigger.body.row.values.name}"
+        description: "From the ${trigger.body.table.title} form. Rapport contact ${string(steps.lead.body.data.id)}."

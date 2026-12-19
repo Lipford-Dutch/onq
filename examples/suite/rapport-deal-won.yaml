@@ -1,0 +1,51 @@
+# Rapport deal won: Rapport sends a signed webhook when a deal is won; OnQ
+# reads the deal, opens a kickoff card on a Cairn board and announces the
+# win in a TeChat room. Rapport retries a delivery with the same event id,
+# and dedupe answers a retry with the first run instead of a second card.
+# Triggers: webhook (Standard Webhooks signature, dedupe). Steps: stop, http, mcp.
+#
+# In Rapport: Settings, Webhooks, add https://onq.example.com/hooks/rapport/deal-won
+# for the event deal.won, and store the secret it shows once:
+#   printf '%s' 'whsec_...' | onq secrets set rapport_webhook_secret
+# Board 1 is a placeholder: use your Cairn board's id (read_project shows it).
+#
+# Needs: Rapport, Cairn and TeChat, the cairn server from examples/suite/config.yaml,
+#   and the secrets rapport_webhook_secret, rapport_url, rapport_token, techat_url, techat_token
+# Try it: onq run examples/suite/rapport-deal-won.yaml --payload examples/suite/payloads/rapport-deal-won.json
+name: Rapport deal won to Cairn and TeChat
+on:
+  webhook:
+    path: /hooks/rapport/deal-won
+    secret: rapport_webhook_secret
+    signature:
+      scheme: standard-webhooks
+    dedupe: ${trigger.body.id}
+steps:
+  - name: not_won
+    if: ${!has(trigger.body.event_type) || trigger.body.event_type != "deal.won"}
+    stop: not a deal.won event
+  - name: deal
+    http:
+      url: ${secrets.rapport_url}/api/v1/deals/${trigger.body.subject_id}
+      headers:
+        Authorization: Bearer ${secrets.rapport_token}
+        Accept: application/json
+    retry: {attempts: 3, delay: 5s}
+  - name: kickoff
+    mcp:
+      server: cairn
+      tool: create_card
+      arguments:
+        board_id: 1
+        title: "Kickoff: ${steps.deal.body.data.name}"
+        description: "Won in Rapport for ${string(steps.deal.body.data.value)}. Rapport deal ${string(trigger.body.subject_id)}."
+  - name: announce
+    http:
+      method: POST
+      url: ${secrets.techat_url}/api/rooms/general/messages
+      headers:
+        Authorization: Bearer ${secrets.techat_token}
+        Idempotency-Key: rapport-${trigger.body.id}
+      json:
+        body: "Deal won: ${steps.deal.body.data.name}. Kickoff card is on the board."
+        work_label: onq

@@ -1,0 +1,14 @@
+{
+  "headers": {"webhook-id": "msg_2f9a1c"},
+  "body": {
+    "event": "row.created",
+    "table": {"id": 12, "title": "Contact us", "url": "https://datum.example.com/pages/12"},
+    "row": {
+      "id": 301,
+      "title": "Ada Lovelace",
+      "values": {"name": "Ada Lovelace", "email": "ada@example.com", "message": "We need a quote for a kitchen."},
+      "table_id": 12,
+      "url": "https://datum.example.com/pages/301"
+    }
+  }
+}

@@ -25,6 +25,7 @@ var specs = []spec{
 	{"users", "users add|list|rm|passwd|role <name>", "manage the web UI's accounts and roles"},
 	{"mcp", "mcp list [<server>] | serve", "list MCP servers/tools, or serve OnQ over stdio (safe beside serve)"},
 	{"agents", "agents list [--json]", "list the agents agent steps may ask"},
+	{"healthcheck", "healthcheck [--listen <addr> | --url <server-url>]", "ask a running serve on this machine whether it is healthy"},
 	{"version", "version", "print the version"},
 	{"help", "help", "print this text"},
 }

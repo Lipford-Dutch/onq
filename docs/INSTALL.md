@@ -542,6 +542,14 @@ also what an MCP server started with `npx` or `uvx` needs, plus Node.js or
 Python in it. `onq init /data` in a new volume writes the sample
 `hello.yaml`, which uses `echo`, so it fails in the default image.
 
+The image has a `HEALTHCHECK`: `onq healthcheck` asks the serve in the
+container for `/healthz` and exits 1 when it does not answer ok, with no
+shell or `curl` needed, so `docker ps` shows the container as `healthy` or
+`unhealthy`. It asks port 8377 on loopback, or the `listen` in
+`config.yaml`; if you start `serve` on another port, override it with
+`--health-cmd "/onq healthcheck --listen 127.0.0.1:<port>"` (Compose:
+`healthcheck: test: [CMD, /onq, healthcheck, --listen, "127.0.0.1:<port>"]`).
+
 The image keeps `LICENSE` and the font and icon licences in `/licenses`,
 as the release archives do.
 

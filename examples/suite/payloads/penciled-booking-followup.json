@@ -1,0 +1,16 @@
+{
+  "item": {
+    "id": 88,
+    "event_type": "intro-call",
+    "kind": "call",
+    "status": "confirmed",
+    "start": "2027-01-12T14:00:00Z",
+    "end": "2027-01-12T14:30:00Z",
+    "name": "Grace Hopper",
+    "email": "grace@example.com",
+    "time_zone": "America/New_York",
+    "note": "",
+    "created_at": "2026-12-18T10:00:00Z",
+    "updated_at": "2026-12-18T10:00:00Z"
+  }
+}

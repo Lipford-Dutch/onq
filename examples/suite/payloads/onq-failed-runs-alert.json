@@ -1,0 +1,9 @@
+{
+  "run_id": 412,
+  "workflow": "rapport-deal-won",
+  "status": "failed",
+  "error": "step \"deal\": GET returned 502",
+  "trigger": "webhook",
+  "started_at": "2026-12-18T15:04:05Z",
+  "finished_at": "2026-12-18T15:04:06Z"
+}

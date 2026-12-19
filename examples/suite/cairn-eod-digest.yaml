@@ -1,0 +1,44 @@
+# Cairn end-of-day digest: at five on weekdays OnQ lists the cards of a Cairn
+# project, a local model picks out the ones overdue or blocked, and the
+# digest goes to a TeChat room. The model is optional and has no tools: it
+# reads the list and writes text. Without one, delete the summary step and
+# post ${steps.cards.text} instead.
+# Triggers: schedule. Steps: mcp, agent, http.
+#
+# Project 1 is a placeholder: use your Cairn project's id.
+#
+# Needs: Cairn and TeChat, the cairn server and the local agent from
+#   examples/suite/config.yaml, and the secrets techat_url, techat_token
+# Try it: onq run examples/suite/cairn-eod-digest.yaml
+name: Cairn end-of-day digest to TeChat
+on:
+  schedule:
+    cron: "0 17 * * 1-5"
+steps:
+  - name: cards
+    mcp:
+      server: cairn
+      tool: list_items
+      arguments:
+        project_id: 1
+        type: cards
+        limit: 200
+  - name: summary
+    agent:
+      use: local
+      system: You write a short end-of-day note for a small team. Plain text, no greeting.
+      prompt: >-
+        Today is ${now().split("T")[0]}. From these cards, list the ones that
+        are overdue (due before today and not done) or blocked, one line each
+        with its title and why. If there are none, say so in one line.
+      input: ${steps.cards.text}
+    timeout: 2m
+  - name: post
+    http:
+      method: POST
+      url: ${secrets.techat_url}/api/rooms/general/messages
+      headers:
+        Authorization: Bearer ${secrets.techat_token}
+      json:
+        body: "End of day in Cairn:\n${steps.summary.text}"
+        work_label: onq

@@ -1,0 +1,22 @@
+# OnQ failed runs alert: when any other workflow's run fails, OnQ posts the
+# workflow, the run and the error to an ops room in TeChat. The error is the
+# one run history keeps, with secrets already hidden.
+# Triggers: run (status failed). Steps: http.
+#
+# Needs: TeChat and the secrets techat_url, techat_token
+# Try it: onq run examples/suite/onq-failed-runs-alert.yaml --payload examples/suite/payloads/onq-failed-runs-alert.json
+name: OnQ failed runs to TeChat
+on:
+  run:
+    status: failed
+steps:
+  - name: alert
+    http:
+      method: POST
+      url: ${secrets.techat_url}/api/rooms/ops/messages
+      headers:
+        Authorization: Bearer ${secrets.techat_token}
+        Idempotency-Key: onq-run-${string(trigger.run_id)}
+      json:
+        body: "OnQ: ${trigger.workflow} failed (run ${string(trigger.run_id)}): ${trigger.error}"
+        work_label: onq
