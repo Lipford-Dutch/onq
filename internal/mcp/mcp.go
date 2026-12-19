@@ -638,7 +638,7 @@ func (c *conn) httpTransport(get func(string) (string, bool)) (sdk.Transport, er
 	}
 	return &sdk.StreamableClientTransport{
 		Endpoint:             u,
-		HTTPClient:           &http.Client{Transport: headerTransport{headers, at.Scheme, at.Host}},
+		HTTPClient:           &http.Client{Transport: headerTransport{headers, at.Scheme, at.Host, c.cfg.HTTPTransport()}},
 		DisableStandaloneSSE: true,
 	}, nil
 }
@@ -650,6 +650,7 @@ type headerTransport struct {
 	headers http.Header
 	scheme  string
 	host    string
+	base    http.RoundTripper
 }
 
 func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -659,7 +660,7 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			r.Header[k] = v
 		}
 	}
-	resp, err := http.DefaultTransport.RoundTrip(r)
+	resp, err := t.base.RoundTrip(r)
 	if err == nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized) {
 		if seen, ok := r.Context().Value(reconnectKey{}).(*atomic.Bool); ok {
 			seen.Store(true)

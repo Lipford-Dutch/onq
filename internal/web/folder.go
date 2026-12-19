@@ -46,12 +46,13 @@ func (f *Folder) Workflows() ([]File, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := f.manager()
+	cfg, err := config.Load(f.Data)
 	if err != nil {
 		return nil, err
 	}
+	m := mcp.NewManager(cfg.MCPServers, f.Secrets)
 	defer m.Close()
-	ctx := mcp.WithManager(context.Background(), m)
+	ctx := mcp.WithManager(cfg.WithNetwork(context.Background()), m)
 	var files []File
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
@@ -84,11 +85,12 @@ func (f *Folder) Start(slug string, payload any, rerunOf int64, firedBy string) 
 	if err != nil {
 		return 0, err
 	}
-	m, err := f.manager()
+	cfg, err := config.Load(f.Data)
 	if err != nil {
 		return 0, err
 	}
-	ctx := mcp.WithManager(context.Background(), m)
+	m := mcp.NewManager(cfg.MCPServers, f.Secrets)
+	ctx := mcp.WithManager(cfg.WithNetwork(context.Background()), m)
 	wf, errs := workflow.Parse(filepath.Base(path), src, f.Secrets)
 	errs = workflow.Merge(errs, workflow.Link(ctx, wf, false))
 	if len(errs) > 0 {
@@ -108,16 +110,6 @@ func (f *Folder) Start(slug string, payload any, rerunOf int64, firedBy string) 
 		return 0, errors.Join(errors.New("the run could not be stored"), err)
 	}
 	return id, nil
-}
-
-// manager starts no server: it reads the MCP servers from config.yaml, and
-// a step starts the one it needs.
-func (f *Folder) manager() (*mcp.Manager, error) {
-	cfg, err := config.Load(f.Data)
-	if err != nil {
-		return nil, err
-	}
-	return mcp.NewManager(cfg.MCPServers, f.Secrets), nil
 }
 
 // errorStrings prints validation errors as onq validate does.
@@ -156,7 +148,7 @@ func (f *Folder) files() *wfiles.Store {
 				if err != nil {
 					return nil, err
 				}
-				return steps.WithAgents(ctx, cfg.Agents), nil
+				return steps.WithAgents(cfg.WithNetwork(ctx), cfg.Agents), nil
 			},
 		})
 	}

@@ -116,7 +116,7 @@ func TestServe(t *testing.T) {
 	var health map[string]any
 	json.NewDecoder(resp.Body).Decode(&health)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || health["version"] != "test" || health["workflows"] != 1.0 || health["invalid"] != 1.0 {
+	if resp.StatusCode != 200 || health["version"] != "test" || health["workflows"] != 1.0 || health["invalid"] != 1.0 || health["status"] != "degraded" || health["ok"] != true || len(health) != 7 {
 		t.Fatalf("healthz %d %v", resp.StatusCode, health)
 	}
 	if !strings.Contains(logs.String(), `event=invalid workflow=bad`) {
@@ -169,6 +169,9 @@ func TestServe(t *testing.T) {
 		t.Fatalf("run beside serve: %d %s", code, stderr)
 	}
 	out := waitRuns(2)
+	if resp, body := get(t, browser(), base+"/metrics"); resp.StatusCode != 200 || !strings.Contains(body, `onq_runs_total{status="ok"} 1`) || !strings.Contains(body, "onq_workflows_invalid 1") {
+		t.Errorf("metrics %d %s", resp.StatusCode, body)
+	}
 	if !strings.Contains(out, `"trigger":"webhook"`) || !strings.Contains(out, `"trigger":"manual"`) {
 		t.Errorf("runs: %s", out)
 	}
@@ -282,4 +285,74 @@ func TestServeLockReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
+}
+
+func TestMetricsAuthAndHealth(t *testing.T) {
+	data := t.TempDir()
+	if err := os.Mkdir(filepath.Join(data, "workflows"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const token = "private-scrape-token"
+	base, _, stop := startServe(t, data, map[string]string{"ONQ_SECRET_WEB_PASSWORD": "test-password", "ONQ_SECRET_MCP_TOKEN": token})
+	defer stop()
+	c := browser()
+	if resp, body := get(t, c, base+"/healthz"); resp.StatusCode != 200 || !strings.Contains(body, `"status":"ok"`) {
+		t.Fatalf("health %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := get(t, c, base+"/metrics"); resp.StatusCode != 401 {
+		t.Fatalf("without token: %d", resp.StatusCode)
+	}
+	req, _ := http.NewRequest("GET", base+"/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/plain; version=0.0.4; charset=utf-8" || bytes.Contains(body, []byte(token)) {
+		t.Fatalf("metrics %d %s", resp.StatusCode, body)
+	}
+	for _, line := range []string{"# TYPE onq_runs_total counter", `onq_runs_total{status="failed"} 0`, "onq_runs_in_progress 0", "onq_workflows_loaded 0", "# TYPE onq_uptime_seconds gauge"} {
+		if !strings.Contains(string(body), line+"\n") {
+			t.Errorf("missing %q in %s", line, body)
+		}
+	}
+}
+
+func TestServeNetworkPoll(t *testing.T) {
+	data := t.TempDir()
+	if err := os.Mkdir(filepath.Join(data, "workflows"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "config.yaml"), []byte("network: {allow_private: false}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "workflows", "sensitive.yaml"), []byte(`name: Sensitive
+on:
+  poll:
+    url: http://127.0.0.1:8377/private
+    every: 10s
+    items: ${response.body.items}
+steps:
+  - name: done
+    stop: ok
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base, logs, stop := startServe(t, data, nil)
+	defer stop()
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if strings.Contains(logs.String(), "network policy blocked") {
+			_, body := get(t, browser(), base+"/healthz")
+			if !strings.Contains(body, `"poll_errors":1`) || !strings.Contains(body, `"status":"degraded"`) || strings.Contains(body, "sensitive") || strings.Contains(body, "private") || strings.Contains(body, "blocked") {
+				t.Fatal(body)
+			}
+			if code, _, stderr := runEnv(t, nil, "healthcheck", "--url", base); code != exit.OK {
+				t.Fatal(stderr)
+			}
+			return
+		}
+	}
+	t.Fatal(logs.String())
 }

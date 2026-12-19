@@ -11,13 +11,15 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/Lipford-Dutch/onq/internal/config"
 )
 
 func init() { Register("http", &HTTP{MaxBody: 10 << 20}) }
 
 // HTTP is the http step kind: one request, its response as the output.
 type HTTP struct {
-	Client  *http.Client // nil: http.DefaultClient
+	Client  *http.Client // nil: use the configured network policy
 	MaxBody int64        // a larger response body fails the step
 }
 
@@ -134,7 +136,7 @@ func (h *HTTP) Run(ctx context.Context, raw any) (any, error) {
 	}
 	client := h.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = config.HTTPClient(ctx)
 	}
 	c := *client
 	c.CheckRedirect = redirectPolicy(headerKeys)

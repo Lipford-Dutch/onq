@@ -132,6 +132,58 @@ change that, set `listen` in `config.yaml` or pass `--listen`.
 The webhook trigger can also require a secret in the `X-OnQ-Secret` header;
 see Secrets below and `examples/forward-webhook.yaml`.
 
+### Outbound connections
+
+By default, workflows can call local services, including Ollama on loopback
+and hosts on a private LAN or Tailscale. OnQ blocks four cloud service
+addresses by default even on those networks: `169.254.169.254`, `fd00:ec2::254`,
+`100.100.100.200` and `168.63.129.16`.
+
+To restrict private access, add this to `config.yaml` and restart `onq serve`.
+This example permits the LAN except for its gateway.
+
+<!-- config: examples/config/network.yaml -->
+```yaml
+network:
+  allow_private: false
+  block_metadata: true
+  allow_cidrs: [192.168.1.0/24]
+  deny_cidrs: [192.168.1.1/32]
+```
+
+- `block_metadata` defaults to `true` and takes priority over every exception.
+  Setting it to `false` leaves the other rules in effect.
+- `deny_cidrs` blocks matching addresses even if `allow_cidrs` includes them.
+  Both lists accept IPv4 and IPv6 prefixes. An invalid prefix stops config loading.
+- `allow_private` defaults to `true`. With `false`, only public unicast
+  destinations and explicit exceptions in `allow_cidrs` are allowed. To reach
+  local services, include `127.0.0.1/32` and `::1/128` as needed.
+  The allow list adds exceptions. Other public addresses remain reachable.
+
+OnQ checks the resolved address before each new connection, including after
+redirects, for HTTP steps, polls, HTTP agents and HTTP MCP servers. These
+requests connect directly and ignore environment proxy settings. Commands,
+stdio servers and external tools control their own networking. Use host or
+container network rules to restrict those processes.
+
+### Monitoring
+
+`GET /healthz` is public. A bad workflow file or a failed poll changes
+`status` from `ok` to `degraded`. Check the `invalid` and `poll_errors`
+counts, then look in the server log for details. Both states return HTTP 200
+and `ok: true` so Docker and `onq healthcheck` keep treating the server as live.
+
+Scrape `GET /metrics` with a bearer token that has the `read` scope.
+Like the REST API, an open loopback server also accepts direct local requests
+without a token. The Prometheus text response contains aggregate values only.
+
+- `onq_runs_total` counts runs completed by this server since startup by
+  status (`ok`, `failed`, `skipped`). Pruning history leaves these counts intact.
+- `onq_runs_in_progress`, `onq_workflows_loaded`, `onq_workflows_invalid`
+  and `onq_poll_errors` show current counts. A workflow with an invalid edit
+  can still run its last valid version and count toward both workflow gauges.
+- `onq_uptime_seconds` reports elapsed seconds since startup.
+
 ### Writing your own
 
 1. Copy an example from [`examples/`](https://github.com/Lipford-Dutch/onq/tree/main/examples) or start from the

@@ -1,0 +1,5 @@
+network:
+  allow_private: false
+  block_metadata: true
+  allow_cidrs: [192.168.1.0/24]
+  deny_cidrs: [192.168.1.1/32]
