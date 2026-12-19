@@ -407,3 +407,36 @@ func TestServeAccounts(t *testing.T) {
 		}
 	}
 }
+
+func TestServeSecretChangesStayPrivate(t *testing.T) {
+	data := webData(t)
+	base, logs, _ := startServe(t, data, fixtureSecrets)
+	c := browser()
+	_, page := get(t, c, base+"/settings")
+	token := formToken.FindStringSubmatch(page)
+	if len(token) != 2 {
+		t.Fatal("missing settings form")
+	}
+	const first, second = "planted-secret-001", "planted-secret-002"
+	for _, value := range []string{first, second, ""} {
+		action := "set"
+		if value == "" {
+			action = "delete"
+		}
+		resp, body := postForm(t, c, base, "/settings/secrets", url.Values{"csrf": {token[1]}, "action": {action}, "name": {"rotating_key"}, "value": {value}})
+		if resp.StatusCode != 303 {
+			t.Fatal(resp.StatusCode)
+		}
+		for _, path := range []string{"/settings", "/api/v1/secrets"} {
+			resp, page := get(t, c, base+path)
+			if resp.StatusCode != 200 || strings.Contains(page, "rotating_key") != (value != "") {
+				t.Fatalf("%s: %d or stale names", path, resp.StatusCode)
+			}
+			for _, secret := range []string{first, second} {
+				if strings.Contains(body+page+logs.String(), secret) {
+					t.Fatal("secret disclosed")
+				}
+			}
+		}
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -102,6 +103,7 @@ type Options struct {
 // Store manages workflow files inside one workflows folder. It is safe for
 // concurrent use within a process.
 type Store struct {
+	gitLog      io.Writer
 	dir         string
 	secrets     func() (secrets.Store, error)
 	mcpServers  func() (map[string]config.MCPServer, error)
@@ -360,6 +362,7 @@ func (s *Store) Create(ctx context.Context, slug, text string) (File, error) {
 	if err := writeAtomic(s.dir, path, []byte(text)); err != nil {
 		return File{}, err
 	}
+	s.commit(ctx, path, false)
 	return File{
 		Slug: slug,
 		File: slug + ".yaml",
@@ -407,6 +410,11 @@ func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File
 	if err := writeAtomic(s.dir, path, []byte(text)); err != nil {
 		return File{}, err
 	}
+	if string(cur) != text {
+		s.commit(ctx, path, false)
+	} else if s.gitLog != nil {
+		fmt.Fprintln(s.gitLog, "onq: unchanged workflow, skipping Git commit")
+	}
 	return File{
 		Slug: slug,
 		File: slug + ".yaml",
@@ -418,7 +426,9 @@ func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File
 
 // Delete removes the workflow file for slug. It returns ErrNotFound if no
 // such file exists.
-func (s *Store) Delete(slug string) error {
+func (s *Store) Delete(slug string) error { return s.DeleteContext(context.Background(), slug) }
+
+func (s *Store) DeleteContext(ctx context.Context, slug string) error {
 	path, err := s.existingPathFor(slug)
 	if err != nil {
 		return err
@@ -428,6 +438,9 @@ func (s *Store) Delete(slug string) error {
 	err = os.Remove(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("no workflow %q: %w", slug, ErrNotFound)
+	}
+	if err == nil {
+		s.commit(ctx, path, true)
 	}
 	return err
 }

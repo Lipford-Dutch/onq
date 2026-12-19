@@ -181,7 +181,7 @@ func (h *Handler) handleDeleteWorkflow(w http.ResponseWriter, r *http.Request, p
 		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to delete workflow %q", p.Name, slug), nil)
 		return
 	}
-	if err := h.opts.Files.Delete(slug); err != nil {
+	if err := h.opts.Files.DeleteContext(r.Context(), slug); err != nil {
 		writeFileError(w, slug, err)
 		return
 	}

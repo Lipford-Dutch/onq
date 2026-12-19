@@ -21,8 +21,10 @@
     <nav class="app-nav" aria-label="Main">
       <a href="/"{{if eq .Nav "workflows"}} aria-current="page"{{end}}>Workflows</a>
       <a href="/runs"{{if eq .Nav "runs"}} aria-current="page"{{end}}>Runs</a>
-      {{- if .IsAdmin}}
+      {{- if .CanRun}}
       <a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>Settings</a>
+      {{- end}}
+      {{- if .IsAdmin}}
       <a href="/tokens"{{if eq .Nav "tokens"}} aria-current="page"{{end}}>Tokens</a>
       <a href="/users"{{if eq .Nav "users"}} aria-current="page"{{end}}>Users</a>
       {{- end}}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/users"
@@ -179,7 +180,7 @@ func TestRouteTable(t *testing.T) {
 		"POST /runs/{id}/rerun": editor, "POST /runs/{id}/cancel": editor,
 		"GET /new": editor, "POST /workflows": editor, "GET /workflows/{slug}/edit": editor,
 		"POST /workflows/{slug}/edit": editor, "GET /workflows/{slug}/delete": editor, "POST /workflows/{slug}/delete": editor,
-		"GET /settings": admin, "GET /tokens": admin, "POST /tokens": admin, "POST /tokens/{id}/revoke": admin,
+		"GET /settings": editor, "POST /settings/secrets": admin, "GET /tokens": admin, "POST /tokens": admin, "POST /tokens/{id}/revoke": admin,
 		"GET /users": admin, "POST /users": admin, "POST /users/{name}/role": admin,
 		"POST /users/{name}/password": admin, "GET /users/{name}/remove": admin, "POST /users/{name}/remove": admin,
 	}
@@ -301,7 +302,7 @@ func TestControlsFollowTheRole(t *testing.T) {
 		if got := strings.Contains(run, `action="/runs/1/rerun"`); got != c.rerun {
 			t.Errorf("%s: re-run form %v", c.display, got)
 		}
-		if got := strings.Contains(home, `href="/settings"`); got != c.admins {
+		if got := strings.Contains(home, `href="/settings"`); got != c.run {
 			t.Errorf("%s: settings link %v", c.display, got)
 		}
 		if got := strings.Contains(home, `href="/users"`); got != c.admins {
@@ -832,7 +833,7 @@ func TestEditorRoutesFollowTheRole(t *testing.T) {
 	if resp, page := ed.do(t, "GET", "/workflows/w/edit", nil, nil); resp.StatusCode != 200 || strings.Contains(page, planted) {
 		t.Errorf("editor GET edit: %d (leaked secret=%v)", resp.StatusCode, strings.Contains(page, planted))
 	}
-	if resp, _ := ed.do(t, "GET", "/settings", nil, nil); resp.StatusCode != http.StatusForbidden {
+	if resp, _ := ed.do(t, "GET", "/settings", nil, nil); resp.StatusCode != http.StatusOK {
 		t.Errorf("editor GET /settings: %d", resp.StatusCode)
 	}
 	if resp, _ := ed.post(t, "/workflows", url.Values{"slug": {"made-by-editor"}, "text": {validYAML}, "action": {"save"}}); resp.StatusCode != http.StatusSeeOther {
@@ -980,5 +981,59 @@ func TestPasswordChecksAreCapped(t *testing.T) {
 	ed.do(t, "POST", "/profile/password", url.Values{"csrf": {tok}, "current": {"wrong"}}, nil)
 	if n := len(a.srv.checks); n != 0 {
 		t.Errorf("%d slots still taken", n)
+	}
+}
+
+func TestSettingsNamesAndWriteOnlySecrets(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true})
+	path := filepath.Join(t.TempDir(), secrets.FileName)
+	a.srv.Settings = Settings{SecretPath: path, DataDir: filepath.Dir(path),
+		MCPServers: map[string]config.MCPServer{"tools-name": {URL: "https://private.example"}},
+		Agents:     map[string]config.Agent{"agent-name": {Command: []string{"private-command"}}},
+		SecretNames: func() []string {
+			f, err := secrets.OpenFile(path)
+			if err != nil {
+				return nil
+			}
+			return f.Names()
+		},
+	}
+	ed, _, _ := a.logInAs(t, "ed", pwEditor)
+	ad, _, _ := a.logInAs(t, "ad", pwAdmin)
+	post := func(c *client, action, value string, want int) {
+		t.Helper()
+		resp, body := c.post(t, "/settings/secrets", url.Values{"action": {action}, "name": {"service_key"}, "value": {value}})
+		if resp.StatusCode != want || value != "" && strings.Contains(body, value) {
+			t.Fatalf("unexpected response or reflected value, status %d", resp.StatusCode)
+		}
+	}
+	post(ed, "set", "editor-secret", 403)
+	post(ad, "set", "short", 400)
+	for _, value := range []string{"first-secret", "next-secret"} {
+		post(ad, "set", value, 303)
+		f, err := secrets.OpenFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := f.Get("service_key"); got != value {
+			t.Fatal("secret did not change")
+		}
+		for _, c := range []*client{ed, ad} {
+			_, body := c.do(t, "GET", "/settings", nil, nil)
+			if strings.Contains(body, value) || !strings.Contains(body, "service_key") || !strings.Contains(body, "agent-name") || !strings.Contains(body, "tools-name") {
+				t.Fatal("missing name or exposed value")
+			}
+			if c == ed && (strings.Contains(body, "private") || strings.Contains(body, "/settings/secrets") || strings.Contains(body, filepath.Dir(path))) {
+				t.Fatal("editor saw server details")
+			}
+			if c == ad && !strings.Contains(body, `type="password"`) {
+				t.Fatal("missing password field")
+			}
+		}
+	}
+	post(ed, "delete", "", 403)
+	post(ad, "delete", "", 303)
+	if len(a.srv.Settings.SecretNames()) != 0 {
+		t.Fatal("secret remains")
 	}
 }

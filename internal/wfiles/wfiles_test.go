@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -374,5 +375,66 @@ func TestSaveRefusesSymlink(t *testing.T) {
 	}
 	if _, err := st.Create(context.Background(), "dangling", validYAML); !errors.Is(err, ErrSymlink) {
 		t.Fatalf("Create over dangling symlink = %v, want ErrSymlink", err)
+	}
+}
+
+func TestGitCommitsOnlyWorkflow(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "workflows")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	st := New(Options{Dir: dir})
+	ctx := WithActor(t.Context(), "keith")
+	if _, err := st.Create(ctx, "other", validYAML); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "workflows/other.yaml")
+	var log strings.Builder
+	st.EnableGit(&log)
+	if _, err := st.Create(ctx, "hello", validYAML); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Save(ctx, "hello", validYAML2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Save(ctx, "hello", validYAML2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteContext(ctx, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if git("log", "--format=%an") != "keith\nkeith\nkeith" || git("diff", "--cached", "--name-only") != "workflows/other.yaml" || git("ls-tree", "--name-only", "-r", "HEAD") != "" {
+		t.Fatalf("unexpected history, log %s", log.String())
+	}
+	if !strings.Contains(log.String(), "unchanged") {
+		t.Fatal(log.String())
+	}
+}
+
+func TestMissingGitDoesNotUndoSave(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var log strings.Builder
+	st := New(Options{Dir: t.TempDir()})
+	st.EnableGit(&log)
+	if _, err := st.Save(t.Context(), "hello", validYAML, ""); err != nil {
+		t.Fatal(err)
+	}
+	f, err := st.Read("hello")
+	if err != nil || f.Text != validYAML || !strings.Contains(log.String(), "Git") || strings.Contains(log.String(), validYAML) {
+		t.Fatal("expected saved workflow and safe warning")
 	}
 }

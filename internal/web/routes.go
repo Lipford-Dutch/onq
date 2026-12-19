@@ -15,7 +15,7 @@ const (
 	public       // anyone, logged in or not
 	viewer       // reads workflows and runs, sets the theme, has a profile
 	editor       // also fires, re-runs, and creates, edits and deletes workflows
-	admin        // also sees the settings and manages accounts
+	admin        // also manages secrets and accounts
 )
 
 func levelOf(r users.Role) level {
@@ -69,7 +69,8 @@ func (s *server) routes() []route {
 		{"GET /workflows/{slug}/delete", editor, s.workflowDeleteAsk},
 		{"POST /workflows/{slug}/delete", editor, s.workflowDelete},
 
-		{"GET /settings", admin, s.settings},
+		{"GET /settings", editor, s.settings},
+		{"POST /settings/secrets", admin, s.changeSecret},
 		{"GET /tokens", admin, s.tokensPage},
 		{"POST /tokens", admin, s.createToken},
 		{"POST /tokens/{id}/revoke", admin, s.revokeToken},

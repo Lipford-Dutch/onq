@@ -206,3 +206,41 @@ steps:
 		t.Errorf("loop argv preview = %v, want [echo first idx=0]", argv)
 	}
 }
+
+func TestPreviewHTTPBodies(t *testing.T) {
+	sec := secrets.Map{"key": "planted-secret"}
+	src := `name: Preview
+on:
+  webhook:
+    path: /hooks/preview
+steps:
+  - name: send
+    http:
+      url: https://example.com
+      query: {token: "${secrets.key}"}
+      raw_body: "raw ${trigger.body.id} ${secrets.key}"
+  - name: upload
+    http:
+      url: https://example.com
+      multipart:
+        fields: {token: "${secrets.key}"}
+        files: {data: "${trigger.body.id}.txt"}
+`
+	wf, errs := workflow.Parse("preview.yaml", []byte(src), sec)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	result := DryRun(t.Context(), wf, map[string]any{"body": map[string]any{"id": "42"}}, DryRunOptions{Secrets: sec})
+	b, err := json.Marshal(result)
+	if err != nil || strings.Contains(string(b), sec["key"]) || !strings.Contains(string(b), "raw 42") || !strings.Contains(string(b), "42.txt") || strings.Count(string(b), secrets.Mask) < 3 {
+		t.Fatalf("%v %s", err, b)
+	}
+	if _, errs := workflow.Parse("preview.yaml", []byte(strings.Replace(src, "${trigger.body.id}.txt", "../secrets", 1)), sec); len(errs) == 0 {
+		t.Fatal("accepted unsafe upload")
+	}
+	for _, bad := range []string{"json: {}", "form: {}", "multipart: {}"} {
+		if _, errs := workflow.Parse("preview.yaml", []byte(strings.Replace(src, "      query:", "      "+bad+"\n      query:", 1)), sec); len(errs) == 0 {
+			t.Error(bad)
+		}
+	}
+}

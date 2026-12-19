@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -201,6 +202,9 @@ func runToggleWorkflow(c *Context, enable bool) int {
 		Dir:     filepath.Join(c.DataDir(), workflowsDir),
 		Secrets: func() (secrets.Store, error) { return sec, nil },
 	})
+	if cfg, err := config.Load(c.DataDir()); err == nil && cfg.GitCommitOnSave {
+		s.EnableGit(c.Env.Stderr)
+	}
 	f, err := s.Read(slug)
 	if errors.Is(err, wfiles.ErrNotFound) {
 		fmt.Fprintf(c.Env.Stderr, "onq: no workflow %q\n", slug)

@@ -3,6 +3,13 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
+## Unreleased
+
+- HTTP steps accept query parameters, raw text and multipart uploads.
+- Editors can look up secret, MCP server and agent names in Settings.
+  Admins can add, replace and delete file secrets without displaying values.
+- Set `git_commit_on_save: true` to commit workflow file changes locally.
+
 ## 0.3.0 (2026-12-15)
 
 Security:

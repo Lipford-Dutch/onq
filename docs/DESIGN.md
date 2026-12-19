@@ -107,22 +107,23 @@ The components are the maintainers' delivered set, in the middle part of
 
 - **Header (`.app-header`):** full-bleed `surface-panel` bar whose inner
   `.app-header__inner` aligns to the `1200px` page frame: mark, navigation
-  (`Workflows`, `Runs`, `Settings` and `Users` for an admin only, `Docs`
+  (`Workflows`, `Runs`, `Settings` for editors and admins, `Users` for admins, `Docs`
   opening in a new tab), and right-aligned tools (the theme toggle form,
   the account's display name with the `user` icon linking to `/profile`
   when an account is logged in, and `Log out`). Single-line on
   desktop; on narrow screens (`<= 640px`, down to `360px`) the navigation
   wraps onto a second scrollable row below the mark and tools so nothing
   overflows.
-- **Settings page:** read-only overview of the running server, configured MCP
+- **Settings page:** admins see an overview of the running server, configured MCP
   servers (commands and URLs with secrets shown by name only), configured
   agents (kind, command or URL, and model; never a secret value), and secret
   names (never values), using a `.panel` key-value list (`.kv`) and standard
   `.table-wrap` tables, naming the file to edit (`config.yaml` or `secrets`)
-  to change each item.
+  to change each item. Admins can set and delete file secrets. Editors see
+  only the names of MCP servers, agents and secrets.
 - **A control the role cannot use is not shown.** A viewer sees no Fire
   form, no Re-run button, and no New workflow, Edit or Delete; only an
-  admin sees Settings and Users. The
+  admin sees Users and secret controls. The
   server refuses the request anyway (403, the error page): the routes and
   the least role each needs are one table, `internal/web/routes.go`.
 - **Profile page (`/profile`):** two `.panel` forms in a `.form-stack`: the

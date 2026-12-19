@@ -92,7 +92,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	log := triggers.NewLogger(c.Env.Stderr, secrets.NewRedactor(sec))
 	svc := triggers.New(triggers.Options{
 		Dir: filepath.Join(dir, workflowsDir), DB: db, MCP: m, Log: log,
-		Base:    steps.WithAgents(base, cfg.Agents),
+		Base:    steps.WithAgents(steps.WithUploadDir(base, filepath.Join(dir, "uploads")), cfg.Agents),
 		Secrets: sec, SecretsFile: c.secretsPath(), LoadSecrets: c.loadSecrets,
 		EngineClock: c.clock(), MaxRuns: cfg.Runs(), MaxQueue: cfg.Queue(),
 	})
@@ -149,24 +149,29 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	})
 	servedBackend.SetMCP(m)
 	servedBackend.SetAgents(cfg.Agents)
+	if cfg.GitCommitOnSave {
+		servedBackend.Files().EnableGit(c.Env.Stderr)
+	}
 	fromServe := &web.Served{DB: db, Service: svc, Files: servedBackend.Files()}
 	ui := web.New(web.Options{
 		History: fromServe, Workflows: fromServe, Editor: fromServe, Runner: fromServe, Redactor: fromServe,
 		Users: accounts, Tokens: tokLive, Password: password, TrustProxy: cfg.TrustProxy,
 		NeedLogin: !isLoopback(ln.Addr()) || cfg.TrustProxy,
 		Settings: web.Settings{
-			Version:       c.Env.Version,
-			DataDir:       dir,
-			Listen:        ln.Addr().String(),
-			MaxRuns:       cfg.Runs(),
-			MaxQueue:      cfg.Queue(),
-			ShutdownGrace: cfg.Grace(),
-			TrustProxy:    cfg.TrustProxy,
-			Access:        webAccessLabel(mode),
-			DocsURL:       cfg.Docs(),
-			MCPServers:    cfg.MCPServers,
-			Agents:        cfg.Agents,
-			SecretNames:   func() []string { return svc.Secrets().Names() },
+			SecretPath:        c.secretsPath(),
+			AfterSecretChange: svc.Scan,
+			Version:           c.Env.Version,
+			DataDir:           dir,
+			Listen:            ln.Addr().String(),
+			MaxRuns:           cfg.Runs(),
+			MaxQueue:          cfg.Queue(),
+			ShutdownGrace:     cfg.Grace(),
+			TrustProxy:        cfg.TrustProxy,
+			Access:            webAccessLabel(mode),
+			DocsURL:           cfg.Docs(),
+			MCPServers:        cfg.MCPServers,
+			Agents:            cfg.Agents,
+			SecretNames:       func() []string { return svc.Secrets().Names() },
 		},
 	})
 	apiHandler := api.New(api.Options{

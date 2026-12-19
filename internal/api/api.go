@@ -138,7 +138,7 @@ func (h *Handler) require(scope tokens.Scope, next func(http.ResponseWriter, *ht
 				fmt.Sprintf("token %q lacks required scope %q", p.Name, scope), nil)
 			return
 		}
-		next(w, r, p)
+		next(w, r.WithContext(wfiles.WithActor(r.Context(), p.FiredBy())), p)
 	})
 }
 

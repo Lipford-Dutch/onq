@@ -27,6 +27,9 @@ var httpFields = map[string]Field{
 	"method":        {Type: Text},
 	"url":           {Type: Text, Required: true},
 	"headers":       {Type: TextMap},
+	"query":         {Type: TextMap},
+	"raw_body":      {Type: Text},
+	"multipart":     {Type: Map},
 	"json":          {Type: Any},
 	"form":          {Type: TextMap},
 	"allow_failure": {Type: Bool},
@@ -52,9 +55,28 @@ func (h *HTTP) Check(cfg *Node) []FieldError {
 			}
 		}
 	}
-	if _, j := cfg.Map["json"]; j {
-		if f, ok := cfg.Map["form"]; ok {
-			errs = append(errs, errorf("form", f.Line, "a request has one body: json or form, not both"))
+	var first string
+	for _, k := range []string{"json", "form", "raw_body", "multipart"} {
+		if n := cfg.Map[k]; n != nil {
+			if first != "" {
+				errs = append(errs, errorf(k, n.Line, "a request has one body: %s or %s, not both", first, k))
+			} else {
+				first = k
+			}
+		}
+	}
+	if m := cfg.Map["multipart"]; m != nil {
+		for _, e := range CheckMap(m, map[string]Field{"fields": {Type: TextMap}, "files": {Type: TextMap}}) {
+			e.Field = "multipart." + e.Field
+			errs = append(errs, e)
+		}
+		if files := m.Map["files"]; files != nil {
+			for _, k := range files.Keys {
+				n := files.Map[k]
+				if name, ok := n.Literal(); ok && !safeUpload(name) {
+					errs = append(errs, errorf("multipart.files."+k, n.Line, "must be a file name inside uploads"))
+				}
+			}
 		}
 	}
 	return errs
@@ -106,6 +128,17 @@ func (h *HTTP) Run(ctx context.Context, raw any) (any, error) {
 	var body io.Reader
 	contentType := ""
 	switch {
+	case in.has("raw_body"):
+		text, err := in.text("raw_body")
+		if err != nil {
+			return nil, err
+		}
+		body = strings.NewReader(text)
+	case in.has("multipart"):
+		body, contentType, err = multipartBody(ctx, in.m["multipart"])
+		if err != nil {
+			return nil, err
+		}
 	case in.has("json"):
 		b, err := MarshalJSON(in.m["json"])
 		if err != nil {
@@ -128,11 +161,25 @@ func (h *HTTP) Run(ctx context.Context, raw any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
+	if in.has("query") {
+		values, _, err := in.textMap("query")
+		if err != nil {
+			return nil, err
+		}
+		q, err := url.ParseQuery(req.URL.RawQuery)
+		if err != nil {
+			return nil, errors.New("invalid query in url")
+		}
+		for k, v := range values {
+			q.Set(k, v)
+		}
+		req.URL.RawQuery = q.Encode()
 	}
 	for _, k := range headerKeys {
 		req.Header.Set(k, headers[k])
+	}
+	if _, set := req.Header["Content-Type"]; contentType != "" && (in.has("multipart") || !set) {
+		req.Header.Set("Content-Type", contentType)
 	}
 	client := h.Client
 	if client == nil {
