@@ -36,6 +36,14 @@ type Folder struct {
 // Dir is the folder that holds the workflow files.
 func (f *Folder) Dir() string { return filepath.Join(f.Data, "workflows") }
 
+// SecretNames returns the names of secrets this folder knows (never values).
+func (f *Folder) SecretNames() []string {
+	if f.Secrets == nil {
+		return nil
+	}
+	return f.Secrets.Names()
+}
+
 // Workflows loads and validates every workflow file, sorted by slug. A
 // missing folder holds no workflows.
 func (f *Folder) Workflows() ([]File, error) {

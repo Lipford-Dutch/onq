@@ -108,6 +108,15 @@ func sameStore(a, b secrets.Store) bool {
 func (s *Served) String(text string) string { return s.redactor().String(text) }
 func (s *Served) Value(v any) any           { return s.redactor().Value(v) }
 
+// SecretNames returns the names of secrets serve currently knows (never values).
+func (s *Served) SecretNames() []string {
+	sec := s.Service.Secrets()
+	if sec == nil {
+		return nil
+	}
+	return sec.Names()
+}
+
 func (s *Served) files() *wfiles.Store {
 	s.mu.Lock()
 	defer s.mu.Unlock()

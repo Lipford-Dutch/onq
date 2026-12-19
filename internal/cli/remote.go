@@ -19,6 +19,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v4"
 
+	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
@@ -346,13 +347,46 @@ func (c *Context) remoteRun(rc *remoteClient, slug string, payload any, wait boo
 	return exit.OK
 }
 
-func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int) int {
+func (c *Context) remoteDryRun(rc *remoteClient, slug string, payload any) int {
+	reqBody := map[string]any{"payload": payload}
+	resp, data, err := rc.do(context.Background(), http.MethodPost, "/api/v1/workflows/"+url.PathEscape(slug)+"/dry-run", reqBody, nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return c.remoteErr(resp, data, err)
+	}
+	var res engine.DryRunResult
+	if err := json.Unmarshal(data, &res); err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Error
+	}
+	printDryRun(c, &res)
+	if len(res.Errors) > 0 {
+		return exit.RunFailed
+	}
+	return exit.OK
+}
+
+func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from, to, status string, before int64) int {
 	q := url.Values{}
 	if wf != "" {
 		q.Set("workflow", wf)
 	}
 	if limit > 0 {
 		q.Set("limit", fmt.Sprint(limit))
+	}
+	if query != "" {
+		q.Set("q", query)
+	}
+	if from != "" {
+		q.Set("from", from)
+	}
+	if to != "" {
+		q.Set("to", to)
+	}
+	if status != "" {
+		q.Set("status", status)
+	}
+	if before > 0 {
+		q.Set("before", fmt.Sprint(before))
 	}
 	path := "/api/v1/runs"
 	if len(q) > 0 {

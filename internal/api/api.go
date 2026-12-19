@@ -90,6 +90,7 @@ func (h *Handler) registerRoutes() {
 	h.mux.Handle("PUT /api/v1/workflows/{slug}", h.require(tokens.ScopeEdit, h.handlePutWorkflow))
 	h.mux.Handle("DELETE /api/v1/workflows/{slug}", h.require(tokens.ScopeEdit, h.handleDeleteWorkflow))
 	h.mux.Handle("POST /api/v1/workflows/{slug}/validate", h.require(tokens.ScopeRead, h.handleValidateWorkflow))
+	h.mux.Handle("POST /api/v1/workflows/{slug}/dry-run", h.require(tokens.ScopeRead, h.handleDryRunWorkflow))
 	h.mux.Handle("POST /api/v1/workflows/{slug}/run", h.require(tokens.ScopeRun, h.handleRunWorkflow))
 	h.mux.Handle("POST /api/v1/workflows/{slug}/runs", h.require(tokens.ScopeRun, h.handleRunWorkflow))
 	h.mux.Handle("POST /api/v1/workflows/{slug}/pause", h.require(tokens.ScopeEdit, h.handlePauseWorkflow))

@@ -75,13 +75,33 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p token
 		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid cursor", err.Error(), nil)
 		return
 	}
+	after, err := parseCursorInt64(q.Get("after"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid after cursor", err.Error(), nil)
+		return
+	}
+	from, err := store.ParseFrom(q.Get("from"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid from date", err.Error(), nil)
+		return
+	}
+	to, toExclusive, err := store.ParseTo(q.Get("to"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid to date", err.Error(), nil)
+		return
+	}
 	limit := parseLimit(r, 20, 100)
 	runs, err := h.opts.DB.List(store.Filter{
-		Workflow: wf,
-		Status:   status,
-		FiredBy:  q.Get("fired_by"),
-		Before:   before,
-		Limit:    limit + 1,
+		Workflow:    wf,
+		Status:      status,
+		FiredBy:     q.Get("fired_by"),
+		Query:       q.Get("q"),
+		From:        from,
+		To:          to,
+		ToExclusive: toExclusive,
+		Before:      before,
+		After:       after,
+		Limit:       limit + 1,
 	})
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to list runs", err.Error(), nil)

@@ -38,6 +38,37 @@
 
 <div class="{{if .WF.Active}}workflow-grid{{else}}workflow-main{{end}}">
   <div class="workflow-main">
+    {{- if .DryRun}}
+    <section class="section" id="dry-run-preview">
+      <h2>Dry-run preview</h2>
+      <p class="hint">No steps were executed and no run was recorded. Secret values are redacted.</p>
+      {{- if .DryRun.Errors}}
+      <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>Expression errors found during dry run:</p><ul>{{- range .DryRun.Errors}}<li>{{.}}</li>{{- end}}</ul></div></div>
+      {{- end}}
+      <ol class="steps">
+        {{- range .DryRun.Steps}}
+        <li class="step">
+          <div class="step__head">
+            <span class="status status--{{.BadgeClass}}">{{icon (statusIcon .BadgeClass)}}{{.BadgeLabel}}</span>
+            <span class="step__name">{{.Name}}</span>
+            <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
+            {{- if .Phase}}<span class="step__cond data">{{.Phase}}</span>{{end}}
+            {{- if .If}}<span class="step__cond data">if {{.If}} → {{.IfStatus}}</span>{{end}}
+            {{- if .ForEachCount}}<span class="step__cond data">for_each: {{.ForEachCount}} item(s)</span>{{end}}
+          </div>
+          {{- if .IfError}}<p class="field-error">if: {{.IfError}}</p>{{end}}
+          {{- if .ForEachError}}<p class="field-error">for_each: {{.ForEachError}}</p>{{end}}
+          {{- range .ConfigErrors}}<p class="field-error">{{.}}</p>{{end}}
+          {{- range .Unresolved}}<p class="hint">Unresolved (depends on prior step output): {{.}}</p>{{end}}
+          {{- if .HasConfig}}
+          <div class="payload"><div class="payload__label">Resolved config</div>{{template "payload" .Config}}</div>
+          {{- end}}
+        </li>
+        {{- end}}
+      </ol>
+    </section>
+    {{- end}}
+
     {{if .Steps}}
     <section class="section">
       <h2>Steps</h2>
@@ -111,6 +142,7 @@
         </div>
         <div class="actions">
           <button class="button button--primary" type="submit">{{icon "play"}}Run {{.WF.Slug}}</button>
+          <button class="button" type="submit" formaction="/workflows/{{.WF.Slug}}/dry-run">Dry run</button>
         </div>
       </form>
     </section>

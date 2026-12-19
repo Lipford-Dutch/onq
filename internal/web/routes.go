@@ -58,6 +58,7 @@ func (s *server) routes() []route {
 		{"/", viewer, s.notFound},
 
 		{"POST /workflows/{slug}/run", editor, s.fire},
+		{"POST /workflows/{slug}/dry-run", editor, s.dryRun},
 		{"POST /workflows/{slug}/toggle", editor, s.workflowToggle},
 		{"POST /runs/{id}/rerun", editor, s.rerun},
 		{"POST /runs/{id}/cancel", editor, s.cancelRun},

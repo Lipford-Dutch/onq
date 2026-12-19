@@ -371,12 +371,65 @@ func size(n int64) string {
 
 // Filter picks runs for List. Zero fields do not filter.
 type Filter struct {
-	Workflow string
-	Status   string
-	FiredBy  string
-	Before   int64 // only runs with a smaller id: the next page
-	Limit    int   // at most this many; 0 means 100
+	Workflow    string
+	Status      string
+	FiredBy     string
+	Query       string    // matches workflow, error, payload, or step name/kind/error
+	From        time.Time // inclusive lower bound on started
+	To          time.Time // upper bound on started (inclusive unless ToExclusive)
+	ToExclusive bool      // true when To was parsed from a YYYY-MM-DD date (next midnight UTC)
+	Before      int64     // only runs with a smaller id: the next page
+	After       int64     // only runs with a larger id
+	Limit       int       // at most this many; 0 means 100
 }
+
+// ParseFrom parses a from date/timestamp filter (YYYY-MM-DD or RFC3339).
+func ParseFrom(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, nil
+	}
+	if len(s) == len("2006-01-02") {
+		if t, err := time.Parse("2006-01-02", s); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("invalid from date %q; use YYYY-MM-DD or RFC3339 (e.g. 2026-12-01 or 2026-12-01T15:04:05Z)", raw)
+}
+
+// ParseTo parses a to date/timestamp filter (YYYY-MM-DD or RFC3339).
+// When given as a YYYY-MM-DD date, it returns the following midnight UTC with
+// exclusive=true so the entire day is included.
+func ParseTo(raw string) (t time.Time, exclusive bool, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false, nil
+	}
+	if len(s) == len("2006-01-02") {
+		if d, err := time.Parse("2006-01-02", s); err == nil {
+			return d.UTC().AddDate(0, 0, 1), true, nil
+		}
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return ts.UTC(), false, nil
+	}
+	return time.Time{}, false, fmt.Errorf("invalid to date %q; use YYYY-MM-DD or RFC3339 (e.g. 2026-12-01 or 2026-12-01T15:04:05Z)", raw)
+}
+
+// escapeLike escapes SQLite LIKE wildcards (%, _, \) and wraps s for substring matching.
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return "%" + s + "%"
+}
+
+// startedNormSQL normalizes RFC3339Nano UTC timestamps stored in runs.started
+// to fixed-width 9-digit nanosecond precision so sub-second comparisons are exact.
+const startedNormSQL = `substr(started, 1, 19) || '.' || substr(CASE WHEN substr(started, 20, 1) = '.' THEN rtrim(substr(started, 21), 'Z') ELSE '' END || '000000000', 1, 9) || 'Z'`
 
 // Runs lists runs newest first, of one workflow or ("") of all, at most limit.
 func (d *DB) Runs(workflow string, limit int) ([]Run, error) {
@@ -404,9 +457,42 @@ func (d *DB) List(f Filter) ([]Run, error) {
 		q += ` AND fired_by = ?`
 		args = append(args, f.FiredBy)
 	}
+	if query := strings.TrimSpace(f.Query); query != "" {
+		pat := escapeLike(query)
+		q += ` AND (workflow LIKE ? ESCAPE '\' OR error LIKE ? ESCAPE '\' OR payload LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM step_results sr WHERE sr.run_id = runs.id AND (sr.step LIKE ? ESCAPE '\' OR sr.kind LIKE ? ESCAPE '\' OR sr.error LIKE ? ESCAPE '\')))`
+		args = append(args, pat, pat, pat, pat, pat, pat)
+	}
+	if !f.From.IsZero() {
+		fromUTC := f.From.UTC()
+		q += ` AND started >= ?`
+		args = append(args, fromUTC.Format("2006-01-02T15:04:05"))
+		if fromUTC.Nanosecond() > 0 {
+			q += ` AND (` + startedNormSQL + `) >= ?`
+			args = append(args, fromUTC.Format("2006-01-02T15:04:05.000000000Z"))
+		}
+	}
+	if !f.To.IsZero() {
+		toUTC := f.To.UTC()
+		if f.ToExclusive {
+			if toUTC.Nanosecond() == 0 {
+				q += ` AND started < ?`
+				args = append(args, toUTC.Format("2006-01-02T15:04:05"))
+			} else {
+				q += ` AND started < ? AND (` + startedNormSQL + `) < ?`
+				args = append(args, toUTC.Truncate(time.Second).Add(time.Second).Format("2006-01-02T15:04:05"), toUTC.Format("2006-01-02T15:04:05.000000000Z"))
+			}
+		} else {
+			q += ` AND started < ? AND (` + startedNormSQL + `) <= ?`
+			args = append(args, toUTC.Truncate(time.Second).Add(time.Second).Format("2006-01-02T15:04:05"), toUTC.Format("2006-01-02T15:04:05.000000000Z"))
+		}
+	}
 	if f.Before > 0 {
 		q += ` AND id < ?`
 		args = append(args, f.Before)
+	}
+	if f.After > 0 {
+		q += ` AND id > ?`
+		args = append(args, f.After)
 	}
 	if f.Limit <= 0 {
 		f.Limit = 100

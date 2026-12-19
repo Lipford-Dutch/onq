@@ -481,7 +481,7 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
 .field-error { color: var(--failed); font: 400 12px/18px var(--font-mono); overflow-wrap: anywhere; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .filters__form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 100%; min-width: 0; }
-.filters__form select { max-width: 100%; min-width: 0; }
+.filters__form select, .filters__form input { max-width: 100%; min-width: 0; }
 .segmented {
   display: inline-flex; align-items: center;
   max-width: 100%;

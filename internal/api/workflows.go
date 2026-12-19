@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
@@ -262,6 +263,48 @@ func (h *Handler) setWorkflowEnabled(w http.ResponseWriter, r *http.Request, p t
 		"enabled": enable,
 		"hash":    saved.Hash,
 	})
+}
+
+func (h *Handler) handleDryRunWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
+	slug := r.PathValue("slug")
+	if !p.AllowsWorkflow(slug) {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, slug), nil)
+		return
+	}
+	var body struct {
+		Payload any `json:"payload"`
+	}
+	if err := h.decodeBody(r, &body); err != nil {
+		writeProblem(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON", err.Error(), nil)
+		return
+	}
+	payload, err := normalizePayload(body.Payload)
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "INVALID_PAYLOAD", "Invalid payload", err.Error(), nil)
+		return
+	}
+
+	var target *workflow.Workflow
+	for _, l := range h.opts.Service.Loaded() {
+		if workflow.Slug(l.File) == slug {
+			if l.Workflow == nil {
+				writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Workflow is invalid", strings.Join(l.Invalid, "\n"), l.Invalid)
+				return
+			}
+			target = l.Workflow
+			break
+		}
+	}
+	if target == nil {
+		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Workflow not found", fmt.Sprintf("no workflow %q", slug), nil)
+		return
+	}
+
+	res := engine.DryRun(r.Context(), target, payload, engine.DryRunOptions{
+		Secrets:  h.opts.Service.Secrets(),
+		Redactor: h.redactor(),
+	})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {

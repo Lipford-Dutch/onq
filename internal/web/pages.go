@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -450,6 +451,43 @@ func (s *server) stepSummary(st *workflow.Step) (summary, cond string) {
 	return s.clean(raw), cond
 }
 
+type dryRunStepView struct {
+	Name         string
+	Kind         string
+	Phase        string
+	If           string
+	IfStatus     string
+	IfError      string
+	WouldRun     string
+	BadgeClass   string
+	BadgeLabel   string
+	Config       []seg
+	HasConfig    bool
+	ConfigErrors []string
+	Unresolved   []string
+	ForEachCount *int
+	ForEachError string
+}
+
+type dryRunView struct {
+	Steps  []dryRunStepView
+	Errors []string
+}
+
+type secretNamer interface {
+	SecretNames() []string
+}
+
+func (s *server) secretNames() []string {
+	if sn, ok := s.Workflows.(secretNamer); ok {
+		return sn.SecretNames()
+	}
+	if s.Settings.SecretNames != nil {
+		return s.Settings.SecretNames()
+	}
+	return nil
+}
+
 type workflowPage struct {
 	base
 	WF           wfRow
@@ -463,6 +501,7 @@ type workflowPage struct {
 	PayloadError string
 	WebhookURL   string
 	WebhookCurl  string
+	DryRun       *dryRunView
 }
 
 // findWorkflow returns the file with this slug, or false.
@@ -481,7 +520,7 @@ func (s *server) findWorkflow(slug string) (File, bool, error) {
 
 // workflow is GET /workflows/<slug>.
 func (s *server) workflow(w http.ResponseWriter, r *http.Request) {
-	s.workflowPage(w, r, http.StatusOK, "", "")
+	s.workflowPage(w, r, http.StatusOK, "", "", nil)
 }
 
 // webhookURL builds the full external URL for a webhook path, respecting
@@ -521,7 +560,7 @@ func (s *server) webhookCurl(fullURL string, t workflow.Trigger) string {
 
 // workflowPage renders a workflow's page, with the firing form holding
 // payload and, after a bad one, why it was refused.
-func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, payload, payloadErr string) {
+func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, payload, payloadErr string, preview *dryRunView) {
 	slug := r.PathValue("slug")
 	f, ok, err := s.findWorkflow(slug)
 	if err != nil {
@@ -547,7 +586,7 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 	}
 	p := workflowPage{
 		base: s.base(w, r, "workflows"), WF: s.wfRow(f), CanEdit: s.mayEdit(r), Source: segments(s.clean(string(f.Source))),
-		Payload: s.clean(payload), PayloadError: s.clean(payloadErr),
+		Payload: s.clean(payload), PayloadError: s.clean(payloadErr), DryRun: preview,
 	}
 	if f.Active && f.Workflow.Trigger.Kind == workflow.Webhook && f.Workflow.Trigger.Path != "" {
 		p.WebhookURL = s.clean(s.webhookURL(r, f.Workflow.Trigger.Path))
@@ -575,12 +614,97 @@ func (s *server) fire(w http.ResponseWriter, r *http.Request) {
 	if text != "" {
 		v, err := steps.DecodeJSON(strings.NewReader(text))
 		if err != nil {
-			s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error())
+			s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error(), nil)
 			return
 		}
 		payload = v
 	}
 	s.start(w, r, r.PathValue("slug"), payload, 0)
+}
+
+// dryRun is POST /workflows/<slug>/dry-run: preview expressions and step
+// conditions inline without executing any step or recording a run.
+func (s *server) dryRun(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	text := strings.TrimSpace(r.PostFormValue("payload"))
+	var payload any = map[string]any{}
+	if text != "" {
+		v, err := steps.DecodeJSON(strings.NewReader(text))
+		if err != nil {
+			s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error(), nil)
+			return
+		}
+		payload = v
+	}
+	f, ok, err := s.findWorkflow(slug)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if !ok {
+		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		return
+	}
+	if !f.Active || f.Workflow == nil {
+		var errs []string
+		for _, e := range f.Errors {
+			errs = append(errs, s.clean(e))
+		}
+		s.fail(w, r, http.StatusConflict, "Not previewed", fmt.Sprintf("The workflow %s does not validate, so it could not be previewed. Fix the file and try again:", slug), errs)
+		return
+	}
+	res := engine.DryRun(r.Context(), f.Workflow, payload, engine.DryRunOptions{
+		SecretNames: s.secretNames(),
+		Redactor:    s.Redactor,
+	})
+	view := &dryRunView{
+		Steps:  make([]dryRunStepView, 0, len(res.Steps)),
+		Errors: make([]string, 0, len(res.Errors)),
+	}
+	for _, e := range res.Errors {
+		view.Errors = append(view.Errors, s.clean(e))
+	}
+	for _, st := range res.Steps {
+		sv := dryRunStepView{
+			Name:         s.clean(st.Name),
+			Kind:         s.clean(st.Kind),
+			Phase:        s.clean(st.Phase),
+			If:           s.clean(st.If),
+			IfStatus:     st.IfStatus,
+			IfError:      s.clean(st.IfError),
+			WouldRun:     st.WouldRun,
+			BadgeClass:   out.OK,
+			BadgeLabel:   "would run",
+			ForEachCount: st.ForEachCount,
+			ForEachError: s.clean(st.ForEachError),
+		}
+		switch {
+		case st.IfStatus == engine.IfError || st.ForEachError != "" || len(st.ConfigErrors) > 0:
+			sv.BadgeClass = out.Failed
+			sv.BadgeLabel = "error"
+		case st.WouldRun == "no":
+			sv.BadgeClass = out.Skipped
+			sv.BadgeLabel = "skipped"
+		case st.WouldRun == "maybe":
+			sv.BadgeClass = out.Queued
+			sv.BadgeLabel = "maybe"
+		}
+		if st.Config != nil {
+			sv.HasConfig = true
+			sv.Config = s.pretty(st.Config)
+		}
+		for _, e := range st.ConfigErrors {
+			sv.ConfigErrors = append(sv.ConfigErrors, s.clean(e))
+		}
+		for _, u := range st.Unresolved {
+			sv.Unresolved = append(sv.Unresolved, s.clean(u))
+		}
+		view.Steps = append(view.Steps, sv)
+	}
+	if text == "" {
+		text = "{}"
+	}
+	s.workflowPage(w, r, http.StatusOK, text, "", view)
 }
 
 // start starts a run and sends the browser to it.
@@ -615,6 +739,7 @@ type runsPage struct {
 	StatusLinks      []filterLink
 	Slugs            []string
 	Status, Workflow string
+	Query, From, To  string
 	ClearHref        string
 	Runs             []runRow
 	RunsTable        runsTable
@@ -630,14 +755,33 @@ var statusLabels = map[string]string{
 	out.Skipped: "Skipped",
 }
 
-// runs is GET /runs: newest first, filtered by ?status= and ?workflow=,
-// paged by ?before=<id>.
+// runs is GET /runs: newest first, filtered by ?status=, ?workflow=, ?q=,
+// ?from=, ?to=, paged by ?before=<id>.
 func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := store.Filter{Workflow: q.Get("workflow"), Status: q.Get("status"), Limit: runsPerPage + 1}
+	query := strings.TrimSpace(q.Get("q"))
+	fromRaw := strings.TrimSpace(q.Get("from"))
+	toRaw := strings.TrimSpace(q.Get("to"))
+	f := store.Filter{Workflow: q.Get("workflow"), Status: q.Get("status"), Query: query, Limit: runsPerPage + 1}
 	if f.Status != "" && status(f.Status) != f.Status {
 		s.fail(w, r, http.StatusBadRequest, "Bad filter", fmt.Sprintf("%q is not a run status; a run is running, ok, failed or skipped.", f.Status), nil)
 		return
+	}
+	if fromRaw != "" {
+		from, err := store.ParseFrom(fromRaw)
+		if err != nil {
+			s.fail(w, r, http.StatusBadRequest, "Bad filter", err.Error(), nil)
+			return
+		}
+		f.From = from
+	}
+	if toRaw != "" {
+		to, toExclusive, err := store.ParseTo(toRaw)
+		if err != nil {
+			s.fail(w, r, http.StatusBadRequest, "Bad filter", err.Error(), nil)
+			return
+		}
+		f.To, f.ToExclusive = to, toExclusive
 	}
 	if b := q.Get("before"); b != "" {
 		n, err := strconv.ParseInt(b, 10, 64)
@@ -657,7 +801,15 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	p := runsPage{base: s.base(w, r, "runs"), Statuses: statuses, Status: f.Status, Workflow: s.clean(f.Workflow)}
+	p := runsPage{
+		base:     s.base(w, r, "runs"),
+		Statuses: statuses,
+		Status:   f.Status,
+		Workflow: s.clean(f.Workflow),
+		Query:    s.clean(query),
+		From:     s.clean(fromRaw),
+		To:       s.clean(toRaw),
+	}
 	known := false
 	for _, file := range files {
 		p.Slugs = append(p.Slugs, s.clean(file.Workflow.Slug))
@@ -666,14 +818,27 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 	if f.Workflow != "" && !known {
 		p.Slugs = append(p.Slugs, p.Workflow) // a workflow whose file is gone still has history
 	}
-	link := func(before int64) string {
+	baseValues := func(st string) url.Values {
 		v := url.Values{}
-		if f.Status != "" {
-			v.Set("status", f.Status)
+		if st != "" {
+			v.Set("status", st)
 		}
 		if p.Workflow != "" {
 			v.Set("workflow", p.Workflow)
 		}
+		if query != "" {
+			v.Set("q", query)
+		}
+		if fromRaw != "" {
+			v.Set("from", fromRaw)
+		}
+		if toRaw != "" {
+			v.Set("to", toRaw)
+		}
+		return v
+	}
+	link := func(before int64) string {
+		v := baseValues(f.Status)
 		if before > 0 {
 			v.Set("before", strconv.FormatInt(before, 10))
 		}
@@ -683,13 +848,7 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		return "/runs?" + v.Encode()
 	}
 	statusHref := func(st string) string {
-		v := url.Values{}
-		if st != "" {
-			v.Set("status", st)
-		}
-		if p.Workflow != "" {
-			v.Set("workflow", p.Workflow)
-		}
+		v := baseValues(st)
 		if len(v) == 0 {
 			return "/runs"
 		}
@@ -699,7 +858,7 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 	for _, st := range statuses {
 		p.StatusLinks = append(p.StatusLinks, filterLink{Label: statusLabels[st], Href: statusHref(st), Active: f.Status == st})
 	}
-	if f.Status != "" || f.Workflow != "" {
+	if f.Status != "" || f.Workflow != "" || query != "" || fromRaw != "" || toRaw != "" {
 		p.ClearHref = "/runs"
 	}
 	if len(runs) > runsPerPage {

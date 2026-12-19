@@ -702,10 +702,131 @@ func (v Vars) activation() interpreter.Activation {
 	return varsActivation{m: act}
 }
 
+// ErrStepUnresolved indicates an expression could not be evaluated because
+// it depends on a prior step's runtime output.
+var ErrStepUnresolved = errors.New("step output unavailable")
+
+type unresolvedStepError struct {
+	msg string
+}
+
+func (e unresolvedStepError) Error() string { return e.msg }
+func (e unresolvedStepError) Unwrap() error { return ErrStepUnresolved }
+
 // Resolve returns n with every expression replaced by its value: maps,
 // lists and scalars as plain Go values.
 func Resolve(ctx context.Context, n *steps.Node, v Vars) (any, error) {
 	return resolve(ctx, n, v.activation())
+}
+
+// ResolvePartial resolves as many expressions in n as possible for dry-run
+// previews. Expressions that depend on a prior step's runtime output are kept
+// in placeholder form and recorded in unresolved; other expression errors are
+// recorded in errs without aborting sibling fields.
+func ResolvePartial(ctx context.Context, n *steps.Node, v Vars) (val any, unresolved []string, errs []string) {
+	return resolvePartial(ctx, n, v.activation(), "")
+}
+
+func resolvePartial(ctx context.Context, n *steps.Node, act interpreter.Activation, prefix string) (any, []string, []string) {
+	if n == nil {
+		return nil, nil, nil
+	}
+	switch n.Kind {
+	case steps.MapNode:
+		out := make(map[string]any, len(n.Keys))
+		var unres, errs []string
+		for _, k := range n.Keys {
+			childPrefix := k
+			if prefix != "" {
+				childPrefix = prefix + "." + k
+			}
+			v, u, e := resolvePartial(ctx, n.Map[k], act, childPrefix)
+			out[k] = v
+			unres = append(unres, u...)
+			errs = append(errs, e...)
+		}
+		return out, unres, errs
+	case steps.ListNode:
+		out := make([]any, len(n.List))
+		var unres, errs []string
+		for i, item := range n.List {
+			childPrefix := fmt.Sprintf("%s[%d]", prefix, i)
+			v, u, e := resolvePartial(ctx, item, act, childPrefix)
+			out[i] = v
+			unres = append(unres, u...)
+			errs = append(errs, e...)
+		}
+		return out, unres, errs
+	}
+	t, ok := n.Expr.(*Template)
+	if !ok {
+		return n.Value, nil, nil
+	}
+	v, unres, errs := t.evalPartial(ctx, act, n.Value)
+	if prefix != "" {
+		for i, s := range unres {
+			unres[i] = prefix + ": " + s
+		}
+		for i, s := range errs {
+			errs[i] = prefix + ": " + s
+		}
+	}
+	return v, unres, errs
+}
+
+func (t *Template) evalPartial(ctx context.Context, act interpreter.Activation, raw any) (any, []string, []string) {
+	if t.whole {
+		p := t.parts[0]
+		if p.prg == nil {
+			return p.text, nil, nil
+		}
+		val, _, err := p.prg.ContextEval(ctx, act)
+		if err != nil {
+			e := evalError(p.src, err)
+			if errors.Is(e, ErrStepUnresolved) {
+				return "${" + p.src + "}", []string{e.Error()}, nil
+			}
+			return raw, nil, []string{e.Error()}
+		}
+		v, err := native(val)
+		if err != nil {
+			return raw, nil, []string{fmt.Sprintf("${%s}: %v", p.src, err)}
+		}
+		return v, nil, nil
+	}
+	var b strings.Builder
+	var unres, errs []string
+	for _, p := range t.parts {
+		if p.prg == nil {
+			b.WriteString(p.text)
+			continue
+		}
+		val, _, err := p.prg.ContextEval(ctx, act)
+		if err != nil {
+			e := evalError(p.src, err)
+			b.WriteString("${" + p.src + "}")
+			if errors.Is(e, ErrStepUnresolved) {
+				unres = append(unres, e.Error())
+			} else {
+				errs = append(errs, e.Error())
+			}
+			continue
+		}
+		v, err := native(val)
+		if err != nil {
+			b.WriteString("${" + p.src + "}")
+			errs = append(errs, fmt.Sprintf("${%s}: %v", p.src, err))
+			continue
+		}
+		s, err := textOf(v)
+		if err != nil {
+			b.WriteString("${" + p.src + "}")
+			errs = append(errs, fmt.Sprintf("${%s} %v, but an expression inside text must give text, a number or true or false", p.src, err))
+			continue
+		}
+		b.WriteString(s)
+	}
+	return b.String(), unres, errs
 }
 
 func resolve(ctx context.Context, n *steps.Node, act interpreter.Activation) (any, error) {
@@ -770,7 +891,7 @@ var missingStep = regexp.MustCompile(`no such attribute\(s\): steps\.([a-z][a-z0
 func evalError(src string, err error) error {
 	msg := err.Error()
 	if m := missingStep.FindStringSubmatch(msg); m != nil {
-		return fmt.Errorf("${%s}: step %q did not run, so it has no output", src, m[1])
+		return unresolvedStepError{msg: fmt.Sprintf("${%s}: step %q did not run, so it has no output", src, m[1])}
 	}
 	if strings.Contains(msg, "cost limit exceeded") {
 		return fmt.Errorf("${%s}: the expression does too much work and was stopped", src)

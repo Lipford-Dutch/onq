@@ -75,11 +75,36 @@ func runRuns(c *Context) int {
 		return runPrune(c)
 	}
 	limit := 20
+	var query, fromRaw, toRaw, status string
+	var before int64
 	args, err := c.Parse("runs", func(fs *flag.FlagSet) {
 		fs.IntVar(&limit, "limit", limit, "show at most this many runs")
+		fs.StringVar(&query, "query", "", "search workflow, error, payload, or step summary")
+		fs.StringVar(&fromRaw, "from", "", "start date/time (YYYY-MM-DD or RFC3339, inclusive)")
+		fs.StringVar(&toRaw, "to", "", "end date/time (YYYY-MM-DD inclusive of full day, or RFC3339)")
+		fs.StringVar(&status, "status", "", "filter by status (queued, running, ok, failed, skipped)")
+		fs.Int64Var(&before, "before", 0, "show runs with id smaller than this")
 	})
-	if err != nil || len(args) > 1 || limit < 1 {
-		return usage(c, "runs [<workflow>] [--limit <n>] [--json]")
+	if err != nil || len(args) > 1 || limit < 1 || before < 0 {
+		return usage(c, "runs [<workflow>] [--limit <n>] [--query <text>] [--from <date>] [--to <date>] [--status <status>] [--before <id>] [--json]")
+	}
+	if status != "" {
+		switch status {
+		case out.Queued, out.Running, out.OK, out.Failed, out.Skipped:
+		default:
+			fmt.Fprintf(c.Env.Stderr, "onq: unknown status %q; use queued, running, ok, failed or skipped\n", status)
+			return exit.Usage
+		}
+	}
+	from, err := store.ParseFrom(fromRaw)
+	if err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Usage
+	}
+	to, toExclusive, err := store.ParseTo(toRaw)
+	if err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Usage
 	}
 	slug := ""
 	if len(args) == 1 {
@@ -88,14 +113,23 @@ func runRuns(c *Context) int {
 	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
 		return code
 	} else if isRemote {
-		return c.remoteRuns(rc, slug, limit)
+		return c.remoteRuns(rc, slug, limit, query, fromRaw, toRaw, status, before)
 	}
 	db, code := c.openHistory()
 	if code != exit.OK {
 		return code
 	}
 	defer db.Close()
-	runs, err := db.Runs(slug, limit)
+	runs, err := db.List(store.Filter{
+		Workflow:    slug,
+		Status:      status,
+		Query:       query,
+		From:        from,
+		To:          to,
+		ToExclusive: toExclusive,
+		Before:      before,
+		Limit:       limit,
+	})
 	if err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: history: %v\n", err)
 		return exit.Error
@@ -109,7 +143,9 @@ func runRuns(c *Context) int {
 		return exit.OK
 	}
 	if len(runs) == 0 {
-		if slug != "" {
+		if query != "" || fromRaw != "" || toRaw != "" || status != "" || before > 0 {
+			fmt.Fprintln(c.Env.Stdout, "No matching runs.")
+		} else if slug != "" {
 			fmt.Fprintf(c.Env.Stdout, "No runs of %s yet. Start one with: onq run %s\n", slug, slug)
 		} else {
 			fmt.Fprintln(c.Env.Stdout, "No runs yet. Start one with: onq run <workflow>")
