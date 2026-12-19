@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,7 +55,13 @@ func Parse(file string, src []byte, store secrets.Store) (*Workflow, []Error) {
 	if store == nil {
 		store = secrets.FromEnv(nil)
 	}
-	p := &parser{file: file, store: store, wf: &Workflow{File: file, Slug: Slug(file)}}
+	sum := sha256.Sum256(src)
+	p := &parser{file: file, store: store, wf: &Workflow{
+		File: file,
+		Slug: Slug(file),
+		YAML: string(src),
+		Hash: hex.EncodeToString(sum[:]),
+	}}
 	root, perrs := decodeYAML(src)
 	p.root = root
 	for _, e := range perrs {

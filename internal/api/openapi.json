@@ -62,6 +62,7 @@
         "properties": {
           "id": { "type": "integer" },
           "workflow": { "type": "string" },
+          "workflow_hash": { "type": "string" },
           "trigger": { "type": "string" },
           "status": { "type": "string" },
           "started": { "type": "string", "format": "date-time" },

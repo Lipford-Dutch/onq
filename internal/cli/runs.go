@@ -23,20 +23,21 @@ func utcTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // runSummary is one run in runs --json, and the head of show --json.
 type runSummary struct {
-	ID         int64   `json:"id"`
-	Workflow   string  `json:"workflow"`
-	Trigger    string  `json:"trigger"`
-	FiredBy    string  `json:"fired_by"` // the account that fired it in the web UI; "" otherwise
-	Status     string  `json:"status"`
-	Started    string  `json:"started"`
-	Finished   *string `json:"finished"`    // null while running
-	DurationMS *int64  `json:"duration_ms"` // null while running
-	Error      string  `json:"error"`
-	RerunOf    *int64  `json:"rerun_of"` // null unless a rerun
+	ID           int64   `json:"id"`
+	Workflow     string  `json:"workflow"`
+	WorkflowHash string  `json:"workflow_hash,omitempty"`
+	Trigger      string  `json:"trigger"`
+	FiredBy      string  `json:"fired_by"` // the account that fired it in the web UI; "" otherwise
+	Status       string  `json:"status"`
+	Started      string  `json:"started"`
+	Finished     *string `json:"finished"`    // null while running
+	DurationMS   *int64  `json:"duration_ms"` // null while running
+	Error        string  `json:"error"`
+	RerunOf      *int64  `json:"rerun_of"` // null unless a rerun
 }
 
 func summarize(r store.Run) runSummary {
-	s := runSummary{ID: r.ID, Workflow: r.Workflow, Trigger: r.Trigger, FiredBy: r.FiredBy, Status: r.Status, Started: utcTime(r.Started), Error: r.Error}
+	s := runSummary{ID: r.ID, Workflow: r.Workflow, WorkflowHash: r.WorkflowHash, Trigger: r.Trigger, FiredBy: r.FiredBy, Status: r.Status, Started: utcTime(r.Started), Error: r.Error}
 	if !r.Finished.IsZero() {
 		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
 		s.Finished, s.DurationMS = &f, &ms
@@ -156,8 +157,9 @@ type attemptJSON struct {
 // showJSON is show --json.
 type showJSON struct {
 	runSummary
-	Payload any           `json:"payload"`
-	Steps   []attemptJSON `json:"steps"`
+	WorkflowYAML string        `json:"workflow_yaml,omitempty"`
+	Payload      any           `json:"payload"`
+	Steps        []attemptJSON `json:"steps"`
 }
 
 // runID parses a run id argument.
@@ -207,7 +209,7 @@ func runShow(c *Context) int {
 		return code
 	}
 	if c.JSON {
-		j := showJSON{runSummary: summarize(*run), Payload: run.Payload, Steps: []attemptJSON{}}
+		j := showJSON{runSummary: summarize(*run), WorkflowYAML: run.WorkflowYAML, Payload: run.Payload, Steps: []attemptJSON{}}
 		for _, a := range run.Steps {
 			j.Steps = append(j.Steps, attemptJSON{
 				Name: a.Name, Kind: a.Kind, Status: a.Status, Attempt: a.Attempt, Attempts: a.Attempts, Stopped: a.Stopped,
@@ -225,6 +227,13 @@ func runShow(c *Context) int {
 		trigger += fmt.Sprintf(", rerun of run %d", run.RerunOf)
 	}
 	fmt.Fprintf(w, "trigger  %s\n", trigger)
+	if run.WorkflowHash != "" {
+		short := run.WorkflowHash
+		if len(short) > 12 {
+			short = short[:12]
+		}
+		fmt.Fprintf(w, "hash     %s\n", short)
+	}
 	fmt.Fprintf(w, "started  %s\n", out.Time(run.Started))
 	if !run.Finished.IsZero() {
 		fmt.Fprintf(w, "took     %s\n", out.Duration(run.Finished.Sub(run.Started)))

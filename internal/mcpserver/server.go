@@ -78,16 +78,17 @@ type RunResult struct {
 
 // RunSummary matches `onq runs --json`.
 type RunSummary struct {
-	ID         int64   `json:"id"`
-	Workflow   string  `json:"workflow"`
-	Trigger    string  `json:"trigger"`
-	Status     string  `json:"status"`
-	Started    string  `json:"started"`
-	Finished   *string `json:"finished"`
-	DurationMS *int64  `json:"duration_ms"`
-	Error      string  `json:"error"`
-	RerunOf    *int64  `json:"rerun_of"`
-	FiredBy    string  `json:"fired_by,omitempty"`
+	ID           int64   `json:"id"`
+	Workflow     string  `json:"workflow"`
+	WorkflowHash string  `json:"workflow_hash,omitempty"`
+	Trigger      string  `json:"trigger"`
+	Status       string  `json:"status"`
+	Started      string  `json:"started"`
+	Finished     *string `json:"finished"`
+	DurationMS   *int64  `json:"duration_ms"`
+	Error        string  `json:"error"`
+	RerunOf      *int64  `json:"rerun_of"`
+	FiredBy      string  `json:"fired_by,omitempty"`
 }
 
 // AttemptSummary matches one step attempt in `onq show --json`.
@@ -108,8 +109,9 @@ type AttemptSummary struct {
 // RunDetail matches `onq show --json`.
 type RunDetail struct {
 	RunSummary
-	Payload any              `json:"payload,omitempty"`
-	Steps   []AttemptSummary `json:"steps"`
+	WorkflowYAML string           `json:"workflow_yaml,omitempty"`
+	Payload      any              `json:"payload,omitempty"`
+	Steps        []AttemptSummary `json:"steps"`
 }
 
 // Tool input and output types.
@@ -1161,13 +1163,14 @@ func summarizeRun(r store.Run, red *secrets.Redactor) RunSummary {
 		errText = red.String(errText)
 	}
 	s := RunSummary{
-		ID:       r.ID,
-		Workflow: r.Workflow,
-		Trigger:  r.Trigger,
-		Status:   r.Status,
-		Started:  utcTime(r.Started),
-		Error:    errText,
-		FiredBy:  r.FiredBy,
+		ID:           r.ID,
+		Workflow:     r.Workflow,
+		WorkflowHash: r.WorkflowHash,
+		Trigger:      r.Trigger,
+		Status:       r.Status,
+		Started:      utcTime(r.Started),
+		Error:        errText,
+		FiredBy:      r.FiredBy,
 	}
 	if !r.Finished.IsZero() {
 		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
@@ -1180,9 +1183,14 @@ func summarizeRun(r store.Run, red *secrets.Redactor) RunSummary {
 }
 
 func detailRun(run *store.Run, red *secrets.Redactor, includeIO bool) RunDetail {
+	wfYAML := run.WorkflowYAML
+	if red != nil && wfYAML != "" {
+		wfYAML = red.String(wfYAML)
+	}
 	d := RunDetail{
-		RunSummary: summarizeRun(*run, red),
-		Steps:      make([]AttemptSummary, 0, len(run.Steps)),
+		RunSummary:   summarizeRun(*run, red),
+		WorkflowYAML: wfYAML,
+		Steps:        make([]AttemptSummary, 0, len(run.Steps)),
 	}
 	if includeIO {
 		payload := run.Payload
