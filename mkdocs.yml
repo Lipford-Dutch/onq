@@ -84,6 +84,7 @@ not_in_nav: |
 nav:
   - Home: index.md
   - Install: INSTALL.md
+  - Desktop app: DESKTOP.md
   - Workflows:
       - The workflow format: FORMAT.md
       - Examples: examples.md
