@@ -326,3 +326,36 @@ func TestEventsPollingAndSSE(t *testing.T) {
 		t.Fatalf("SSE did not receive run.finished: %s", buf.String())
 	}
 }
+
+func TestResumeAPI(t *testing.T) {
+	env := newTestEnv(t)
+	wf := `name: Resume
+on: {webhook: {path: /hooks/resume}}
+steps:
+  - name: first
+    command: {argv: [printf, paid]}
+  - name: finish
+    command: {argv: [test, "${steps.first.stdout}-${trigger.mode}", "=", paid-good]}
+`
+	if err := os.WriteFile(filepath.Join(env.dir, "workflows", "resume.yaml"), []byte(wf), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env.svc.Scan()
+	post := func(path, body string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/v1/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+env.adminToken)
+		w := httptest.NewRecorder()
+		env.handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	post("workflows/resume/run", `{"wait":true,"payload":{"mode":"bad"}}`, 200)
+	post("runs/1/rerun", `{"from_step":"unknown"}`, 422)
+	post("runs/1/rerun", `{"wait":true,"from_step":"finish","payload":{"mode":"good"}}`, 200)
+	run, err := env.db.Get(2)
+	if err != nil || run.Status != "ok" || run.RerunOf != 1 || run.Steps[0].Status != "reused" {
+		t.Fatalf("%+v %v", run, err)
+	}
+}

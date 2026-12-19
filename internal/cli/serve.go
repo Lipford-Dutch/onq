@@ -19,6 +19,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/mcpserver"
+	"github.com/Lipford-Dutch/onq/internal/notify"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
@@ -80,12 +81,18 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
 		return exit.Error
 	}
+	base, err := notify.With(context.Background(), cfg, sec)
+	if err != nil {
+		fmt.Fprintln(c.Env.Stderr, err)
+		return exit.Invalid
+	}
+	defer notify.Wait(base)
 	m := mcp.NewManager(cfg.MCPServers, sec)
 	defer m.Close()
 	log := triggers.NewLogger(c.Env.Stderr, secrets.NewRedactor(sec))
 	svc := triggers.New(triggers.Options{
 		Dir: filepath.Join(dir, workflowsDir), DB: db, MCP: m, Log: log,
-		Base:    steps.WithAgents(cfg.WithNetwork(context.Background()), cfg.Agents),
+		Base:    steps.WithAgents(base, cfg.Agents),
 		Secrets: sec, SecretsFile: c.secretsPath(), LoadSecrets: c.loadSecrets,
 		EngineClock: c.clock(), MaxRuns: cfg.Runs(), MaxQueue: cfg.Queue(),
 	})

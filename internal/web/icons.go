@@ -49,7 +49,7 @@ var markSVG = func() template.HTML {
 var (
 	triggerIcons = map[string]string{"schedule": "clock", "webhook": "webhook", "poll": "refresh-cw", "run": "repeat", "manual": "play", "mcp": "plug"}
 	kindIcons    = map[string]string{"http": "globe", "command": "terminal", "mcp": "plug", "agent": "user", "stop": "circle-stop"}
-	statusIcons  = map[string]string{"queued": "clock", "running": "loader", "ok": "circle-check", "failed": "circle-x", "skipped": "circle-slash"}
+	statusIcons  = map[string]string{"reused": "rotate-cw", "queued": "clock", "running": "loader", "ok": "circle-check", "failed": "circle-x", "skipped": "circle-slash"}
 )
 
 // iconFor picks a name from one of the maps above, or fallback.

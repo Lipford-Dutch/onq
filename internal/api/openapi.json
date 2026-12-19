@@ -240,7 +240,27 @@
     },
     "/runs/{id}/rerun": {
       "post": {
-        "summary": "Rerun a past run (supports wait, wait_timeout_ms, Idempotency-Key)",
+        "summary": "Re-run from the failed step, a named step or the beginning",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "Idempotency-Key", "in": "header", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "from_step": { "type": "string", "description": "First step to execute. Defaults to the failed step when available, otherwise the beginning." },
+                  "all": { "type": "boolean", "description": "Execute every step. Cannot be combined with from_step." },
+                  "payload": { "description": "Replacement trigger JSON. Omit to use the stored redacted payload." },
+                  "wait": { "type": "boolean" },
+                  "wait_timeout_ms": { "type": "integer" }
+                }
+              }
+            }
+          }
+        },
         "responses": { "200": { "description": "Completed" }, "202": { "description": "Accepted" } }
       }
     },

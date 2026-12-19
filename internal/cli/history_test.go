@@ -270,3 +270,55 @@ func TestSecretsCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestRerunResume(t *testing.T) {
+	skipWithoutShell(t)
+	dir := dataDir(t)
+	marker := filepath.Join(dir, "count")
+	wf := `name: Resume
+on: {webhook: {path: /hooks/resume}}
+steps:
+  - name: charge
+    command:
+      argv: [sh, -c, 'echo x >> "$1"; printf paid', sh, "` + marker + `"]
+  - name: optional
+    if: ${trigger.mode == "never"}
+    command: {argv: [echo, skipped]}
+  - name: finish
+    if: ${steps.charge.ran && !steps.optional.ran}
+    command:
+      argv: [sh, -c, 'test "$1" = paid-good', sh, "${steps.charge.stdout}-${trigger.mode}"]
+`
+	if err := os.WriteFile(filepath.Join(dir, "workflows", "resume.yaml"), []byte(wf), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "payload.json")
+	run := func(want int, args ...string) string {
+		t.Helper()
+		code, stdout, stderr := runEnv(t, nil, append([]string{"--data", dir}, args...)...)
+		if code != want {
+			t.Fatalf("%v: exit %d: %s %s", args, code, stdout, stderr)
+		}
+		return stdout
+	}
+	for _, mode := range []string{"bad", "good"} {
+		if err := os.WriteFile(path, []byte(`{"mode":"`+mode+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if mode == "bad" {
+			run(exit.RunFailed, "run", "resume", "--payload", path)
+		}
+	}
+	run(exit.Invalid, "rerun", "1", "--from", "missing")
+	run(exit.OK, "rerun", "1", "--payload", path)
+	got := run(exit.OK, "show", "2", "--json")
+	for _, v := range []string{`"rerun_of":1`, `"status":"reused"`, `"status":"skipped"`, `"paid-good"`} {
+		if !strings.Contains(got, v) {
+			t.Fatalf("missing %s in %s", v, got)
+		}
+	}
+	run(exit.OK, "rerun", "2", "--from", "finish")
+	if b, err := os.ReadFile(marker); err != nil || string(b) != "x\n" {
+		t.Fatalf("repeated charge: %q %v", b, err)
+	}
+}

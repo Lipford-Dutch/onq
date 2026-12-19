@@ -59,11 +59,9 @@ type File struct {
 // Runner starts runs.
 type Runner interface {
 	// Start starts a run of the workflow with this slug and returns its id
-	// once the run is stored; the run goes on in the background. rerunOf is
-	// the run it re-runs, or 0; firedBy is the account that fired it, or
-	// "". It returns *InvalidError for an invalid workflow and
+	// once the run is stored; the run goes on in the background. Meta identifies the source run and account. It returns *InvalidError for an invalid workflow and
 	// ErrNoWorkflow for one that does not exist.
-	Start(slug string, payload any, rerunOf int64, firedBy string) (int64, error)
+	Start(slug string, payload any, meta store.Meta) (int64, error)
 }
 
 // Canceller is an optional interface a Runner may implement to cancel a

@@ -474,8 +474,9 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 	return exit.OK
 }
 
-func (c *Context) remoteRerun(rc *remoteClient, id string) int {
-	resp, data, err := rc.do(context.Background(), http.MethodPost, "/api/v1/runs/"+url.PathEscape(id)+"/rerun", map[string]any{"wait": true, "wait_timeout_ms": 300000}, nil)
+func (c *Context) remoteRerun(rc *remoteClient, id string, body map[string]any) int {
+	body["wait"], body["wait_timeout_ms"] = true, 300000
+	resp, data, err := rc.do(context.Background(), http.MethodPost, "/api/v1/runs/"+url.PathEscape(id)+"/rerun", body, nil)
 	if err != nil || (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted) {
 		return c.remoteErr(resp, data, err)
 	}

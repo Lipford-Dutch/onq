@@ -11,6 +11,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/notify"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -103,6 +104,7 @@ func (c *Context) fire(wf *workflow.Workflow, payload any, sec secrets.Store, me
 		return code
 	}
 	defer m.Close()
+	defer notify.Wait(base)
 	ctx, stop := signal.NotifyContext(base, os.Interrupt)
 	defer stop()
 	if errs := workflow.Link(ctx, wf, false); len(errs) > 0 {
@@ -119,7 +121,7 @@ func (c *Context) fire(wf *workflow.Workflow, payload any, sec secrets.Store, me
 	defer db.Close()
 	red := secrets.NewRedactor(sec)
 	rec := db.Recorder(red, meta)
-	res := engine.Run(ctx, wf, payload, engine.Options{Secrets: sec, Recorder: rec, Clock: c.clock()})
+	res := engine.Run(ctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Secrets: sec, Recorder: rec, Clock: c.clock()})
 	printRun(c, res, red, meta.RerunOf)
 	if res.Status == out.Failed {
 		return exit.RunFailed

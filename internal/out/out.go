@@ -12,6 +12,7 @@ const (
 	Running = "running"
 	OK      = "ok"
 	Failed  = "failed"
+	Reused  = "reused"
 	Skipped = "skipped"
 )
 

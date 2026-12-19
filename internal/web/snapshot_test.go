@@ -34,7 +34,7 @@ steps:
 	s := newSite(t, fixtureSecrets, map[string]string{"snap-audit.yaml": origYAML})
 
 	// Run the workflow. It fails on fail_step; unreached_step is not reached.
-	id, err := s.folder.Start("snap-audit", map[string]any{}, 0, "")
+	id, err := s.folder.Start("snap-audit", map[string]any{}, store.Meta{Trigger: "manual"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

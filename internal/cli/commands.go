@@ -13,7 +13,7 @@ var specs = []spec{
 	{"run", "run <workflow> [--payload <file>]", "fire a workflow by hand"},
 	{"runs", "runs [<workflow>] [--limit <n>] | prune", "list runs, newest first, or delete old ones"},
 	{"show", "show <run-id> [--json]", "show one run and its steps"},
-	{"rerun", "rerun <run-id>", "run a run again with its stored payload"},
+	{"rerun", "rerun <run-id> [--from <step> | --all] [--payload <file>]", "resume a failed run or run again"},
 	{"cancel", "cancel <run-id>", "cancel a running or queued run (remote)"},
 	{"pause", "pause <workflow>", "pause a workflow (enabled: false)"},
 	{"resume", "resume <workflow>", "resume a paused workflow (enabled: true)"},

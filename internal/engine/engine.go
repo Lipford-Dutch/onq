@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/notify"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -56,6 +57,8 @@ type StepStarter interface {
 
 // Options are what a run needs besides the workflow and its payload.
 type Options struct {
+	FromStep string
+	Prior    []StepResult
 	Secrets  secrets.Store // nil: no secrets
 	Recorder Recorder      // nil: nothing is told
 	Clock    Clock         // nil: the real clock
@@ -121,6 +124,25 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		Started:      clock.Now(),
 	}
 	rec.RunStarted(res)
+	event := notify.Event{Type: "run.started", Workflow: wf.Slug, RunID: res.ID, Status: out.Running, Started: res.Started}
+	notify.Publish(ctx, store, event)
+	defer func() {
+		switch res.Status {
+		case out.Failed:
+			event.Type = "run.failed"
+		case out.OK:
+			event.Type = "run.succeeded"
+		default:
+			return
+		}
+		event.Status, event.Finished, event.Error = res.Status, &res.Finished, res.Error
+		notify.Publish(ctx, store, event)
+	}()
+	if err := ValidateResume(wf, opts.FromStep, opts.Prior); err != nil {
+		res.Status, res.Error, res.Finished = out.Failed, err.Error(), clock.Now()
+		rec.RunFinished(res)
+		return res
+	}
 
 	vars := workflow.Vars{
 		Trigger:     payload,
@@ -137,7 +159,23 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	}
 	worked, failed := false, false
 	failedStep := ""
-	for _, st := range wf.Steps {
+	resuming := opts.FromStep != ""
+	for i, st := range wf.Steps {
+		if st.Name == opts.FromStep {
+			resuming = false
+		}
+		if resuming {
+			p := opts.Prior[i]
+			sr := StepResult{Name: st.Name, Kind: st.Kind, Status: out.Skipped, Started: clock.Now()}
+			vars.StepRan[st.Name] = p.Status != out.Skipped
+			if vars.StepRan[st.Name] {
+				sr.Status, sr.Output = out.Reused, p.Output
+				vars.Steps[st.Name] = p.Output
+			}
+			res.Steps = append(res.Steps, sr)
+			rec.StepFinished(res, sr)
+			continue
+		}
 		sr := runStep(ctx, st, vars, clock, onStart, func(sr StepResult) {
 			res.Steps = append(res.Steps, sr)
 			rec.StepFinished(res, sr)
@@ -153,6 +191,7 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		if sr.Status == out.Failed {
 			failed = true
 			failedStep = sr.Name
+			event.FailedStep = sr.Name
 			res.Error = fmt.Sprintf("step %q: %s", sr.Name, sr.Error)
 			break
 		}

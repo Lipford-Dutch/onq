@@ -117,9 +117,12 @@ func (s *server) tableRow(r store.Run) runRow {
 	return row
 }
 
-// status keeps a status word to the four there are, so the pill's class
+// status keeps the word to a known run or step status, so the pill's class
 // and word always agree.
 func status(word string) string {
+	if word == out.Reused {
+		return word
+	}
 	for _, s := range statuses {
 		if word == s {
 			return s
@@ -619,7 +622,7 @@ func (s *server) fire(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = v
 	}
-	s.start(w, r, r.PathValue("slug"), payload, 0)
+	s.start(w, r, r.PathValue("slug"), payload, store.Meta{})
 }
 
 // dryRun is POST /workflows/<slug>/dry-run: preview expressions and step
@@ -708,8 +711,9 @@ func (s *server) dryRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // start starts a run and sends the browser to it.
-func (s *server) start(w http.ResponseWriter, r *http.Request, slug string, payload any, rerunOf int64) {
-	id, err := s.Runner.Start(slug, payload, rerunOf, s.who(r).account)
+func (s *server) start(w http.ResponseWriter, r *http.Request, slug string, payload any, meta store.Meta) {
+	meta.Trigger, meta.FiredBy = "manual", s.who(r).account
+	id, err := s.Runner.Start(slug, payload, meta)
 	var invalid *InvalidError
 	switch {
 	case errors.As(err, &invalid):
@@ -892,6 +896,7 @@ type stepView struct {
 }
 
 type runPage struct {
+	FailedStep, EditPayload string
 	base
 	Run            runRow
 	Error          string
@@ -922,7 +927,7 @@ func isEmptyPayload(v any) bool {
 
 func (s *server) attempt(a store.Attempt) attemptView {
 	v := attemptView{Status: status(a.Status), Error: s.clean(a.Error), HasInput: a.Input != nil, HasOutput: a.Output != nil}
-	if a.Status != out.Skipped {
+	if a.Status != out.Skipped && a.Status != out.Reused {
 		v.Took = out.Duration(a.Duration)
 	}
 	if a.Attempts > 1 {
@@ -1027,6 +1032,11 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.clean(run.Error),
 		Payload: s.pretty(run.Payload), EmptyPayload: isEmptyPayload(run.Payload),
 	}
+	if run.Status == out.Failed {
+		p.FailedStep = run.Rerun("", false).FromStep
+		b, _ := json.MarshalIndent(s.Redactor.Value(run.Payload), "", "  ")
+		p.EditPayload = string(b)
+	}
 	if run.WorkflowHash != "" {
 		p.WorkflowHash = s.clean(run.WorkflowHash)
 		p.ShortHash = p.WorkflowHash
@@ -1072,12 +1082,19 @@ func (s *server) cancelRun(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/runs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 }
 
-// rerun is POST /runs/<id>/rerun: a new run of the same workflow with the
-// stored payload, as onq rerun does.
+// rerun starts a new run using stored or edited trigger JSON.
 func (s *server) rerun(w http.ResponseWriter, r *http.Request) {
 	run, ok := s.getRun(w, r)
 	if !ok {
 		return
 	}
-	s.start(w, r, run.Workflow, run.Payload, run.ID)
+	if text := strings.TrimSpace(r.PostFormValue("payload")); text != "" {
+		v, err := steps.DecodeJSON(strings.NewReader(text))
+		if err != nil || !json.Valid([]byte(text)) {
+			s.fail(w, r, http.StatusBadRequest, "Not started", "The payload is not valid JSON.", nil)
+			return
+		}
+		run.Payload = v
+	}
+	s.start(w, r, run.Workflow, run.Payload, run.Rerun(r.PostFormValue("from_step"), r.PostFormValue("all") == "true"))
 }

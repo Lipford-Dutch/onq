@@ -10,6 +10,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/notify"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -66,6 +67,7 @@ type busy struct {
 
 // firing is one run that has fired and is stored as running.
 type firing struct {
+	meta      store.Meta
 	wf        *workflow.Workflow
 	kind      string
 	payload   any
@@ -199,7 +201,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		if err != nil {
 			return Fired{}, err
 		}
-		f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
+		f := &firing{meta: meta, wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
 		b.queue = append(b.queue, f)
 		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
 		return Fired{ID: id, Status: Queued}, nil
@@ -208,7 +210,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 	if err != nil {
 		return Fired{}, err
 	}
-	f := &firing{wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
+	f := &firing{meta: meta, wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
 	b.active++
 	r.start(f)
 	return Fired{ID: id, Status: out.Running}, nil
@@ -286,7 +288,7 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 	if f.responder != nil {
 		execCtx = steps.WithResponder(execCtx, f.responder)
 	}
-	res := engine.Run(execCtx, f.wf, f.payload, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
+	res := engine.Run(execCtx, f.wf, f.payload, engine.Options{FromStep: f.meta.FromStep, Prior: f.meta.Prior, Secrets: sec, Recorder: f.rec, Clock: r.clock})
 	if f.responder != nil {
 		f.responder.Finish(res)
 	}
@@ -353,6 +355,7 @@ func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) 
 		}
 		engine.RunOnFailure(failCtx, f.wf, res, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
 	}
+	notify.Publish(r.ctx, sec, notify.Event{Type: "run.failed", Workflow: f.wf.Slug, RunID: f.id, Status: out.Failed, Error: reason, Started: now, Finished: &now})
 	if err := f.rec.Abandon(now, reason); err != nil {
 		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
 	}
