@@ -22,6 +22,7 @@ const FileName = "config.yaml"
 
 // Config is config.yaml. Later milestones add sections.
 type Config struct {
+	Network    Network              `yaml:"network"`
 	MCPServers map[string]MCPServer `yaml:"mcp_servers"` // M4: the MCP servers steps may call
 	Agents     map[string]Agent     `yaml:"agents"`      // the agents agent steps may ask
 
@@ -86,8 +87,20 @@ func Load(dir string) (Config, error) {
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return c, fmt.Errorf("%s: %v", FileName, err)
 	}
+	if err := c.Network.validate(); err != nil {
+		return c, fmt.Errorf("%s: %v", FileName, err)
+	}
 	if err := checkMCPServers(c.MCPServers); err != nil {
 		return c, fmt.Errorf("%s: %v", FileName, err)
+	}
+	if len(c.MCPServers) > 0 {
+		tr := c.Network.client().Transport
+		for name, s := range c.MCPServers {
+			if s.URL != "" {
+				s.transport = tr
+				c.MCPServers[name] = s
+			}
+		}
 	}
 	if err := checkAgents(c.Agents); err != nil {
 		return c, fmt.Errorf("%s: %v", FileName, err)

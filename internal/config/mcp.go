@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -13,6 +14,7 @@ import (
 // over stdio (Command), or a streamable HTTP endpoint (URL). Every value may
 // refer to a secret as ${secrets.<name>}.
 type MCPServer struct {
+	transport    http.RoundTripper
 	Command      []string          `yaml:"command"`       // stdio: the program and its arguments
 	Env          map[string]string `yaml:"env"`           // stdio: added to the environment
 	Dir          string            `yaml:"dir"`           // stdio: working directory

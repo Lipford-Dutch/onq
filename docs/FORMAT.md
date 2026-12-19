@@ -730,8 +730,12 @@ onq serve [--listen <addr>] [--stop-on-stdin-eof]   default: listen in config.ya
   With `--stop-on-stdin-eof`, closing standard input starts the same graceful
   shutdown. The desktop app closes its pipe on exit and allows 45 seconds
   before forcing the server to quit.
-- `GET /healthz` answers `{"ok":true,"version":"...","workflows":3,"invalid":0}`:
-  the workflows running and the files that do not validate.
+- `GET /healthz` reports `ok`, `version`, `status` and the counts `workflows`,
+  `paused`, `invalid` and `poll_errors`. The status is `degraded` while any
+  files are invalid or polls are failing, otherwise `ok`. See
+  [Monitoring](INSTALL.md#monitoring) for health checks and Prometheus metrics.
+- [Outbound connections](INSTALL.md#outbound-connections) follow the
+  `network` settings in `config.yaml`.
 - It logs one line per event on standard error, with the time in UTC, and
   never a secret or a request body:
 

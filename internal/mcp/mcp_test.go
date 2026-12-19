@@ -724,3 +724,19 @@ func TestCloseStopsRetiredServers(t *testing.T) {
 		t.Error("the call on the old server never returned")
 	}
 }
+
+func TestHTTPNetworkPolicy(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte("network: {allow_private: false}\nmcp_servers:\n  local:\n    url: http://localhost:8377/mcp\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(cfg.MCPServers, nil)
+	defer m.Close()
+	if _, err := m.Tools(t.Context(), "local"); err == nil || !strings.Contains(err.Error(), "network policy blocked") {
+		t.Fatalf("expected blocked MCP connection, got %v", err)
+	}
+}

@@ -33,7 +33,7 @@ const AgentTimeout = 5 * time.Minute
 // come from the run's context (WithAgents); secrets their settings name
 // come from the store the engine puts there.
 type Agent struct {
-	Client    *http.Client // nil: http.DefaultClient
+	Client    *http.Client // nil: use the configured network policy
 	MaxAnswer int          // a longer answer fails the step
 	MaxBody   int64        // a larger API response fails the step
 }
@@ -444,7 +444,7 @@ func (a *Agent) ask(ctx context.Context, name string, cfg config.Agent, opts ask
 	}
 	client := a.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = config.HTTPClient(ctx)
 	}
 	c := *client
 	c.CheckRedirect = redirectPolicy(sortedText(headers))

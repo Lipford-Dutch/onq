@@ -85,7 +85,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	log := triggers.NewLogger(c.Env.Stderr, secrets.NewRedactor(sec))
 	svc := triggers.New(triggers.Options{
 		Dir: filepath.Join(dir, workflowsDir), DB: db, MCP: m, Log: log,
-		Base:    steps.WithAgents(context.Background(), cfg.Agents),
+		Base:    steps.WithAgents(cfg.WithNetwork(context.Background()), cfg.Agents),
 		Secrets: sec, SecretsFile: c.secretsPath(), LoadSecrets: c.loadSecrets,
 		EngineClock: c.clock(), MaxRuns: cfg.Runs(), MaxQueue: cfg.Queue(),
 	})
@@ -138,7 +138,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		log.Log("users-empty", "note", "users.yaml has no accounts and web_password is retired; add an account with: onq users add <name>")
 	}
 	servedBackend := mcpserver.NewServedBackend(db, svc, cfg.MCPServers, func(ctx context.Context, _ secrets.Store) (context.Context, error) {
-		return steps.WithAgents(ctx, cfg.Agents), nil
+		return steps.WithAgents(cfg.WithNetwork(ctx), cfg.Agents), nil
 	})
 	servedBackend.SetMCP(m)
 	servedBackend.SetAgents(cfg.Agents)
@@ -333,6 +333,7 @@ func newMux(svc *triggers.Service, version string, ui, mcpHandler http.Handler, 
 	mux.Handle("/hooks/", svc.Hooks())
 	if apiHandler != nil {
 		mux.Handle("/api/v1/", apiHandler)
+		mux.Handle("GET /metrics", apiHandler.Metrics())
 		mux.HandleFunc("GET /llms.txt", apiHandler.HandleLLMsTxt)
 		mux.HandleFunc("GET /.well-known/onq.json", apiHandler.HandleWellKnown)
 	}
@@ -343,9 +344,14 @@ func newMux(svc *triggers.Service, version string, ui, mcpHandler http.Handler, 
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		h := svc.Health()
+		status := "ok"
+		if h.Invalid > 0 || h.PollErrors > 0 {
+			status = "degraded"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"ok":          true,
+			"status":      status,
 			"version":     version,
 			"workflows":   h.Workflows,
 			"paused":      h.Paused,

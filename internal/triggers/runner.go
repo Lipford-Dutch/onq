@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -46,12 +47,13 @@ type Runner struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu       sync.Mutex
-	sec      secrets.Store
-	busy     map[string]*busy // by workflow slug
-	cancels  map[int64]context.CancelFunc
-	onFinish func(wf *workflow.Workflow, kind string, res *engine.Result)
-	stopping bool
+	mu        sync.Mutex
+	completed map[string]uint64
+	sec       secrets.Store
+	busy      map[string]*busy // by workflow slug
+	cancels   map[int64]context.CancelFunc
+	onFinish  func(wf *workflow.Workflow, kind string, res *engine.Result)
+	stopping  bool
 }
 
 // busy is one workflow's runs: how many have started and not finished, and
@@ -98,7 +100,7 @@ func NewRunner(base context.Context, db *store.DB, m *mcp.Manager, sec secrets.S
 		base = context.Background()
 	}
 	ctx, cancel := context.WithCancel(mcp.WithManager(base, m))
-	return &Runner{db: db, mcp: m, log: log, clock: clock, slots: make(chan struct{}, maxRuns), queue: maxQueue,
+	return &Runner{completed: make(map[string]uint64), db: db, mcp: m, log: log, clock: clock, slots: make(chan struct{}, maxRuns), queue: maxQueue,
 		ctx: ctx, cancel: cancel, sec: sec, busy: map[string]*busy{}, cancels: map[int64]context.CancelFunc{}}
 }
 
@@ -188,6 +190,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		if kind == workflow.Webhook {
 			b.skipped++
 		}
+		r.completed[out.Skipped]++
 		r.log.Log("skipped", "workflow", wf.Slug, "trigger", kind, "run", id, "reason", reason)
 		return Fired{ID: id, Status: out.Skipped}, nil
 	}
@@ -300,6 +303,7 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 
 func (r *Runner) notifyFinished(wf *workflow.Workflow, kind string, res *engine.Result) {
 	r.mu.Lock()
+	r.completed[res.Status]++
 	fn := r.onFinish
 	r.mu.Unlock()
 	if fn != nil {
@@ -407,3 +411,11 @@ func (r *Runner) Kill() { r.cancel() }
 
 // Wait returns when every run has ended.
 func (r *Runner) Wait() { r.wg.Wait() }
+
+// Completed counts terminal results since this runner started, including
+// cancelled queued runs. History retention never decreases these counters.
+func (r *Runner) Completed() map[string]uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.completed)
+}

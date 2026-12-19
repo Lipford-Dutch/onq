@@ -337,13 +337,13 @@ func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload an
 			defer closeStep()
 		}
 	} else {
-		servers, err := f.mcpServers()
+		cfg, err := config.Load(f.dataDir)
 		if err != nil {
 			return RunResult{}, err
 		}
-		m := mcp.NewManager(servers, sec)
+		m := mcp.NewManager(cfg.MCPServers, sec)
 		defer m.Close()
-		rctx = mcp.WithManager(f.runCtx, m)
+		rctx = mcp.WithManager(cfg.WithNetwork(f.runCtx), m)
 	}
 	wf, errs := workflow.Parse(file.File, []byte(file.Text), sec)
 	errs = workflow.Merge(errs, workflow.Link(rctx, wf, false))

@@ -24,7 +24,7 @@ func (c *Context) loadStepContext(ctx context.Context, sec secrets.Store) (conte
 		return nil, nil, err
 	}
 	m := mcp.NewManager(cfg.MCPServers, sec)
-	return steps.WithAgents(mcp.WithManager(ctx, m), cfg.Agents), m, nil
+	return steps.WithAgents(mcp.WithManager(cfg.WithNetwork(ctx), m), cfg.Agents), m, nil
 }
 
 // stepContext loads config.yaml and returns ctx carrying what steps need
