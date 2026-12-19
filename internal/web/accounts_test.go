@@ -175,7 +175,7 @@ func TestRouteTable(t *testing.T) {
 		"GET /static/": public, "GET /login": public, "POST /login": public, "POST /logout": public,
 		"GET /{$}": viewer, "GET /workflows/{slug}": viewer, "GET /runs": viewer, "GET /runs/{id}": viewer,
 		"POST /theme": viewer, "GET /profile": viewer, "POST /profile": viewer, "POST /profile/password": viewer, "/": viewer,
-		"POST /workflows/{slug}/run": editor, "POST /workflows/{slug}/toggle": editor,
+		"POST /workflows/{slug}/run": editor, "POST /workflows/{slug}/dry-run": editor, "POST /workflows/{slug}/toggle": editor,
 		"POST /runs/{id}/rerun": editor, "POST /runs/{id}/cancel": editor,
 		"GET /new": editor, "POST /workflows": editor, "GET /workflows/{slug}/edit": editor,
 		"POST /workflows/{slug}/edit": editor, "GET /workflows/{slug}/delete": editor, "POST /workflows/{slug}/delete": editor,

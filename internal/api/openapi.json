@@ -85,6 +85,34 @@
           "data": {}
         }
       },
+      "DryRunStep": {
+        "type": "object",
+        "required": ["name", "kind", "if_status", "would_run"],
+        "properties": {
+          "name": { "type": "string" },
+          "kind": { "type": "string" },
+          "phase": { "type": "string" },
+          "if": { "type": "string" },
+          "if_status": { "type": "string", "enum": ["none", "true", "false", "unresolved", "error"] },
+          "if_error": { "type": "string" },
+          "would_run": { "type": "string", "enum": ["yes", "no", "maybe"] },
+          "config": {},
+          "config_errors": { "type": "array", "items": { "type": "string" } },
+          "unresolved": { "type": "array", "items": { "type": "string" } },
+          "for_each_count": { "type": "integer" },
+          "for_each_error": { "type": "string" }
+        }
+      },
+      "DryRunResult": {
+        "type": "object",
+        "required": ["workflow", "payload", "steps"],
+        "properties": {
+          "workflow": { "type": "string" },
+          "payload": {},
+          "steps": { "type": "array", "items": { "$ref": "#/components/schemas/DryRunStep" } },
+          "errors": { "type": "array", "items": { "type": "string" } }
+        }
+      },
       "Token": {
         "type": "object",
         "required": ["id", "name", "scopes", "created_at"],
@@ -157,6 +185,17 @@
         "responses": { "200": { "description": "Validation result" } }
       }
     },
+    "/workflows/{slug}/dry-run": {
+      "post": {
+        "summary": "Preview step conditions and resolved expressions without executing side effects or exposing secret values",
+        "responses": {
+          "200": { "description": "Dry-run preview" },
+          "400": { "description": "Invalid payload JSON" },
+          "404": { "description": "Workflow not found" },
+          "422": { "description": "Workflow validation failed" }
+        }
+      }
+    },
     "/workflows/{slug}/run": {
       "post": {
         "summary": "Run a workflow (supports wait, wait_timeout_ms, Idempotency-Key)",
@@ -177,8 +216,20 @@
     },
     "/runs": {
       "get": {
-        "summary": "List runs with keyset cursor pagination",
-        "responses": { "200": { "description": "Run list" } }
+        "summary": "List and search runs with date-range filters and keyset cursor pagination",
+        "parameters": [
+          { "name": "workflow", "in": "query", "schema": { "type": "string" }, "description": "Filter by workflow slug" },
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["queued", "running", "ok", "failed", "skipped"] } },
+          { "name": "fired_by", "in": "query", "schema": { "type": "string" } },
+          { "name": "q", "in": "query", "schema": { "type": "string" }, "description": "Search workflow slug, error text, payload, or step name/kind/error" },
+          { "name": "from", "in": "query", "schema": { "type": "string" }, "description": "Start date/time (YYYY-MM-DD or RFC3339, inclusive)" },
+          { "name": "to", "in": "query", "schema": { "type": "string" }, "description": "End date/time (YYYY-MM-DD inclusive of full day, or RFC3339)" },
+          { "name": "cursor", "in": "query", "schema": { "type": "integer" }, "description": "Keyset cursor (return runs with id < cursor)" },
+          { "name": "before", "in": "query", "schema": { "type": "integer" }, "description": "Alias for cursor" },
+          { "name": "after", "in": "query", "schema": { "type": "integer" }, "description": "Return runs with id > after" },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20, "maximum": 100 } }
+        ],
+        "responses": { "200": { "description": "Run list" }, "400": { "description": "Invalid filter or date" } }
       }
     },
     "/runs/{id}": {

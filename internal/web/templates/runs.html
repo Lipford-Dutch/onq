@@ -20,6 +20,12 @@
       <option value="{{.}}"{{if eq . $.Workflow}} selected{{end}}>{{.}}</option>
       {{- end}}
     </select>
+    <label class="visually-hidden" for="q">Search</label>
+    <input id="q" type="search" name="q" value="{{.Query}}" placeholder="Search workflow, error, payload…">
+    <label class="visually-hidden" for="from">From date</label>
+    <input id="from" type="date" name="from" value="{{.From}}" aria-label="From date">
+    <label class="visually-hidden" for="to">To date</label>
+    <input id="to" type="date" name="to" value="{{.To}}" aria-label="To date">
     <button class="button" type="submit">{{icon "search"}}Filter</button>
   </form>
   {{- if .ClearHref}}
@@ -29,7 +35,7 @@
 {{if .Runs}}
 {{template "runs-table" .RunsTable}}
 {{else}}
-<div class="table-wrap"><p class="empty">{{if or .Status .Workflow}}No runs match.{{else}}No runs yet. Start one from a workflow's page, or with <code>onq run &lt;workflow&gt;</code>.{{end}}</p></div>
+<div class="table-wrap"><p class="empty">{{if or .Status .Workflow .Query .From .To}}No runs match.{{else}}No runs yet. Start one from a workflow's page, or with <code>onq run &lt;workflow&gt;</code>.{{end}}</p></div>
 {{end}}
 {{if or .Newest .Older}}
 <nav class="pager" aria-label="Pages">

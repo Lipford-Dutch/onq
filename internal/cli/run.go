@@ -24,11 +24,13 @@ func init() { Register("run", runRun) }
 // run failed.
 func runRun(c *Context) int {
 	var payloadFile string
+	var dryRun bool
 	args, err := c.Parse("run", func(fs *flag.FlagSet) {
 		fs.StringVar(&payloadFile, "payload", "", "a JSON file to use as the trigger payload")
+		fs.BoolVar(&dryRun, "dry-run", false, "preview resolved expressions and conditions without executing steps")
 	})
 	if err != nil || len(args) != 1 {
-		return usage(c, "run <workflow> [--payload <file>]")
+		return usage(c, "run <workflow> [--payload <file>] [--dry-run]")
 	}
 	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
 		return code
@@ -46,6 +48,9 @@ func runRun(c *Context) int {
 				fmt.Fprintf(c.Env.Stderr, "onq: payload %s is not valid JSON: %v\n", payloadFile, err)
 				return exit.Error
 			}
+		}
+		if dryRun {
+			return c.remoteDryRun(rc, args[0], payload)
 		}
 		return c.remoteRun(rc, args[0], payload, true)
 	}
@@ -77,6 +82,14 @@ func runRun(c *Context) int {
 			fmt.Fprintf(c.Env.Stderr, "onq: payload %s is not valid JSON: %v\n", payloadFile, err)
 			return exit.Error
 		}
+	}
+	if dryRun {
+		res := engine.DryRun(context.Background(), wf, payload, engine.DryRunOptions{Secrets: sec})
+		printDryRun(c, res)
+		if len(res.Errors) > 0 {
+			return exit.RunFailed
+		}
+		return exit.OK
 	}
 	return c.fire(wf, payload, sec, store.Meta{Trigger: "manual"})
 }
@@ -222,4 +235,55 @@ func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width int
 
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+func printDryRun(c *Context, res *engine.DryRunResult) {
+	if c.JSON {
+		c.writeJSON(res)
+		return
+	}
+	w := c.Out().Writer()
+	fmt.Fprintf(w, "dry-run %s (no steps executed)\n", res.Workflow)
+	width := 0
+	for _, s := range res.Steps {
+		width = max(width, len(s.Name))
+	}
+	for _, s := range res.Steps {
+		label := "run"
+		switch {
+		case s.IfStatus == engine.IfError || s.ForEachError != "" || len(s.ConfigErrors) > 0:
+			label = "error"
+		case s.WouldRun == "no":
+			label = "skip"
+		case s.WouldRun == "maybe":
+			label = "maybe"
+		}
+		phase := ""
+		if s.Phase != "" {
+			phase = " [" + s.Phase + "]"
+		}
+		ifNote := ""
+		if s.If != "" {
+			ifNote = fmt.Sprintf("  if: %s -> %s", oneLine(s.If), s.IfStatus)
+		}
+		if s.ForEachCount != nil {
+			ifNote += fmt.Sprintf("  for_each: %d item(s)", *s.ForEachCount)
+		}
+		fmt.Fprintf(w, "%-5s  %-*s  (%s)%s%s\n", label, width, s.Name, s.Kind, phase, ifNote)
+		if s.Config != nil {
+			fmt.Fprintf(w, "       config      %s\n", brief(s.Config))
+		}
+		if s.IfError != "" {
+			fmt.Fprintf(w, "       error       if: %s\n", oneLine(s.IfError))
+		}
+		if s.ForEachError != "" {
+			fmt.Fprintf(w, "       error       for_each: %s\n", oneLine(s.ForEachError))
+		}
+		for _, e := range s.ConfigErrors {
+			fmt.Fprintf(w, "       error       %s\n", oneLine(e))
+		}
+		for _, u := range s.Unresolved {
+			fmt.Fprintf(w, "       unresolved  %s\n", oneLine(u))
+		}
+	}
 }

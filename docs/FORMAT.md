@@ -632,10 +632,19 @@ nothing is started or contacted.
 
 ## Runs
 
-`onq run <workflow> [--payload <file>]` runs the steps in order. For each
+`onq run <workflow> [--payload <file>] [--dry-run]` runs the steps in order. For each
 step: if its `if` is false it is `skipped`; otherwise its expressions are
 filled in and it runs, and it is `ok` or `failed`. The run stops at the
 first failed step or at a `stop` step.
+
+With `--dry-run` (or `POST /api/v1/workflows/<slug>/dry-run`, or the **Dry run**
+button on a workflow's page in the web UI), OnQ evaluates `if` conditions,
+`for_each` lists and step config expressions against the sample payload without
+making HTTP requests, running commands, calling MCP tools or agents, or writing
+to run history. Secret references are rendered as redacted placeholders
+(`•••• ${secrets.<name>}`) and raw secret values are never expanded. Steps that
+depend on an earlier step's runtime output are reported as unresolved rather
+than failing.
 
 A run ends with one of these statuses:
 
@@ -655,10 +664,16 @@ value longer than 1 MiB as JSON is kept as its first 1 MiB of text; each
 ends with a note like `[cut at 64 KiB of 1.2 MiB]`.
 
 ```text
-onq runs [<workflow>] [--limit 20] [--json]   newest first
+onq runs [<workflow>] [--query <text>] [--from <date>] [--to <date>] [--status <status>] [--before <id>] [--limit 20] [--json]   newest first
 onq show <run-id> [--json]                    the run and every try of every step
 onq rerun <run-id>                            a new run of the same workflow with the stored payload
 ```
+
+`--query` (and `?q=` on `/runs` and `GET /api/v1/runs`) matches the workflow
+slug, error text, payload, or step name, kind and error. `--from` and `--to`
+(`?from=` / `?to=`) filter by start time using `YYYY-MM-DD` dates (`--to` is
+inclusive of the whole day) or RFC 3339 timestamps. All filters compose with
+keyset cursor pagination (`--before` / `?before=` / `?cursor=`).
 
 `rerun` uses the payload as stored, which is the redacted one: where the
 original payload held a secret's value, the rerun's holds
