@@ -1,7 +1,7 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package tokens
 
 import "os"
 
-func fileID(os.FileInfo) any { return nil }
+func fileID(string, os.FileInfo) any { return nil }

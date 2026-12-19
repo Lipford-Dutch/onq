@@ -5,8 +5,8 @@
 #   scripts/build-release.sh <version> [<os>/<arch> ...]
 #
 # <version> is the tag without its leading v (0.1.0). With no targets it builds
-# linux and darwin on amd64 and arm64. Output goes to dist/, or to $DIST.
-# Each archive is onq_<version>_<os>_<arch>.tar.gz holding one folder of the
+# linux, darwin and windows on amd64 and arm64. Output goes to dist/, or to $DIST.
+# Each archive is onq_<version>_<os>_<arch>.tar.gz (Windows uses .zip) holding one folder of the
 # same name with the binary, LICENSE, README.md and licenses/ (the licences of the
 # Geist fonts and the Lucide icons the web UI embeds).
 set -eu
@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 version="${1:?usage: scripts/build-release.sh <version> [<os>/<arch> ...]}"
 shift
 case "$version" in v*) echo "version is written without the leading v: ${version#v}"; exit 1 ;; esac
-if [ "$#" -eq 0 ]; then set -- linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; fi
+if [ "$#" -eq 0 ]; then set -- linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; fi
 dist="${DIST:-dist}"
 fonts_licence=internal/web/static/fonts/OFL.txt
 icons_licence=internal/web/static/icons/LICENSE
@@ -46,20 +46,27 @@ for target in "$@"; do
   stage="$work/$name"
   mkdir -p "$stage"
   echo "== $name"
+  binary=onq
+  if [ "$os" = windows ]; then binary=onq.exe; fi
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
-    -ldflags "-s -w -X main.version=$version" -o "$stage/onq" ./cmd/onq
+    -ldflags "-s -w -X main.version=$version" -o "$stage/$binary" ./cmd/onq
   cp LICENSE README.md "$stage/"
   mkdir "$stage/licenses"
   cp "$fonts_licence" "$stage/licenses/OFL-Geist.txt"
   cp "$icons_licence" "$stage/licenses/ISC-Lucide.txt"
   # Fixed file times and no name inside the gzip, so the build time is not in the archive.
   find "$stage" -exec touch -t 202601010000 {} +
+  if [ "$os" = windows ]; then
+    (cd "$work" && zip -Xqr "$name.zip" "$name")
+    mv "$work/$name.zip" "$dist/"
+    continue
+  fi
   # shellcheck disable=SC2086
   (cd "$work" && tar $owner -cf - "$name" | gzip -n -9 >"$name.tar.gz")
   mv "$work/$name.tar.gz" "$dist/"
 done
 
 # The checksums file lists every archive in dist/, not only this run's.
-(cd "$dist" && for f in onq_*.tar.gz; do printf '%s  %s\n' "$(sha256 "$f")" "$f"; done) >"$dist/checksums.txt"
+(cd "$dist" && for f in onq_*.tar.gz onq_*.zip; do [ -f "$f" ] || continue; printf '%s  %s\n' "$(sha256 "$f")" "$f"; done) >"$dist/checksums.txt"
 echo "== $dist"
 ls "$dist"

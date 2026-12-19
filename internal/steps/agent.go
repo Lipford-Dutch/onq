@@ -298,9 +298,7 @@ func (a *Agent) start(ctx context.Context, name string, cfg config.Agent, system
 	stdout, stderr := &capped{max: a.MaxAnswer}, &tail{max: 64 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 
-	inGroup(cmd)
-	err := cmd.Run()
-	killGroup(cmd)
+	err := runGroup(cmd)
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("stopped: %v", context.Cause(ctx))
 	}

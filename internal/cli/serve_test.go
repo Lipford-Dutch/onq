@@ -238,3 +238,48 @@ func TestServeAgent(t *testing.T) {
 		t.Errorf("the workflow naming an unknown agent was not refused: %s", logs)
 	}
 }
+
+func TestServeStopsOnStdinEOF(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "workflows"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logs := &lockedBuffer{}
+	c := &Context{Args: []string{"--listen", "127.0.0.1:0", "--stop-on-stdin-eof"}, DataFlag: dir, Env: testEnv(nil, logs)}
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	c.Env.Stdin = r
+	sigs := make(chan os.Signal)
+	defer close(sigs)
+	codes := make(chan int, 1)
+	go func() { codes <- c.serve(sigs) }()
+	go func() { w.Write([]byte("still running")); w.Close() }()
+	select {
+	case code := <-codes:
+		if code != exit.OK || !strings.Contains(logs.String(), "stdin-eof") || !strings.Contains(logs.String(), "event=stopped") {
+			t.Fatalf("exit %d: %s", code, logs)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("serve did not stop: %s", logs)
+	}
+}
+
+func TestServeLockReopens(t *testing.T) {
+	dir := t.TempDir()
+	release, err := lockDataDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err := lockDataDir(dir); err == nil {
+		second()
+		release()
+		t.Fatal("second serve acquired a live lock")
+	}
+	release()
+	release, err = lockDataDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}

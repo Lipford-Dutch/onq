@@ -421,7 +421,7 @@ func Load(path string) (*Set, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	if err := secrets.CheckAccess(path, fi); err != nil {
+	if err := secrets.CheckAccess(fh, fi); err != nil {
 		return nil, err
 	}
 	b, err := io.ReadAll(fh)
@@ -502,7 +502,7 @@ func (s *Set) save(path string) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := secrets.PreparePrivate(tmp); err != nil {
 		tmp.Close()
 		return err
 	}

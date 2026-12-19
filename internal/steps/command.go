@@ -131,9 +131,7 @@ func (c *Command) Run(ctx context.Context, raw any) (any, error) {
 	stdout, stderr := &capped{max: c.MaxOutput}, &capped{max: c.MaxOutput}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 
-	inGroup(cmd)
-	err = cmd.Run()
-	killGroup(cmd)
+	err = runGroup(cmd)
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("stopped: %v", context.Cause(ctx))
 	}

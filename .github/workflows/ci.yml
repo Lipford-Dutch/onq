@@ -44,3 +44,23 @@ jobs:
         run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
       - name: Acceptance
         run: bash scripts/accept.sh
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go build ./...
+      - name: Compile every test package
+        run: go test -run '^$' ./...
+      - name: Test Windows runtime and desktop entry points
+        run: |
+          # Use the private user profile for account and secrets fixtures.
+          $env:TMP = $env:TEMP = "$env:LOCALAPPDATA\Temp"
+          go test ./internal/winutil ./internal/steps ./internal/mcp ./internal/store ./internal/secrets ./internal/tokens ./internal/users ./internal/wfiles
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test ./internal/cli -run '^(TestInitThenRun|TestServeStopsOnStdinEOF|TestServeLockReopens)$'

@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func fileID(fi os.FileInfo) any {
+func fileID(_ string, fi os.FileInfo) any {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		return st.Ino
 	}
