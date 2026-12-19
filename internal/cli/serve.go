@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -40,11 +41,13 @@ func runServe(c *Context) int {
 // first signal stops it cleanly; a second exits at once.
 func (c *Context) serve(sigs <-chan os.Signal) int {
 	var listen string
+	var stopOnEOF bool
 	args, err := c.Parse("serve", func(fs *flag.FlagSet) {
+		fs.BoolVar(&stopOnEOF, "stop-on-stdin-eof", false, "shut down gracefully when stdin closes")
 		fs.StringVar(&listen, "listen", "", "the address to listen on (default: listen in config.yaml, else "+config.DefaultListen+")")
 	})
 	if err != nil || len(args) > 0 {
-		return usage(c, "serve [--listen <addr>]")
+		return usage(c, "serve [--listen <addr>] [--stop-on-stdin-eof]")
 	}
 	dir := c.DataDir()
 	if _, code := c.workflowFiles(); code != exit.OK {
@@ -196,7 +199,14 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	log.Log("listening", "addr", ln.Addr(), "version", c.Env.Version, "workflows", h.Workflows, "invalid", h.Invalid, "web", mode, "mcp", mcpMode)
 
 	code = exit.OK
+	var eof chan struct{}
+	if stopOnEOF {
+		eof = make(chan struct{})
+		go func() { _, _ = io.Copy(io.Discard, c.Env.Stdin); close(eof) }()
+	}
 	select {
+	case <-eof:
+		log.Log("stopping", "signal", "stdin-eof", "grace", cfg.Grace())
 	case sig := <-sigs:
 		log.Log("stopping", "signal", sig, "grace", cfg.Grace())
 	case err := <-served:

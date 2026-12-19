@@ -31,6 +31,7 @@ func open(t *testing.T, dir string) *DB {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { db.Close() })
 	return db
 }
 
@@ -169,7 +170,7 @@ steps:
 
 func TestAttemptsStored(t *testing.T) {
 	db := open(t, t.TempDir())
-	src := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: a\n    retry: {attempts: 3, delay: 1ms}\n    command:\n      argv: [sh, -c, 'exit 2']\n"
+	src := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: a\n    retry: {attempts: 3, delay: 1ms}\n    command:\n      shell: exit 2\n"
 	res := record(t, db, load(t, src, nil), nil, secrets.Map{})
 	run, err := db.Get(res.ID)
 	if err != nil {
@@ -195,6 +196,13 @@ func TestAttemptsStored(t *testing.T) {
 func TestTruncated(t *testing.T) {
 	db := open(t, t.TempDir())
 	src := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: a\n    command:\n      argv: [sh, -c, 'yes x | head -c 200000']\n"
+	if runtime.GOOS == "windows" {
+		path := filepath.Join(t.TempDir(), "large.txt")
+		if err := os.WriteFile(path, []byte(strings.Repeat("x", 200000)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		src = strings.Replace(src, "argv: [sh, -c, 'yes x | head -c 200000']", "shell: type large.txt\n      dir: '"+strings.ReplaceAll(filepath.Dir(path), "'", "''")+"'", 1)
+	}
 	big := strings.Repeat("é", 2*MaxValue) // also over the whole-value limit
 	res := record(t, db, load(t, src, nil), map[string]any{"list": []any{big}}, secrets.Map{})
 	run, err := db.Get(res.ID)
@@ -268,8 +276,8 @@ func TestReserveKeepsRerunOf(t *testing.T) {
 
 func TestListFilters(t *testing.T) {
 	db := open(t, t.TempDir())
-	ok := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: s\n    command: {argv: [sh, -c, 'exit 0']}\n"
-	bad := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: s\n    command: {argv: [sh, -c, 'exit 1']}\n"
+	ok := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: s\n    command: {shell: exit 0}\n"
+	bad := "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: s\n    command: {shell: exit 1}\n"
 	for _, c := range []struct{ slug, src string }{{"a", ok}, {"a", bad}, {"b", bad}, {"a", ok}, {"b", ok}} {
 		wf := load(t, c.src, nil)
 		wf.Slug = c.slug
@@ -301,13 +309,10 @@ func TestListFilters(t *testing.T) {
 }
 
 func TestDeadRunIsFailed(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no process check")
-	}
 	dir := t.TempDir()
 	db := open(t, dir)
 	// A process that has exited gives a pid that is gone.
-	cmd := exec.Command("true")
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
@@ -343,12 +348,9 @@ func TestDeadRunIsFailed(t *testing.T) {
 // TestReapWithoutReopen checks that an already-open DB (as in onq serve)
 // notices a run whose process has exited without closing and reopening.
 func TestReapWithoutReopen(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no process check")
-	}
 	dir := t.TempDir()
 	db := open(t, dir)
-	cmd := exec.Command("true")
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +424,7 @@ func writeRuns(t *testing.T, dir string) {
 	each, _ := strconv.Atoi(os.Getenv("ONQ_STORE_EACH"))
 	db := open(t, dir)
 	defer db.Close()
-	wf := load(t, "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: s\n    command:\n      argv: [\"true\"]\n", nil)
+	wf := load(t, "name: t\non: {webhook: {path: /hooks/t}}\nsteps:\n  - name: s\n    command:\n      shell: exit 0\n", nil)
 	for i := 0; i < each; i++ {
 		if res := record(t, db, wf, nil, secrets.Map{}); res.Status != out.OK {
 			t.Fatalf("run %d: %s", i, res.Error)
@@ -461,5 +463,19 @@ func TestFiredBy(t *testing.T) {
 		if r.ID == reserved && r.FiredBy != "keith" {
 			t.Errorf("List: fired_by %q", r.FiredBy)
 		}
+	}
+}
+
+func TestDatabasePathEscaping(t *testing.T) {
+	name := "data #1 %23"
+	if runtime.GOOS != "windows" {
+		name += "?flag"
+	}
+	dir := filepath.Join(t.TempDir(), name)
+	db := open(t, dir)
+	defer db.Close()
+	fi, err := os.Stat(filepath.Join(dir, FileName))
+	if err != nil || fi.Size() == 0 {
+		t.Fatalf("database missing or empty: %v", err)
 	}
 }

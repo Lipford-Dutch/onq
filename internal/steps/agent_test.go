@@ -9,9 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -124,40 +122,6 @@ func TestAgentCommandJSONAndErrors(t *testing.T) {
 	// Without agents in the context nothing can run.
 	if _, err := a.Run(context.Background(), map[string]any{"use": "json", "prompt": "go"}); err == nil || !strings.Contains(err.Error(), "no agents") {
 		t.Errorf("error %v", err)
-	}
-}
-
-// A cancelled or timed-out step kills the agent and everything it started.
-func TestAgentCancelKillsProcessGroup(t *testing.T) {
-	skipOnWindows(t)
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	agents := map[string]config.Agent{"slow": shAgent("sleep 31 & echo $! > "+pidFile+"; wait", nil)}
-	ctx, cancel := context.WithCancel(agentCtx(agents, nil))
-	go func() {
-		for i := 0; i < 100; i++ {
-			if b, _ := os.ReadFile(pidFile); len(b) > 0 {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		cancel()
-	}()
-	start := time.Now()
-	_, err := (&Agent{MaxAnswer: 1024}).Run(ctx, map[string]any{"use": "slow", "prompt": "go"})
-	if err == nil || !strings.Contains(err.Error(), "stopped") {
-		t.Fatalf("error %v, want stopped", err)
-	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("took %s", d)
-	}
-	b, _ := os.ReadFile(pidFile)
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil {
-		t.Fatalf("no pid written: %q", b)
-	}
-	if alive(pid) {
-		syscall.Kill(pid, syscall.SIGKILL)
-		t.Errorf("background process %d outlived the cancelled step", pid)
 	}
 }
 

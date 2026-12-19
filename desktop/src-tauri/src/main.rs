@@ -53,6 +53,16 @@ impl ServerProcess {
     fn stop(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
+                drop(child.stdin.take());
+                // Allow HTTP draining and the default 30s workflow grace period.
+                let deadline = Instant::now() + Duration::from_secs(45);
+                while Instant::now() < deadline {
+                    match child.try_wait() {
+                        Ok(Some(_)) => return,
+                        Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                        Err(_) => break,
+                    }
+                }
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -145,26 +155,24 @@ fn spawn_onq(bin_path: &Path, data_dir: &Path, port: u16) -> Result<Child, Strin
     let addr = format!("127.0.0.1:{port}");
 
     let log_path = data_dir.join("onq.log");
-    let (stdout_cfg, stderr_cfg) = match OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-    {
-        Ok(file) => match file.try_clone() {
-            Ok(err_file) => (Stdio::from(file), Stdio::from(err_file)),
-            Err(_) => (Stdio::null(), Stdio::from(file)),
-        },
-        Err(_) => (Stdio::null(), Stdio::null()),
-    };
+    let (stdout_cfg, stderr_cfg) =
+        match OpenOptions::new().create(true).append(true).open(&log_path) {
+            Ok(file) => match file.try_clone() {
+                Ok(err_file) => (Stdio::from(file), Stdio::from(err_file)),
+                Err(_) => (Stdio::null(), Stdio::from(file)),
+            },
+            Err(_) => (Stdio::null(), Stdio::null()),
+        };
 
     let mut cmd = Command::new(bin_path);
     cmd.arg("--data")
         .arg(data_dir)
         .arg("serve")
+        .arg("--stop-on-stdin-eof")
         .arg("--listen")
         .arg(&addr)
         .env("ONQ_DATA", data_dir)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(stdout_cfg)
         .stderr(stderr_cfg);
 
@@ -185,9 +193,7 @@ fn probe_http_ready(port: u16) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
 
-    let request = format!(
-        "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }

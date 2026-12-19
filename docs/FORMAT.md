@@ -689,7 +689,7 @@ address it serves the web UI: the workflows, the runs, each run's steps, and
 buttons to re-run a run or fire a workflow by hand.
 
 ```text
-onq serve [--listen <addr>]   default: listen in config.yaml, else 127.0.0.1:8377
+onq serve [--listen <addr>] [--stop-on-stdin-eof]   default: listen in config.yaml, else 127.0.0.1:8377
 ```
 
 - A workflow that does not validate is logged with the same error
@@ -710,6 +710,9 @@ onq serve [--listen <addr>]   default: listen in config.yaml, else 127.0.0.1:837
   lets running steps finish for up to `shutdown_grace`, then stops them
   (those runs are `failed`), and exits 0. Firings still waiting in a queue
   are `failed` too. A second signal exits at once.
+  With `--stop-on-stdin-eof`, closing standard input starts the same graceful
+  shutdown. The desktop app closes its pipe on exit and allows 45 seconds
+  before forcing the server to quit.
 - `GET /healthz` answers `{"ok":true,"version":"...","workflows":3,"invalid":0}`:
   the workflows running and the files that do not validate.
 - It logs one line per event on standard error, with the time in UTC, and

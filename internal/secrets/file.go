@@ -40,7 +40,7 @@ func OpenFile(path string) (*File, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	if err := CheckAccess(path, fi); err != nil {
+	if err := CheckAccess(fh, fi); err != nil {
 		return nil, err
 	}
 	b, err := io.ReadAll(fh)
@@ -106,7 +106,7 @@ func (f *File) write() error {
 		return err
 	}
 	defer os.Remove(tmp.Name()) // a no-op once renamed
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := PreparePrivate(tmp); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -122,4 +122,16 @@ func (f *File) write() error {
 		return err
 	}
 	return os.Rename(tmp.Name(), f.path)
+}
+
+// PreparePrivate checks inherited Windows permissions before writing any data.
+func PreparePrivate(f *os.File) error {
+	if err := f.Chmod(0o600); err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	return CheckAccess(f, fi)
 }

@@ -597,8 +597,7 @@ func (c *conn) start(get func(string) (string, bool)) (*process, sdk.Transport, 
 	p := &process{cmd: cmd, done: make(chan struct{})}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, &p.stderr
 	cmd.WaitDelay = stopGrace // then stop copying stderr even if a grandchild holds it
-	inGroup(cmd)
-	err = cmd.Start()
+	p.stopGroup, err = startGroup(cmd)
 	inR.Close()
 	outW.Close()
 	if err != nil {
@@ -668,10 +667,11 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // process is a running stdio server.
 type process struct {
-	cmd    *exec.Cmd
-	stderr tail
-	done   chan struct{} // closed when the process has exited
-	err    error         // from Wait, once done
+	cmd       *exec.Cmd
+	stopGroup func()
+	stderr    tail
+	done      chan struct{} // closed when the process has exited
+	err       error         // from Wait, once done
 }
 
 func (p *process) exited() bool {
@@ -695,7 +695,7 @@ func (p *process) waitExit(d time.Duration) bool {
 
 // kill kills the server and everything it started.
 func (p *process) kill() {
-	killGroup(p.cmd)
+	p.stopGroup()
 	if p.cmd.Process != nil {
 		p.cmd.Process.Kill()
 	}

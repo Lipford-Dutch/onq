@@ -84,7 +84,7 @@ func (c *Context) loadProfile(name string) (cliProfile, error) {
 		return cliProfile{}, fmt.Errorf("profile %q not found in %s", name, p)
 	}
 	if prof.Token != "" {
-		if err := secrets.CheckAccess(p, fi); err != nil {
+		if err := secrets.CheckAccess(fh, fi); err != nil {
 			return cliProfile{}, err
 		}
 	}

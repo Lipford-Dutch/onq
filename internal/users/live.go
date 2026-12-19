@@ -33,7 +33,7 @@ func statOf(path string) stat {
 	if err != nil {
 		return stat{size: -1}
 	}
-	return stat{size: fi.Size(), mtime: fi.ModTime(), mode: fi.Mode(), ino: fileID(fi)}
+	return stat{size: fi.Size(), mtime: fi.ModTime(), mode: fi.Mode(), ino: fileID(path, fi)}
 }
 
 // OpenLive loads the file; an error means it cannot be used.

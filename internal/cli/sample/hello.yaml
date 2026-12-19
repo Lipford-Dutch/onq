@@ -7,10 +7,10 @@ on:
 steps:
   - name: greet
     command:
-      argv: [echo, Hello from OnQ]
+      shell: echo Hello from OnQ
   - name: nothing_said
     if: ${steps.greet.stdout == ""}
     stop: the greeting was empty
   - name: repeat
     command:
-      argv: [echo, "greet printed ${size(steps.greet.stdout)} characters"]
+      shell: echo Greeting complete

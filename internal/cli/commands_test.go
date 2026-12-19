@@ -6,7 +6,6 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -190,9 +189,6 @@ func TestCommandErrors(t *testing.T) {
 }
 
 func TestInitThenRun(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the sample uses echo")
-	}
 	dir := filepath.Join(t.TempDir(), "data")
 	code, stdout, stderr := runEnv(t, nil, "init", dir)
 	if code != exit.OK || !strings.Contains(stdout, "hello.yaml") {

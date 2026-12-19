@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -168,6 +169,9 @@ func TestFailures(t *testing.T) {
 			srv, log := stdioServer(t, c.flags...)
 			if c.command != nil {
 				srv = config.MCPServer{Command: c.command}
+				if runtime.GOOS == "windows" {
+					c.want = `MCP server "s" did not start:`
+				}
 			}
 			if c.url {
 				ts := httptest.NewServer(nil)

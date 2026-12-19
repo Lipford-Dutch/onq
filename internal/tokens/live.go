@@ -31,7 +31,7 @@ func statOf(path string) fileStat {
 	if err != nil {
 		return fileStat{size: -1}
 	}
-	return fileStat{size: fi.Size(), mtime: fi.ModTime(), mode: fi.Mode(), ino: fileID(fi)}
+	return fileStat{size: fi.Size(), mtime: fi.ModTime(), mode: fi.Mode(), ino: fileID(path, fi)}
 }
 
 // OpenLive loads tokens.yaml and prepares it for live reloading.

@@ -9,7 +9,7 @@ import (
 
 // fileID tells a renamed-over file from the old one even when its size
 // and time are the same.
-func fileID(fi os.FileInfo) any {
+func fileID(_ string, fi os.FileInfo) any {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		return st.Ino
 	}
