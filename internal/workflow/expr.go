@@ -18,6 +18,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
 	"cel.dev/cel-go/ext"
+	"cel.dev/cel-go/interpreter"
 
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -250,6 +251,7 @@ func (s *scope) env() (*cel.Env, error) {
 				continue
 			}
 			opts = append(opts, cel.Variable("steps."+name, cel.MapType(cel.StringType, cel.DynType)))
+			opts = append(opts, cel.Variable("steps."+name+".ran", cel.BoolType))
 			if i < len(s.forEach) && s.forEach[i] {
 				for f, t := range forEachOutputs {
 					opts = append(opts, cel.Variable("steps."+name+"."+f, celType(t)))
@@ -495,6 +497,9 @@ func (sc *scope) root(name string, chain []string, msgs *[]string) {
 		case i > sc.self:
 			add("step %q runs after this one; a step can only use the steps before it", step)
 		case len(chain) > 1:
+			if chain[1] == "ran" {
+				return
+			}
 			var outs map[string]steps.Type
 			kindLabel := sc.kinds[i]
 			if i < len(sc.forEach) && sc.forEach[i] {
@@ -623,7 +628,8 @@ func celTypeWord(t string) string {
 // Vars are the values the names stand for in one run.
 type Vars struct {
 	Trigger       any
-	Steps         map[string]any // outputs of the steps that have run
+	Steps         map[string]any  // outputs of the steps that have run
+	StepRan       map[string]bool // whether each step actually ran (false when skipped or not reached)
 	Secrets       secrets.Store
 	Response      any    // poll items / cursor
 	Item          any    // poll key / cursor and for_each
@@ -635,7 +641,23 @@ type Vars struct {
 	RunFailedStep string
 }
 
-func (v Vars) activation() map[string]any {
+type varsActivation struct {
+	m map[string]any
+}
+
+func (a varsActivation) ResolveName(name string) (any, bool) {
+	if v, ok := a.m[name]; ok {
+		return v, true
+	}
+	if strings.HasPrefix(name, "steps.") && strings.HasSuffix(name, ".ran") {
+		return false, true
+	}
+	return nil, false
+}
+
+func (a varsActivation) Parent() interpreter.Activation { return nil }
+
+func (v Vars) activation() interpreter.Activation {
 	sec := map[string]string{}
 	if v.Secrets != nil {
 		for _, n := range v.Secrets.Names() {
@@ -667,13 +689,17 @@ func (v Vars) activation() map[string]any {
 	}
 	for name, out := range v.Steps {
 		act["steps."+name] = out
+		act["steps."+name+".ran"] = true
 		if m, ok := out.(map[string]any); ok {
 			for f, fv := range m {
 				act["steps."+name+"."+f] = fv
 			}
 		}
 	}
-	return act
+	for name, ran := range v.StepRan {
+		act["steps."+name+".ran"] = ran
+	}
+	return varsActivation{m: act}
 }
 
 // Resolve returns n with every expression replaced by its value: maps,
@@ -682,7 +708,7 @@ func Resolve(ctx context.Context, n *steps.Node, v Vars) (any, error) {
 	return resolve(ctx, n, v.activation())
 }
 
-func resolve(ctx context.Context, n *steps.Node, act map[string]any) (any, error) {
+func resolve(ctx context.Context, n *steps.Node, act interpreter.Activation) (any, error) {
 	switch n.Kind {
 	case steps.MapNode:
 		out := make(map[string]any, len(n.Keys))
@@ -712,7 +738,7 @@ func resolve(ctx context.Context, n *steps.Node, act map[string]any) (any, error
 	return t.eval(ctx, act)
 }
 
-func (t *Template) eval(ctx context.Context, act map[string]any) (any, error) {
+func (t *Template) eval(ctx context.Context, act interpreter.Activation) (any, error) {
 	var b strings.Builder
 	for _, p := range t.parts {
 		if p.prg == nil {

@@ -470,6 +470,7 @@ Names, the same in every field of every step:
 |---|---|
 | `trigger` | What started the run (see Triggers). |
 | `steps.<name>.<output>` | An output of an earlier step: `steps.lookup.status`. Only steps above this one; never itself. |
+| `steps.<name>.ran` | `true` if the earlier step actually ran and succeeded, `false` if it was skipped by `if` or not reached (such as in `on_failure`). Always readable, even when the step was skipped. |
 | `secrets.<name>` | A secret's value, as text. |
 | `run.<field>` | Current run metadata: `run.id` (number), `run.workflow` (slug), and in `on_failure` steps `run.error` and `run.failed_step`. |
 
@@ -501,8 +502,11 @@ exists, that a secret is defined, and types it can know (an `http` step's
 `json`, because they depend on what arrives. A mistake there fails the step when the run gets to it, with
 the expression in the message.
 
-A step that was skipped has no output. A later step that reads it fails;
-give it the same `if`, or guard it with a `stop`.
+A step that was skipped has no output. A later step that reads one of its
+outputs directly fails; check `steps.<name>.ran` to rejoin conditional
+branches (`if: ${steps.notify_a.ran || steps.notify_b.ran}`), guard a
+fallback (`"${steps.notify_a.ran ? steps.notify_a.stdout : 'none'}"`), or
+stop early with a `stop` step.
 
 ## Secrets
 

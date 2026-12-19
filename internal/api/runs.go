@@ -19,16 +19,17 @@ import (
 )
 
 type runSummary struct {
-	ID         int64   `json:"id"`
-	Workflow   string  `json:"workflow"`
-	Trigger    string  `json:"trigger"`
-	Status     string  `json:"status"`
-	Started    string  `json:"started"`
-	Finished   *string `json:"finished"`
-	DurationMS *int64  `json:"duration_ms"`
-	Error      string  `json:"error"`
-	RerunOf    *int64  `json:"rerun_of"`
-	FiredBy    string  `json:"fired_by,omitempty"`
+	ID           int64   `json:"id"`
+	Workflow     string  `json:"workflow"`
+	WorkflowHash string  `json:"workflow_hash,omitempty"`
+	Trigger      string  `json:"trigger"`
+	Status       string  `json:"status"`
+	Started      string  `json:"started"`
+	Finished     *string `json:"finished"`
+	DurationMS   *int64  `json:"duration_ms"`
+	Error        string  `json:"error"`
+	RerunOf      *int64  `json:"rerun_of"`
+	FiredBy      string  `json:"fired_by,omitempty"`
 }
 
 type attemptSummary struct {
@@ -47,8 +48,9 @@ type attemptSummary struct {
 
 type runDetail struct {
 	runSummary
-	Payload any              `json:"payload,omitempty"`
-	Steps   []attemptSummary `json:"steps"`
+	WorkflowYAML string           `json:"workflow_yaml,omitempty"`
+	Payload      any              `json:"payload,omitempty"`
+	Steps        []attemptSummary `json:"steps"`
 }
 
 func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
@@ -327,13 +329,14 @@ func formatRunSummary(r store.Run, red *secrets.Redactor) runSummary {
 		errText = red.String(errText)
 	}
 	s := runSummary{
-		ID:       r.ID,
-		Workflow: r.Workflow,
-		Trigger:  r.Trigger,
-		Status:   r.Status,
-		Started:  utcTime(r.Started),
-		Error:    errText,
-		FiredBy:  r.FiredBy,
+		ID:           r.ID,
+		Workflow:     r.Workflow,
+		WorkflowHash: r.WorkflowHash,
+		Trigger:      r.Trigger,
+		Status:       r.Status,
+		Started:      utcTime(r.Started),
+		Error:        errText,
+		FiredBy:      r.FiredBy,
 	}
 	if !r.Finished.IsZero() {
 		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
@@ -346,9 +349,14 @@ func formatRunSummary(r store.Run, red *secrets.Redactor) runSummary {
 }
 
 func formatRunDetail(run *store.Run, red *secrets.Redactor, includeIO bool) runDetail {
+	wfYAML := run.WorkflowYAML
+	if red != nil && wfYAML != "" {
+		wfYAML = red.String(wfYAML)
+	}
 	d := runDetail{
-		runSummary: formatRunSummary(*run, red),
-		Steps:      make([]attemptSummary, 0, len(run.Steps)),
+		runSummary:   formatRunSummary(*run, red),
+		WorkflowYAML: wfYAML,
+		Steps:        make([]attemptSummary, 0, len(run.Steps)),
 	}
 	if includeIO {
 		payload := run.Payload

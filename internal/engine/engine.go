@@ -63,14 +63,16 @@ type Options struct {
 
 // Result is one run.
 type Result struct {
-	ID       int64 // set by a Recorder that stores the run; 0 otherwise
-	Workflow string
-	Status   string // out.Running, out.OK, out.Failed or out.Skipped
-	Payload  any
-	Started  time.Time
-	Finished time.Time
-	Steps    []StepResult // the steps that were reached, in order
-	Error    string       // why the run failed, from the step that failed
+	ID           int64 // set by a Recorder that stores the run; 0 otherwise
+	Workflow     string
+	WorkflowHash string // SHA-256 hex digest of the workflow YAML at run time
+	WorkflowYAML string // raw workflow YAML template at run time
+	Status       string // out.Running, out.OK, out.Failed or out.Skipped
+	Payload      any
+	Started      time.Time
+	Finished     time.Time
+	Steps        []StepResult // the steps that were reached, in order
+	Error        string       // why the run failed, from the step that failed
 }
 
 // StepResult is one attempt of one step.
@@ -110,12 +112,20 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	}
 	// A kind that reads secrets from config.yaml finds them in the context.
 	ctx = secrets.WithStore(ctx, store)
-	res := &Result{Workflow: wf.Slug, Status: out.Running, Payload: payload, Started: clock.Now()}
+	res := &Result{
+		Workflow:     wf.Slug,
+		WorkflowHash: wf.Hash,
+		WorkflowYAML: wf.YAML,
+		Status:       out.Running,
+		Payload:      payload,
+		Started:      clock.Now(),
+	}
 	rec.RunStarted(res)
 
 	vars := workflow.Vars{
 		Trigger:     payload,
 		Steps:       map[string]any{},
+		StepRan:     map[string]bool{},
 		Secrets:     store,
 		RunID:       res.ID,
 		RunWorkflow: wf.Slug,
@@ -132,8 +142,13 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 			res.Steps = append(res.Steps, sr)
 			rec.StepFinished(res, sr)
 		})
-		if sr.Status == out.OK && sr.Output != nil {
-			vars.Steps[st.Name] = sr.Output
+		if sr.Status == out.OK {
+			vars.StepRan[st.Name] = true
+			if sr.Output != nil {
+				vars.Steps[st.Name] = sr.Output
+			}
+		} else {
+			vars.StepRan[st.Name] = false
 		}
 		if sr.Status == out.Failed {
 			failed = true
@@ -159,8 +174,13 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 				res.Steps = append(res.Steps, sr)
 				rec.StepFinished(res, sr)
 			})
-			if sr.Status == out.OK && sr.Output != nil {
-				vars.Steps[st.Name] = sr.Output
+			if sr.Status == out.OK {
+				vars.StepRan[st.Name] = true
+				if sr.Output != nil {
+					vars.Steps[st.Name] = sr.Output
+				}
+			} else {
+				vars.StepRan[st.Name] = false
 			}
 			if sr.Status == out.Failed || sr.Stopped {
 				break
@@ -207,6 +227,7 @@ func RunOnFailure(ctx context.Context, wf *workflow.Workflow, res *Result, opts 
 	vars := workflow.Vars{
 		Trigger:     payload,
 		Steps:       map[string]any{},
+		StepRan:     map[string]bool{},
 		Secrets:     store,
 		RunID:       res.ID,
 		RunWorkflow: wf.Slug,

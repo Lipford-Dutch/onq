@@ -25,6 +25,8 @@ type Workflow struct {
 	OnFailure []*Step // optional steps run when main steps fail, time out, or are cancelled
 	Overlap   string  // OverlapSkip, OverlapQueue or OverlapAllow; see DefaultOverlap
 	CatchUp   bool    // schedule only: one run on start for times missed while stopped
+	YAML      string  // raw workflow YAML source as parsed (template with ${secrets.*} placeholders)
+	Hash      string  // SHA-256 hex digest of YAML
 }
 
 // Enabled reports whether the workflow's triggers are active.

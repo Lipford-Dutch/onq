@@ -10,6 +10,9 @@
         <span>{{icon (triggerIcon .Run.Trigger)}}{{.Run.Trigger}}{{if .Run.FiredBy}}, by {{.Run.FiredBy}}{{end}}{{if .Run.RerunOf}}, rerun of <a href="/runs/{{.Run.RerunOf}}">run {{.Run.RerunOf}}</a>{{end}}</span>
         <span class="data">{{icon "clock"}}<span class="visually-hidden">Started </span><time datetime="{{.Run.StartedISO}}">{{.Run.Started}}</time></span>
         <span class="data">{{icon "timer"}}{{if eq .Run.Status "queued"}}queued for {{else if eq .Run.Status "running"}}running for {{else}}took {{end}}{{.Run.Took}}</span>
+        {{- if .ShortHash}}
+        <span class="data" title="Workflow SHA-256: {{.WorkflowHash}}">{{icon "file-text"}}{{.ShortHash}}</span>
+        {{- end}}
         {{- if .IsActive}}
         <span><a href="{{.LiveToggleHref}}">{{if .LivePaused}}Resume auto-refresh{{else}}Pause auto-refresh{{end}}</a></span>
         {{- end}}
@@ -127,5 +130,12 @@
   <h2>Trigger</h2>
   <div class="payload"><div class="payload__label"><span>{{icon (triggerIcon .Run.Trigger)}} {{.Run.Trigger}} payload</span></div>{{template "payload" .Payload}}</div>
 </section>
+{{- end}}
+
+{{- if .HasSnapshot}}
+<details class="payload-disclosure">
+  <summary>{{icon "chevron-right"}}Workflow YAML at run time{{if .ShortHash}} ({{.ShortHash}}){{end}}</summary>
+  <div class="payload"><div class="payload__label"><span>{{icon "file-text"}} {{.Run.Workflow}}.yaml{{if .ShortHash}} — {{.ShortHash}}{{end}}</span></div>{{template "payload" .Snapshot}}</div>
+</details>
 {{- end}}
 {{end}}

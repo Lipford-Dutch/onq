@@ -738,6 +738,10 @@ type runPage struct {
 	Error          string
 	Payload        []seg
 	EmptyPayload   bool
+	WorkflowHash   string
+	ShortHash      string
+	Snapshot       []seg
+	HasSnapshot    bool
 	Steps          []stepView
 	NotReached     []chainStep
 	Waiting        bool   // the run is running/queued: steps not reached yet are waiting
@@ -795,20 +799,35 @@ func (s *server) stepViews(attempts []store.Attempt) []stepView {
 	return views
 }
 
-// notReached names the steps of the workflow file that come after the
-// ones the run reached, when the file still starts with those steps.
-func (s *server) notReached(slug string, reached []stepView) []chainStep {
-	f, ok, err := s.findWorkflow(slug)
-	if err != nil || !ok || !f.Active || len(f.Workflow.Steps) < len(reached) {
+// notReached names the steps of the workflow that come after the ones the
+// run reached. It prefers the workflow YAML snapshot stored with the run so
+// audits stay accurate after edits or deletion, falling back to the live
+// workflow file for older runs without a snapshot.
+func (s *server) notReached(run *store.Run, reached []stepView) []chainStep {
+	var wfSteps []*workflow.Step
+	if run.WorkflowYAML != "" {
+		wf, _ := workflow.Parse(run.Workflow+".yaml", []byte(run.WorkflowYAML), nil)
+		if wf != nil && len(wf.Steps) > 0 {
+			wfSteps = wf.Steps
+		}
+	}
+	if wfSteps == nil {
+		f, ok, err := s.findWorkflow(run.Workflow)
+		if err != nil || !ok || !f.Active {
+			return nil
+		}
+		wfSteps = f.Workflow.Steps
+	}
+	if len(wfSteps) < len(reached) {
 		return nil
 	}
 	for i, v := range reached {
-		if s.clean(f.Workflow.Steps[i].Name) != v.Name {
+		if s.clean(wfSteps[i].Name) != v.Name {
 			return nil
 		}
 	}
 	var rest []chainStep
-	for _, st := range f.Workflow.Steps[len(reached):] {
+	for _, st := range wfSteps[len(reached):] {
 		rest = append(rest, chainStep{Name: s.clean(st.Name), Kind: st.Kind})
 	}
 	return rest
@@ -849,11 +868,22 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.clean(run.Error),
 		Payload: s.pretty(run.Payload), EmptyPayload: isEmptyPayload(run.Payload),
 	}
+	if run.WorkflowHash != "" {
+		p.WorkflowHash = s.clean(run.WorkflowHash)
+		p.ShortHash = p.WorkflowHash
+		if len(p.ShortHash) > 12 {
+			p.ShortHash = p.ShortHash[:12]
+		}
+	}
+	if run.WorkflowYAML != "" {
+		p.HasSnapshot = true
+		p.Snapshot = segments(s.clean(strings.TrimRight(run.WorkflowYAML, "\n")))
+	}
 	p.Steps = s.stepViews(run.Steps)
 	stopped := len(p.Steps) > 0 && p.Steps[len(p.Steps)-1].Stopped != ""
 	p.IsActive = p.Run.Status == out.Running || p.Run.Status == out.Queued
 	if p.IsActive || p.Run.Status == out.Failed || stopped {
-		p.NotReached = s.notReached(run.Workflow, p.Steps)
+		p.NotReached = s.notReached(run, p.Steps)
 	}
 	if p.IsActive {
 		p.Waiting = true

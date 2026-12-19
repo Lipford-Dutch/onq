@@ -146,6 +146,12 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		return Fired{}, ErrStopping
 	}
 	kind := meta.Trigger
+	if meta.WorkflowHash == "" {
+		meta.WorkflowHash = wf.Hash
+	}
+	if meta.WorkflowYAML == "" {
+		meta.WorkflowYAML = wf.YAML
+	}
 	rec := r.db.Recorder(secrets.NewRedactor(r.sec), meta)
 	b := r.busy[wf.Slug]
 	if b == nil {
