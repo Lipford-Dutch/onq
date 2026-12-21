@@ -170,9 +170,16 @@ func (s *Served) Save(ctx context.Context, slug, text, expectedHash string) (wfi
 
 // Delete removes a workflow file, then synchronously reloads serve.
 func (s *Served) Delete(ctx context.Context, slug string) error {
-	err := s.files().DeleteContext(ctx, slug)
+	_, err := s.DeleteResult(ctx, slug)
+	return err
+}
+
+// DeleteResult removes a workflow file, synchronously reloads serve, and
+// returns the git_commit_on_save outcome.
+func (s *Served) DeleteResult(ctx context.Context, slug string) (wfiles.GitResult, error) {
+	res, err := s.files().DeleteResult(ctx, slug)
 	if err == nil {
 		s.Service.Scan()
 	}
-	return err
+	return res, err
 }

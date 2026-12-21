@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -60,6 +62,61 @@ type deletePage struct {
 	Slug string
 	Name string
 	Path string
+}
+
+type gitDeleter interface {
+	DeleteResult(ctx context.Context, slug string) (wfiles.GitResult, error)
+}
+
+func (s *server) putNotice(msg string) string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	id := hex.EncodeToString(b[:])
+	s.noticesMu.Lock()
+	defer s.noticesMu.Unlock()
+	if s.notices == nil {
+		s.notices = map[string]string{}
+	}
+	if len(s.notices) >= 64 {
+		clear(s.notices)
+	}
+	s.notices[id] = msg
+	return id
+}
+
+func (s *server) takeNotice(id string) string {
+	if id == "" {
+		return ""
+	}
+	s.noticesMu.Lock()
+	defer s.noticesMu.Unlock()
+	msg := s.notices[id]
+	delete(s.notices, id)
+	return msg
+}
+
+func gitNoticeMessage(verb string, res wfiles.GitResult) string {
+	switch res.Status {
+	case wfiles.GitFailed:
+		if res.Reason == "" {
+			return verb + ", but Git commit failed."
+		}
+		return fmt.Sprintf("%s, but Git commit failed: %s", verb, res.Reason)
+	case wfiles.GitSkipped:
+		if res.Reason == "" || res.Reason == "unchanged workflow" {
+			return ""
+		}
+		return fmt.Sprintf("%s, but Git commit was skipped: %s", verb, res.Reason)
+	default:
+		return ""
+	}
+}
+
+func (s *server) redirectWithGit(w http.ResponseWriter, r *http.Request, target, verb string, res wfiles.GitResult) {
+	if msg := s.clean(gitNoticeMessage(verb, res)); msg != "" {
+		target += "?notice=" + s.putNotice(msg)
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 // normalizeNewlines turns browser CRLF (or lone CR) textarea line endings into LF.
@@ -199,7 +256,7 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = ed.Create(r.Context(), slug, text)
+	saved, err := ed.Create(r.Context(), slug, text)
 	var inv *wfiles.InvalidError
 	switch {
 	case errors.Is(err, wfiles.ErrExists):
@@ -218,7 +275,7 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 		p.ProblemNote = s.clean("Could not create workflow: " + err.Error())
 		s.page(w, http.StatusInternalServerError, "editor", p)
 	default:
-		http.Redirect(w, r, "/workflows/"+url.PathEscape(slug), http.StatusSeeOther)
+		s.redirectWithGit(w, r, "/workflows/"+url.PathEscape(slug), "Saved", saved.Git)
 	}
 }
 
@@ -379,7 +436,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 			s.page(w, http.StatusUnprocessableEntity, "editor", p)
 			return
 		}
-		_, err = ed.Create(r.Context(), slug, text)
+		saved, err := ed.Create(r.Context(), slug, text)
 		var inv *wfiles.InvalidError
 		switch {
 		case errors.Is(err, wfiles.ErrExists):
@@ -400,7 +457,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 			p.ProblemNote = s.clean("Could not write workflow: " + err.Error())
 			s.page(w, http.StatusInternalServerError, "editor", p)
 		default:
-			http.Redirect(w, r, "/workflows/"+url.PathEscape(slug), http.StatusSeeOther)
+			s.redirectWithGit(w, r, "/workflows/"+url.PathEscape(slug), "Saved", saved.Git)
 		}
 		return
 	}
@@ -439,7 +496,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = ed.Save(r.Context(), slug, text, hash)
+	saved, err := ed.Save(r.Context(), slug, text, hash)
 	var inv *wfiles.InvalidError
 	switch {
 	case errors.Is(err, wfiles.ErrConflict):
@@ -475,7 +532,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		p.ProblemNote = s.clean("Could not save workflow: " + err.Error())
 		s.page(w, http.StatusInternalServerError, "editor", p)
 	default:
-		http.Redirect(w, r, "/workflows/"+url.PathEscape(slug), http.StatusSeeOther)
+		s.redirectWithGit(w, r, "/workflows/"+url.PathEscape(slug), "Saved", saved.Git)
 	}
 }
 
@@ -515,14 +572,20 @@ func (s *server) workflowDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := r.PathValue("slug")
-	err := ed.Delete(r.Context(), slug)
+	var gitRes wfiles.GitResult
+	var err error
+	if gd, ok := ed.(gitDeleter); ok {
+		gitRes, err = gd.DeleteResult(r.Context(), slug)
+	} else {
+		err = ed.Delete(r.Context(), slug)
+	}
 	switch {
 	case errors.Is(err, wfiles.ErrNotFound), errors.Is(err, wfiles.ErrInvalidSlug):
 		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
 	case err != nil:
 		s.serverError(w, r, err)
 	default:
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		s.redirectWithGit(w, r, "/", "Deleted", gitRes)
 	}
 }
 
@@ -545,7 +608,7 @@ func (s *server) workflowToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	enable := r.PostFormValue("enabled") == "true"
 	updated := toggleEnabledYAML(normalizeNewlines(f.Text), enable)
-	_, err = ed.Save(r.Context(), slug, updated, f.Hash)
+	saved, err := ed.Save(r.Context(), slug, updated, f.Hash)
 	var inv *wfiles.InvalidError
 	switch {
 	case errors.Is(err, wfiles.ErrConflict):
@@ -557,7 +620,7 @@ func (s *server) workflowToggle(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.serverError(w, r, err)
 	default:
-		http.Redirect(w, r, "/workflows/"+url.PathEscape(slug), http.StatusSeeOther)
+		s.redirectWithGit(w, r, "/workflows/"+url.PathEscape(slug), "Saved", saved.Git)
 	}
 }
 
