@@ -83,3 +83,27 @@ func TestNotifications(t *testing.T) {
 		t.Fatal("denied target reached")
 	}
 }
+
+// Timestamps go out in UTC with Z, like the API, whatever the local zone.
+func TestNotificationTimesUTC(t *testing.T) {
+	sec := secrets.Map{"key": vectorKey}
+	got := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got <- string(b)
+	}))
+	defer srv.Close()
+	ctx, err := With(context.Background(), config.Config{Notifications: []config.Notification{{URL: srv.URL, SecretRef: "key"}}}, sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zone := time.FixedZone("EST", -5*3600)
+	start := time.Date(2026, 12, 21, 17, 29, 45, 0, zone)
+	end := start.Add(time.Second)
+	Publish(ctx, sec, Event{RunID: 1, Type: "run.failed", Started: start, Finished: &end})
+	Wait(ctx)
+	body := <-got
+	if !strings.Contains(body, `"started":"2026-12-21T22:29:45Z"`) || !strings.Contains(body, `"finished":"2026-12-21T22:29:46Z"`) {
+		t.Errorf("times not in UTC: %s", body)
+	}
+}
