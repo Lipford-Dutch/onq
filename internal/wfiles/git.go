@@ -91,7 +91,13 @@ func (s *Store) commit(ctx context.Context, path string, deleted bool) GitResult
 		return GitResult{Status: GitSkipped, Reason: reason}
 	}
 
-	if !deleted {
+	if deleted {
+		if _, err := git("ls-files", "--error-unmatch", "--", file); err != nil {
+			reason := "the workflow was never committed"
+			fmt.Fprintf(s.gitLog, "onq: Git commit skipped after workflow %s: %s\n", verb, reason)
+			return GitResult{Status: GitSkipped, Reason: reason}
+		}
+	} else {
 		if out, err := git("add", "--intent-to-add", "--", file); err != nil {
 			reason := s.redactGitReason(firstGitReason(out, err))
 			fmt.Fprintf(s.gitLog, "onq: Git commit failed after workflow %s: %s\n", verb, reason)
@@ -105,6 +111,35 @@ func (s *Store) commit(ctx context.Context, path string, deleted bool) GitResult
 	}
 	hashOut, _ := git("rev-parse", "--short", "HEAD")
 	return GitResult{Status: GitCommitted, Hash: strings.TrimSpace(hashOut)}
+}
+
+// GitSecretsWarning returns a warning when the data folder itself (the parent
+// of the workflows folder) is the Git repository and the secrets file is not
+// ignored by Git. Returns "" otherwise.
+func (s *Store) GitSecretsWarning(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	runGit := func(dir string, args ...string) (string, error) {
+		args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	topOut, err := runGit(s.dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return ""
+	}
+	top := strings.TrimSpace(topOut)
+	dataDir := filepath.Dir(s.dir)
+	if !sameDir(top, dataDir) || sameDir(top, s.dir) {
+		return ""
+	}
+	if _, err := runGit(dataDir, "check-ignore", "-q", "--", secrets.FileName); err == nil {
+		return ""
+	}
+	return "git_commit_on_save is on with the data folder as the Git repository and secrets is not in .gitignore; initialize Git in workflows/ or add secrets, secrets.lock, users.yaml*, tokens.yaml*, onq.db*, serve.lock and .accounts-enabled to .gitignore"
 }
 
 func sameDir(a, b string) bool {

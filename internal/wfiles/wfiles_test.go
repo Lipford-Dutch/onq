@@ -535,4 +535,38 @@ func TestGitCommitOutcomeAndParentRepoGuard(t *testing.T) {
 	if out, err := runGit(parentRepo, "rev-list", "--count", "--all"); err != nil || out != "0" {
 		t.Fatalf("parent repo should still have 0 commits after delete, got %q (err=%v)", out, err)
 	}
+
+	// 3. Deleting a workflow that was never committed skips cleanly instead of failing.
+	if err := os.WriteFile(filepath.Join(wfDir, "untracked.yaml"), []byte(validYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uDel, err := st.DeleteResult(ctx, "untracked")
+	if err != nil {
+		t.Fatalf("DeleteResult untracked: %v", err)
+	}
+	if uDel.Status != GitSkipped || uDel.Reason != "the workflow was never committed" {
+		t.Fatalf("untracked DeleteResult = %+v, want skipped 'the workflow was never committed'", uDel)
+	}
+
+	// 4. GitSecretsWarning warns when data folder is the repo and secrets is not ignored.
+	if warn := st.GitSecretsWarning(ctx); warn == "" || !strings.Contains(warn, ".gitignore") {
+		t.Fatalf("expected GitSecretsWarning when data folder is repo without .gitignore, got %q", warn)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("secrets\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if warn := st.GitSecretsWarning(ctx); warn != "" {
+		t.Fatalf("expected no GitSecretsWarning once secrets is in .gitignore, got %q", warn)
+	}
+	// When workflows/ itself is the repo, no warning is emitted.
+	wfRepo := filepath.Join(t.TempDir(), "workflows")
+	if err := os.MkdirAll(wfRepo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(wfRepo, "init", "-q"); err != nil {
+		t.Fatalf("wfRepo git init: %v %s", err, out)
+	}
+	if warn := New(Options{Dir: wfRepo}).GitSecretsWarning(ctx); warn != "" {
+		t.Fatalf("expected no GitSecretsWarning when workflows/ is the repo, got %q", warn)
+	}
 }
