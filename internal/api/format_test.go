@@ -155,10 +155,7 @@ func TestFormatGuideMatchesValidator(t *testing.T) {
 	}
 
 	// Every name and helper the guide shows is one an expression may use.
-	var exprs []string
-	for _, r := range g.Roots {
-		exprs = append(exprs, r)
-	}
+	exprs := append([]string(nil), g.Roots...)
 	for _, h := range g.Helpers {
 		if !strings.HasPrefix(h.Example, h.Name+"(") {
 			t.Errorf("helper %s: example %q does not use it", h.Name, h.Example)

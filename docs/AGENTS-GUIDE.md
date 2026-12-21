@@ -221,11 +221,10 @@ command = "onq"
 args = ["--data", "/path/to/onq-data", "mcp", "serve"]
 ```
 
-Every tool answers redacted JSON, and a mistake you can fix comes back as a
-tool error that says what to change. On `serve`, writes reload before they
-return, runs record the trigger `mcp`, and `/mcp` behind a proxy or tunnel
-needs `trust_proxy: true` (else 403 invalid Host). The scope is the least a
-token needs; `onq mcp serve` over stdio has every scope.
+Tools answer redacted JSON; a mistake you can fix is a tool error saying
+what to change. On `serve`, writes reload before they return, runs record the
+trigger `mcp`, and `/mcp` behind a proxy needs `trust_proxy: true`. Scope is
+the least a token needs; stdio `onq mcp serve` has every scope.
 
 ### Tools
 
@@ -274,23 +273,16 @@ second one. A key belongs to the token that sent it.
 
 ### The same over REST
 
-`GET /api/v1/openapi.json` describes every endpoint, with the scope each
-needs as `x-onq-scope`, and `GET /api/v1/skill.md` is a handbook for the
-token that asks: its scopes and workflows, the instance's workflows, secret
-names, MCP servers and agents, and the format. Four things an agent uses:
-
-- **`Idempotency-Key`** on `POST /api/v1/workflows/{slug}/run` and
-  `POST /api/v1/runs/{id}/rerun`: a retry with the same key and body starts
-  no second run, and answers with the first (header
-  `Idempotency-Replayed: true`); a different body with that key gets 409.
-- **`If-Match`** on `PUT /api/v1/workflows/{slug}`: send the `ETag` from
-  `GET` (or the `hash`), and the save is refused with 412 if someone changed
-  the file since. `If-Match: *` saves only over an existing workflow.
-- **Rerun options**: the body of `POST /api/v1/runs/{id}/rerun` takes
-  `from_step`, `all` and `payload`, as the `rerun` tool does; a refusal is a
-  422 problem with the same sentence.
-- **`POST /api/v1/workflows/{slug}/dry-run`** with `{"payload": ...}`, and
-  `GET /api/v1/events?tail=50` for the newest 50 events (then
-  `?after=<next_cursor>` to follow on).
+`GET /api/v1/openapi.json` describes every endpoint and the scope it needs
+(`x-onq-scope`); `GET /api/v1/skill.md` is a handbook for the asking token.
+Send `Idempotency-Key` on `POST .../run` and `.../rerun` so a retry starts no
+second run (it replays the first, `Idempotency-Replayed: true`; another body
+gets 409). Send the `ETag` from `GET /api/v1/workflows/{slug}` as `If-Match`
+on `PUT` to get 412 instead of overwriting someone's change (`*`: only over
+an existing workflow). `POST /api/v1/runs/{id}/rerun` takes `from_step`,
+`all` and `payload` as the `rerun` tool does, refusing with a 422 in the same
+words. `POST /api/v1/workflows/{slug}/dry-run` previews a run, and
+`GET /api/v1/events?tail=50` gives the newest 50 events (then
+`?after=<next_cursor>`).
 
 A token limited to some workflows (`onq tokens create <name> --workflows a,b`) sees only those: `list_runs` and `GET /api/v1/runs` and `/events` list only their runs and events, and a run or workflow outside the list answers "not found", as one that does not exist. It cannot write an `on.run` trigger that watches a workflow outside its list, or every workflow, since that run would read the watched run's error. The list limits a `read` or `run` token; an `edit` token can rewrite its workflows to read any secret, so the list does not keep secrets from it, and an `admin` token cannot have one. A revoked or changed token's open event stream ends.
