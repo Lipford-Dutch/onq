@@ -12,6 +12,9 @@ func init() { Register("version", runVersion) }
 
 func runVersion(c *Context) int {
 	if _, err := c.Parse("version", nil); err != nil {
+		if c.helped {
+			return exit.OK
+		}
 		return exit.Usage
 	}
 	fmt.Fprintf(c.Env.Stdout, "onq %s\n", c.Env.Version)

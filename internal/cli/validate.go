@@ -104,8 +104,16 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// usage prints a command's usage line and returns the usage exit code.
+// usage prints a command's usage line and returns the usage exit code,
+// or exits 0 when the command already printed its --help output.
 func usage(c *Context, line string) int {
+	if c.helped {
+		return exit.OK
+	}
+	if c.JSON {
+		c.writeCLIError(0, "USAGE", "Usage: onq "+line)
+		return exit.Usage
+	}
 	fmt.Fprintf(c.Env.Stderr, "Usage: onq %s\n", line)
 	return exit.Usage
 }

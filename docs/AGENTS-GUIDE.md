@@ -6,7 +6,8 @@ command. This is for an agent writing workflows for a person. The repo's own
 `AGENTS.md` is a different file: it is for agents working on OnQ's code.
 
 You need the file format, [FORMAT.md](FORMAT.md), open while you write, and
-a data folder (`onq init <dir>`, then `export ONQ_DATA=<dir>`). Add
+a data folder (`onq init <dir>`, then `export ONQ_DATA=<dir>`), or a remote
+server ([REMOTE.md](REMOTE.md)). Add
 `--json` to any command for output you can parse; it is never colored.
 
 ## The loop
@@ -47,9 +48,12 @@ a data folder (`onq init <dir>`, then `export ONQ_DATA=<dir>`). Add
 | 3 | not found (workflow, run or MCP server) | stderr |
 | 4 | validation failed, or a rerun refused (`rerun --check` too) | `errors` in `validate --json`; stderr |
 | 5 | the run failed or was cancelled | `status` and `error` in the run |
+| 6 | remote run still running when `--timeout` ended | stdout |
+| 130 | interrupted while waiting (remote run keeps going) | stdout / stderr |
 
-A run that ends `skipped` exits 0. A failed or cancelled `run --json` still
-prints the run on standard output.
+A run that ends `skipped` exits 0; a failed or cancelled `run --json` still
+prints the run on stdout. With `--json`, errors on stderr are one JSON object:
+`{"code":"...","detail":"..."}` (with `"status"` when an HTTP server answered).
 
 ## What you will read
 

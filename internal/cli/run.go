@@ -26,12 +26,16 @@ func init() { Register("run", runRun) }
 func runRun(c *Context) int {
 	var payloadFile string
 	var dryRun bool
+	var noWait bool
+	var timeout time.Duration
 	args, err := c.Parse("run", func(fs *flag.FlagSet) {
 		fs.StringVar(&payloadFile, "payload", "", "a JSON file to use as the trigger payload")
 		fs.BoolVar(&dryRun, "dry-run", false, "preview resolved expressions and conditions without executing steps")
+		fs.BoolVar(&noWait, "no-wait", false, "start a remote run, print its id, and return at once")
+		fs.DurationVar(&timeout, "timeout", 0, "how long to wait for a remote run to finish (0 waits until it ends; Ctrl-C stops waiting without cancelling, use onq cancel <id>)")
 	})
-	if err != nil || len(args) != 1 {
-		return usage(c, "run <workflow> [--payload <file>] [--dry-run]")
+	if err != nil || len(args) != 1 || timeout < 0 {
+		return usage(c, "run <workflow> [--payload <file>] [--dry-run] [--no-wait] [--timeout <duration>]")
 	}
 	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
 		return code
@@ -53,7 +57,7 @@ func runRun(c *Context) int {
 		if dryRun {
 			return c.remoteDryRun(rc, args[0], payload)
 		}
-		return c.remoteRun(rc, args[0], payload, true)
+		return c.remoteRun(rc, args[0], payload, !noWait, timeout)
 	}
 	path, code := c.workflowPath(args[0])
 	if code != exit.OK {
