@@ -105,7 +105,9 @@ func notWhole(v any) string {
 				why = append(why, "it was cut to fit the history")
 			}
 		case map[string]any:
-			for _, e := range t {
+			// The redactor masks a secret in a key as well as in a value.
+			for k, e := range t {
+				walk(k)
 				walk(e)
 			}
 		case []any:

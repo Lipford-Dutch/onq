@@ -151,7 +151,7 @@ func (r *Recorder) Cancel(at time.Time, by string) error {
 		_, _ = r.db.AppendEvent("run.finished", wf, r.id, map[string]any{
 			"status":       out.Cancelled,
 			"error":        r.text(reason),
-			"cancelled_by": by,
+			"cancelled_by": nullText(by),
 			"trigger":      r.meta.Trigger,
 			"fired_by":     r.meta.FiredBy,
 		}, r.red)
@@ -337,7 +337,7 @@ func (r *Recorder) RunFinished(res *engine.Result) {
 		"fired_by":    r.meta.FiredBy,
 	}
 	if res.Status == out.Cancelled {
-		data["cancelled_by"] = res.CancelledBy
+		data["cancelled_by"] = nullText(res.CancelledBy)
 	}
 	_, _ = r.db.AppendEvent("run.finished", res.Workflow, res.ID, data, r.red)
 }

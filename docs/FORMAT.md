@@ -437,12 +437,15 @@ nesting. Inside the step's settings, `item` is the current element and
   history also keeps `attempts`: how many tries each item took in this run
   (`0` for an item not reached or kept from an earlier run).
 - When an item fails, or the run is cancelled, the step's stored output
-  keeps what the items did: `{count, results, failed_index}` (and
-  `attempts` with `retry`), where `results` holds each finished item's
-  output and `null` for the item that failed or was cancelled and for the
-  items never reached, and `failed_index` is the failing item's index.
-  `onq show` prints one line per item: index, `ok`, `failed`, `cancelled`
-  or `not reached`, and with `retry` the attempts. A resume of the step
+  keeps what the items did: `{count, results, failed_index, statuses}` (and
+  `attempts` with `retry`). `results` holds each finished item's output and
+  `null` for every other item. `failed_index` is the index of the item
+  whose error the step reports. `statuses` says how each item ended, in
+  input order: `ok`, `failed` (it ran and did not finish: it failed, or
+  was stopped when another item failed), `cancelled` (it was running when
+  a person or a token cancelled the run), or `not reached` (it never
+  started). `onq show` prints one line per item: index, status, and with
+  `retry` the attempts. A resume of the step
   (`onq rerun`) runs only the items whose result is `null` and keeps the
   others, in input order, when the list gives the same items as before;
   otherwise every item runs.

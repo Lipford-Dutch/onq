@@ -52,7 +52,7 @@ type attemptSummary struct {
 type runDetail struct {
 	runSummary
 	WorkflowYAML string           `json:"workflow_yaml,omitempty"`
-	CancelledBy  *string          `json:"cancelled_by,omitempty"` // a cancelled run only; "" when nobody is known
+	CancelledBy  json.RawMessage  `json:"cancelled_by,omitempty"` // a cancelled run only: who, or null when nobody is known
 	Payload      any              `json:"payload,omitempty"`
 	Steps        []attemptSummary `json:"steps"`
 }
@@ -399,8 +399,10 @@ func formatRunDetail(run *store.Run, red *secrets.Redactor, includeIO bool) runD
 		Steps:        make([]attemptSummary, 0, len(run.Steps)),
 	}
 	if run.Status == out.Cancelled {
-		by := run.CancelledBy
-		d.CancelledBy = &by
+		d.CancelledBy = json.RawMessage("null")
+		if run.CancelledBy != "" {
+			d.CancelledBy, _ = json.Marshal(run.CancelledBy)
+		}
 	}
 	if includeIO {
 		payload := run.Payload

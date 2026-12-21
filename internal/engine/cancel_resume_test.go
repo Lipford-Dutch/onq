@@ -223,6 +223,9 @@ steps:
 	if o == nil || o["failed_index"] != int64(2) || o["count"] != int64(3) || len(results) != 3 || results[0] == nil || results[1] == nil || results[2] != nil {
 		t.Fatalf("stored output %#v", old.Steps[0].Output)
 	}
+	if st, _ := o["statuses"].([]any); len(st) != 3 || st[0] != "ok" || st[1] != "ok" || st[2] != "failed" {
+		t.Fatalf("statuses %#v", o["statuses"])
+	}
 	if a, _ := o["attempts"].([]any); len(a) != 3 || a[0] != int64(1) || a[2] != int64(2) {
 		t.Fatalf("attempts %#v", o["attempts"])
 	}
@@ -333,5 +336,77 @@ func waitFor(path string) {
 		if _, err := os.Stat(path); err == nil {
 			return
 		}
+	}
+}
+
+// D1: a secret history redacted in a map key is not passed on either.
+func TestResumeRefusesRedactedKey(t *testing.T) {
+	dir := t.TempDir()
+	flag := filepath.Join(dir, "flag")
+	outFile := filepath.Join(dir, "c.out")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"hunter2secret":"ok"}`))
+	}))
+	defer srv.Close()
+	sec := secrets.Map{"tok": "hunter2secret"}
+	wf := parse(t, `
+name: Key
+on: {webhook: {path: /hooks/k}}
+steps:
+  - name: fetch
+    http: {url: "`+srv.URL+`"}
+  - name: b
+    command: {argv: [test, -f, `+flag+`]}
+  - name: c
+    command: {argv: [sh, -c, 'printf %s "$0" > `+outFile+`', "${to_json(steps.fetch.body)}"]}
+`, sec)
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	res := engine.Run(context.Background(), wf, nil, engine.Options{Secrets: sec, Recorder: db.Recorder(secrets.NewRedactor(sec), store.Meta{})})
+	if res.Status != out.Failed || res.Steps[1].Name != "b" {
+		t.Fatalf("first run %+v", res)
+	}
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := db.Get(res.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := old.Rerun("", false)
+	if err := engine.ValidateResume(wf, m.FromStep, m.Prior); err == nil || !strings.Contains(err.Error(), `"fetch"`) {
+		t.Fatalf("ValidateResume = %v", err)
+	}
+	again := engine.Run(context.Background(), wf, nil, engine.Options{FromStep: m.FromStep, Prior: m.Prior, Secrets: sec})
+	if again.Status != out.Failed || len(again.Steps) != 0 {
+		t.Fatalf("resume ran: %+v", again)
+	}
+	if _, err := os.Stat(outFile); err == nil {
+		t.Fatal("c ran with the redacted key")
+	}
+}
+
+// D2: with max_parallel, every item that ran and did not finish reads
+// failed; only items never started read not reached.
+func TestForEachTwoFailuresStatuses(t *testing.T) {
+	wf := parse(t, `
+name: Two
+on: {webhook: {path: /hooks/t}}
+steps:
+  - name: work
+    for_each: [a, b, c, d]
+    max_parallel: 2
+    retry: {attempts: 2, delay: 10ms}
+    command: {argv: [sh, -c, 'case $0 in a|b) sleep 0.2; exit 1;; esac', "${item}"]}
+`, nil)
+	res := engine.Run(context.Background(), wf, nil, engine.Options{})
+	o, _ := res.Steps[0].Output.(map[string]any)
+	st, _ := o["statuses"].([]any)
+	if res.Status != out.Failed || len(st) != 4 || st[0] != "failed" || st[1] != "failed" || st[2] != "not reached" || st[3] != "not reached" {
+		t.Fatalf("output %#v", o)
 	}
 }

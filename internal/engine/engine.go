@@ -540,10 +540,28 @@ func runForEachStep(
 	// tries is how many attempts each item took in this run: 0 for one
 	// reused or not reached. Kept only when the step has a retry.
 	tries := make([]int64, len(items))
+	// statuses is how each item ended, kept when the step fails: ok, failed
+	// (it ran and did not finish), cancelled, or not reached.
+	statuses := make([]string, len(items))
+	for i := range statuses {
+		statuses[i] = "not reached"
+		if done[i] {
+			statuses[i] = out.OK
+		}
+	}
 	output := func(failedIndex int) any {
 		o := map[string]any{"results": results, "count": int64(len(items))}
 		if failedIndex >= 0 {
 			o["failed_index"] = int64(failedIndex)
+			_, byPerson := CancelCause(ctx)
+			st := make([]any, len(statuses))
+			for i, s := range statuses {
+				if s == out.Failed && byPerson {
+					s = out.Cancelled
+				}
+				st[i] = s
+			}
+			o["statuses"] = st
 		}
 		if st.Retry != nil {
 			a := make([]any, len(tries))
@@ -560,16 +578,18 @@ func runForEachStep(
 				continue
 			}
 			if err := ctx.Err(); err != nil {
+				statuses[i] = out.Failed
 				sr.Output = output(i)
 				return finish(out.Failed, fmt.Errorf("item %d: the run was stopped: %v", i, err))
 			}
 			outVal, n, err := runForEachItem(ctx, st, kind, vars, item, i, attempts, timeout, clock)
 			tries[i] = int64(n)
 			if err != nil {
+				statuses[i] = out.Failed
 				sr.Output = output(i)
 				return finish(out.Failed, fmt.Errorf("item %d: %w", i, err))
 			}
-			results[i] = outVal
+			results[i], statuses[i] = outVal, out.OK
 		}
 		sr.Output = output(-1)
 		return finish(out.OK, nil)
@@ -604,6 +624,7 @@ func runForEachStep(
 				outVal, n, err := runForEachItem(gctx, st, kind, vars, items[i], i, attempts, timeout, clock)
 				tries[i] = int64(n)
 				if err != nil {
+					statuses[i] = out.Failed
 					errMu.Lock()
 					if firstErr == nil {
 						firstErr = err
@@ -613,7 +634,7 @@ func runForEachStep(
 					cancel()
 					return
 				}
-				results[i] = outVal
+				results[i], statuses[i] = outVal, out.OK
 			}
 		}()
 	}

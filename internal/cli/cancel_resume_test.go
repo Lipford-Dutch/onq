@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +46,19 @@ steps:
     for_each: [a, b, c]
     retry: {attempts: 2, delay: 1ms}
     command: {argv: [sh, -c, 'test $0 != c || { touch "$1"; sleep 5; }', "${item}", `+started+`]}
+`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"token-for-tests-7f3a":"ok"}`))
+	}))
+	defer srv.Close()
+	write("keyed", `name: Keyed
+on: {webhook: {path: /hooks/keyed}}
+steps:
+  - name: fetch
+    http: {url: "`+srv.URL+`"}
+  - name: b
+    command: {argv: [test, -f, `+flag+`]}
 `)
 	// Run 1: login's output holds a secret, b fails.
 	if code, o, e := runEnv(t, env, "--data", dir, "run", "leaky"); code != exit.RunFailed {
@@ -107,8 +122,31 @@ steps:
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
 	if runs, _ := db.List(store.Filter{}); len(runs) != 2 {
 		t.Fatalf("%d runs after --check", len(runs))
+	}
+	// Run 3: cancelled by nobody known: cancelled_by is null.
+	ctx, cancel = context.WithCancelCause(context.Background())
+	cancel(engine.Cancelled{})
+	res = engine.Run(ctx, wf, nil, engine.Options{Recorder: db.Recorder(secrets.NewRedactor(secrets.Map{}), store.Meta{Trigger: "manual"})})
+	db.Close()
+	if res.Status != out.Cancelled || res.ID != 3 {
+		t.Fatalf("run 3: %s %d", res.Status, res.ID)
+	}
+	if _, stdout, _ := runEnv(t, env, "--data", dir, "show", "3", "--json"); !strings.Contains(stdout, `"cancelled_by":null`) || !strings.Contains(stdout, `"error":"cancelled"`) {
+		t.Errorf("show 3 --json:\n%s", stdout)
+	}
+	if _, stdout, _ := runEnv(t, env, "--data", dir, "show", "1", "--json"); strings.Contains(stdout, `cancelled_by`) {
+		t.Errorf("a failed run has cancelled_by:\n%s", stdout)
+	}
+	// Run 4: a secret in a map key of fetch's body; b fails. A resume is refused.
+	if code, o, e := runEnv(t, env, "--data", dir, "run", "keyed"); code != exit.RunFailed {
+		t.Fatalf("run keyed %d %s%s", code, o, e)
+	}
+	if code, _, stderr := runEnv(t, env, "--data", dir, "rerun", "4", "--check"); code != exit.Invalid || !strings.Contains(stderr, `step "fetch" (a secret in it was redacted)`) {
+		t.Errorf("rerun 4 --check: exit %d\n%s", code, stderr)
+	}
+	if code, _, stderr := runEnv(t, env, "--data", dir, "rerun", "4"); code != exit.Invalid || !strings.Contains(stderr, "onq rerun 4 --all") {
+		t.Errorf("rerun 4: exit %d\n%s", code, stderr)
 	}
 }

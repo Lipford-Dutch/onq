@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/store"
 )
 
 // A cancel through REST ends the run cancelled, with the token's name; the
@@ -78,5 +81,25 @@ steps:
 	w = env.do("POST", "/api/v1/runs/2/rerun", env.adminToken, `{}`, nil)
 	if w.Code != 422 || !strings.Contains(w.Body.String(), `step \"say\"`) || !strings.Contains(w.Body.String(), "onq rerun 2 --all") {
 		t.Fatalf("rerun: %d %s", w.Code, w.Body)
+	}
+}
+
+// cancelled_by is null when nobody is known, and absent for other runs.
+func TestCancelledByNull(t *testing.T) {
+	for _, tc := range []struct {
+		run  store.Run
+		want string
+	}{
+		{store.Run{ID: 1, Status: out.Cancelled}, `"cancelled_by":null`},
+		{store.Run{ID: 2, Status: out.Cancelled, CancelledBy: "keith"}, `"cancelled_by":"keith"`},
+		{store.Run{ID: 3, Status: out.Failed}, ""},
+	} {
+		b, err := json.Marshal(formatRunDetail(&tc.run, nil, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == "" && strings.Contains(string(b), "cancelled_by") || tc.want != "" && !strings.Contains(string(b), tc.want) {
+			t.Errorf("run %d: %s", tc.run.ID, b)
+		}
 	}
 }

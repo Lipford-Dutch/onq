@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,18 +24,18 @@ func utcTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // runSummary is one run in runs --json, and the head of show --json.
 type runSummary struct {
-	ID           int64   `json:"id"`
-	Workflow     string  `json:"workflow"`
-	WorkflowHash string  `json:"workflow_hash,omitempty"`
-	Trigger      string  `json:"trigger"`
-	FiredBy      string  `json:"fired_by"` // the account that fired it in the web UI; "" otherwise
-	Status       string  `json:"status"`
-	CancelledBy  *string `json:"cancelled_by,omitempty"` // who cancelled it; show only
-	Started      string  `json:"started"`
-	Finished     *string `json:"finished"`    // null while running
-	DurationMS   *int64  `json:"duration_ms"` // null while running
-	Error        string  `json:"error"`
-	RerunOf      *int64  `json:"rerun_of"` // null unless a rerun
+	ID           int64           `json:"id"`
+	Workflow     string          `json:"workflow"`
+	WorkflowHash string          `json:"workflow_hash,omitempty"`
+	Trigger      string          `json:"trigger"`
+	FiredBy      string          `json:"fired_by"` // the account that fired it in the web UI; "" otherwise
+	Status       string          `json:"status"`
+	CancelledBy  json.RawMessage `json:"cancelled_by,omitempty"` // a cancelled run only: who, or null when nobody is known; show only
+	Started      string          `json:"started"`
+	Finished     *string         `json:"finished"`    // null while running
+	DurationMS   *int64          `json:"duration_ms"` // null while running
+	Error        string          `json:"error"`
+	RerunOf      *int64          `json:"rerun_of"` // null unless a rerun
 }
 
 func summarize(r store.Run) runSummary {
@@ -249,7 +250,7 @@ func runShow(c *Context) int {
 	if c.JSON {
 		j := showJSON{runSummary: summarize(*run), WorkflowYAML: run.WorkflowYAML, Payload: run.Payload, Steps: []attemptJSON{}}
 		if run.Status == out.Cancelled {
-			j.CancelledBy = &run.CancelledBy
+			j.CancelledBy = cancelledBy(run.CancelledBy)
 		}
 		for _, a := range run.Steps {
 			j.Steps = append(j.Steps, attemptJSON{
@@ -325,10 +326,13 @@ func printItems(p *out.Printer, indent string, a store.Attempt) {
 		return
 	}
 	tries, _ := o["attempts"].([]any)
+	statuses, _ := o["statuses"].([]any)
 	iw := len(strconv.Itoa(len(results) - 1))
 	for i, r := range results {
 		word := out.OK
 		switch {
+		case i < len(statuses):
+			word = fmt.Sprint(statuses[i])
 		case int64(i) == failed:
 			word = a.Status
 		case r == nil:
@@ -356,4 +360,14 @@ func brief(v any) string {
 		s = string(r[:max]) + "…"
 	}
 	return s
+}
+
+// cancelledBy is a cancelled run's cancelled_by as JSON: the name, or null
+// when nobody is known.
+func cancelledBy(by string) json.RawMessage {
+	if by == "" {
+		return json.RawMessage("null")
+	}
+	b, _ := json.Marshal(by)
+	return b
 }

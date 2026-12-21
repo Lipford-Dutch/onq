@@ -66,9 +66,11 @@ mean "json"?)`. With `--online` it also asks MCP servers.
 Times are UTC; `duration_ms` is a number. Statuses are `queued` (waiting
 for its turn), `running`, `ok`, `failed`, `cancelled` (a person or a token
 stopped it; `show --json` adds `cancelled_by`, like `"keith"` or
-`"token:ci"`) and `skipped`. A failed or cancelled `for_each` step's
-`output` is `{count, results, failed_index}`, `null` in `results` for each
-item that did not finish; a rerun runs only those. Before a rerun,
+`"token:ci"`, or `null` when nobody is known) and `skipped`. A failed or
+cancelled `for_each` step's `output` is
+`{count, results, failed_index, statuses}`, `null` in `results` for each
+item that did not finish and each item's end in `statuses` (`ok`,
+`failed`, `cancelled`, `not reached`); a rerun runs only the `null` ones. Before a rerun,
 `onq rerun <id> --check` says what it would reuse, or why it would be
 refused.
 
