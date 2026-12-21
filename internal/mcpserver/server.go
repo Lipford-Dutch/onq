@@ -54,6 +54,7 @@ type Backend interface {
 	ListMCPTools(ctx context.Context, server string) ([]mcp.Tool, error)
 	Agents() (map[string]config.Agent, error)
 	Health(version string) HealthInfo
+	DocsURL() string
 }
 
 // WorkflowSummary matches `onq list --json`.
@@ -987,21 +988,13 @@ func registerResources(s *sdk.Server, b Backend, version string) {
 	s.AddResource(&sdk.Resource{
 		URI:         "onq://format",
 		Name:        "format",
-		Description: "OnQ workflow YAML format and CEL expression quick reference",
+		Description: "The OnQ workflow format: every trigger, step kind and key, expressions and run statuses, with a link to the full format",
 		MIMEType:    "text/markdown",
 	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
 		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
 			return nil, err
 		}
-		text := `# OnQ Workflow Format Quick Reference
-
-A workflow is a YAML file in ` + "`<data>/workflows/<slug>.yaml`" + `.
-
-- Top-level keys: ` + "`name`" + `, ` + "`enabled`" + ` (default true), ` + "`overlap`" + ` (skip|queue|allow), ` + "`on`" + `, ` + "`steps`" + `, ` + "`on_failure`" + `.
-- Triggers (` + "`on:`" + `): ` + "`schedule`" + ` (` + "`cron`" + `, ` + "`tz`" + `), ` + "`webhook`" + ` (` + "`path`" + `, ` + "`secret`" + `, ` + "`verify`" + `), ` + "`poll`" + ` (` + "`every`" + `, ` + "`url`" + `, ` + "`items`" + `, ` + "`key`" + `), ` + "`run`" + ` (` + "`status`" + `, ` + "`workflows`" + `).
-- Step kinds: ` + "`http`" + `, ` + "`command`" + `, ` + "`mcp`" + ` (` + "`server`" + `, ` + "`tool`" + `, ` + "`arguments`" + `, ` + "`allow_failure`" + `), ` + "`agent`" + ` (` + "`use`" + `, ` + "`prompt`" + `, ` + "`system`" + `, ` + "`input`" + `, ` + "`json`" + `, ` + "`schema`" + `, ` + "`model`" + `, ` + "`temperature`" + `, ` + "`max_tokens`" + `), ` + "`stop`" + `.
-- Expressions: ` + "`${trigger.body.field}`" + `, ` + "`${steps.<name>.<field>}`" + `, ` + "`${secrets.<name>}`" + `, ` + "`${run.id}`" + `, ` + "`parse_json()`" + `, ` + "`to_json()`" + `, ` + "`now()`" + `.
-`
+		text := "# OnQ workflow format\n\n" + api.FormatGuide(b.DocsURL())
 		return &sdk.ReadResourceResult{
 			Contents: []*sdk.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: text}},
 		}, nil

@@ -49,6 +49,7 @@ type ServedBackend struct {
 	mcpServers map[string]config.MCPServer
 	mcpMgr     *mcp.Manager
 	agents     map[string]config.Agent
+	docsURL    string
 }
 
 // NewServedBackend constructs a ServedBackend with its workflow file store
@@ -76,6 +77,17 @@ func (s *ServedBackend) SetMCP(m *mcp.Manager) { s.mcpMgr = m }
 
 // SetAgents wires serve's configured agents for list_agents.
 func (s *ServedBackend) SetAgents(a map[string]config.Agent) { s.agents = a }
+
+// SetDocsURL sets where onq://format links the full docs (config.yaml docs_url).
+func (s *ServedBackend) SetDocsURL(u string) { s.docsURL = u }
+
+// DocsURL is where the full docs are.
+func (s *ServedBackend) DocsURL() string {
+	if s.docsURL == "" {
+		return config.DefaultDocsURL
+	}
+	return s.docsURL
+}
 
 // Files returns the workflow file store backed by serve's folder and secrets.
 func (s *ServedBackend) Files() *wfiles.Store { return s.files }
@@ -334,6 +346,15 @@ func (f *FolderBackend) mcpServers() (map[string]config.MCPServer, error) {
 }
 
 func (f *FolderBackend) Files() *wfiles.Store { return f.files }
+
+// DocsURL is config.yaml's docs_url, or the default.
+func (f *FolderBackend) DocsURL() string {
+	cfg, err := config.Load(f.dataDir)
+	if err != nil {
+		return config.DefaultDocsURL
+	}
+	return cfg.Docs()
+}
 func (f *FolderBackend) Wait()                { f.wg.Wait() }
 
 func (f *FolderBackend) ListWorkflows(ctx context.Context) ([]WorkflowSummary, error) {

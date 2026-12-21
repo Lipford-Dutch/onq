@@ -14,6 +14,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -260,5 +261,28 @@ func TestStdioRefusesTakenWebhookPath(t *testing.T) {
 	}
 	if res := callTool(t, cs, "write_workflow", map[string]any{"slug": "b", "text": hook("b")}); res.IsError {
 		t.Fatalf("free path: %s", toolText(res))
+	}
+}
+
+// TestFormatResourceIsTheGuide is A1 over MCP: onq://format is the one
+// format guide skill.md also carries, linking the configured docs.
+func TestFormatResourceIsTheGuide(t *testing.T) {
+	data := t.TempDir()
+	if err := os.WriteFile(filepath.Join(data, "config.yaml"), []byte("docs_url: https://docs.example/onq/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cs := connectInMemory(t, NewFolderBackend(FolderOptions{DataDir: data}))
+	rr, err := cs.ReadResource(context.Background(), &sdk.ReadResourceParams{URI: "onq://format"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := rr.Contents[0].Text
+	if !strings.Contains(text, api.FormatGuide("https://docs.example/onq/")) || !strings.Contains(text, "https://docs.example/onq/FORMAT/") {
+		t.Fatalf("onq://format:\n%s", text)
+	}
+	for _, wrong := range []string{"`tz`", "`verify`"} {
+		if strings.Contains(text, wrong) {
+			t.Errorf("onq://format names %s", wrong)
+		}
 	}
 }

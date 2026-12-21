@@ -32,6 +32,7 @@ const TriggerAPI = "api"
 // Options wires the REST API to serve's live components.
 type Options struct {
 	Version      string
+	DocsURL      string // where the full docs are; empty: config.DefaultDocsURL
 	DB           *store.DB
 	Service      *triggers.Service
 	Files        *wfiles.Store
