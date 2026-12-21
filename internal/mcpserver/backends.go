@@ -355,7 +355,8 @@ func (f *FolderBackend) DocsURL() string {
 	}
 	return cfg.Docs()
 }
-func (f *FolderBackend) Wait()                { f.wg.Wait() }
+
+func (f *FolderBackend) Wait() { f.wg.Wait() }
 
 func (f *FolderBackend) ListWorkflows(ctx context.Context) ([]WorkflowSummary, error) {
 	slugs, err := f.files.List()
