@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional existing or new GitHub release tag (leave blank for dry-run artifacts only)'
+        description: 'Existing release tag to rebuild and attach from main (leave blank for dry-run artifacts only)'
         required: false
         default: ''
         type: string
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-desktop-${{ github.ref }}
+  group: release-desktop-${{ github.event_name == 'push' && github.ref_name || (inputs.release_tag != '' && inputs.release_tag || github.ref) }}
   cancel-in-progress: false
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}
           fetch-depth: 0
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -46,6 +46,7 @@ jobs:
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
@@ -54,7 +55,7 @@ jobs:
             TAG="$REF_NAME"
             RELEASE_TAG="$REF_NAME"
             APP_VERSION="${TAG#v}"
-          elif [ -n "$INPUT_TAG" ]; then
+          elif [ "$GITHUB_REF_FULL" = "refs/heads/main" ] && [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
             RELEASE_TAG="$INPUT_TAG"
             APP_VERSION="${TAG#v}"
@@ -130,6 +131,7 @@ jobs:
           fi
 
       - name: Import signing certificate, sign, package DMG, and notarize
+        if: github.event_name == 'push' || github.ref == 'refs/heads/main'
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
@@ -214,6 +216,21 @@ jobs:
           rm -f "$CERT_PATH"
           security delete-keychain "$KEYCHAIN_PATH" || true
 
+      - name: Package unsigned dry-run DMG (non-main dispatch)
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          APP_PATH="desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/OnQ.app"
+          DMG_STAGING="$RUNNER_TEMP/dmg-staging"
+          rm -rf "$DMG_STAGING"
+          mkdir -p "$DMG_STAGING"
+          cp -R "$APP_PATH" "$DMG_STAGING/OnQ.app"
+          ln -s /Applications "$DMG_STAGING/Applications"
+          mkdir -p dist-desktop
+          hdiutil create -volname "OnQ" -srcfolder "$DMG_STAGING" -ov -format UDZO "dist-desktop/OnQ-${TAG}-macOS-arm64-unsigned.dmg"
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -225,14 +242,10 @@ jobs:
     name: Windows (x64 signed NSIS)
     runs-on: windows-latest
     timeout-minutes: 45
-    env:
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}
           fetch-depth: 0
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -250,6 +263,7 @@ jobs:
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
@@ -258,7 +272,7 @@ jobs:
             $tag = $env:REF_NAME
             $releaseTag = $env:REF_NAME
             $appVersion = $tag.TrimStart('v')
-          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+          } elseif (($env:GITHUB_REF_FULL -eq "refs/heads/main") -and (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG))) {
             $tag = $env:INPUT_TAG
             $releaseTag = $env:INPUT_TAG
             $appVersion = $tag.TrimStart('v')
@@ -351,7 +365,12 @@ jobs:
           Write-Host "Staged $dest"
 
       - name: Azure login for Artifact Signing
+        if: github.event_name == 'push' || github.ref == 'refs/heads/main'
         shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           az login --service-principal `
             -u "$env:AZURE_CLIENT_ID" `
@@ -360,6 +379,7 @@ jobs:
             --allow-no-subscriptions
 
       - name: Sign Windows installer with Azure Artifact Signing
+        if: github.event_name == 'push' || github.ref == 'refs/heads/main'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
         with:
           endpoint: https://eus.codesigning.azure.net/
@@ -372,6 +392,7 @@ jobs:
           timestamp-digest: SHA256
 
       - name: Verify Authenticode signature
+        if: github.event_name == 'push' || github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           TAG: ${{ steps.meta.outputs.tag }}
@@ -397,7 +418,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}
           fetch-depth: 0
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -414,6 +435,7 @@ jobs:
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
@@ -422,7 +444,7 @@ jobs:
             TAG="$REF_NAME"
             RELEASE_TAG="$REF_NAME"
             APP_VERSION="${TAG#v}"
-          elif [ -n "$INPUT_TAG" ]; then
+          elif [ "$GITHUB_REF_FULL" = "refs/heads/main" ] && [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
             RELEASE_TAG="$INPUT_TAG"
             APP_VERSION="${TAG#v}"
@@ -534,7 +556,7 @@ jobs:
   publish:
     name: Publish desktop assets to GitHub Release
     needs: [macos, windows, linux]
-    if: github.event_name == 'push' || inputs.release_tag != ''
+    if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.release_tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

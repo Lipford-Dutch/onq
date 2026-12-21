@@ -16,8 +16,8 @@ On first launch, OnQ starts in **Local workspace** mode with zero setup:
   loopback port (`127.0.0.1`), retrying if another process claims the port
   first.
 - Stops the local server cleanly via stdin EOF (allowing HTTP requests and
-  running workflows to drain) when you choose **Quit OnQ** or switch to a
-  remote server.
+  running workflows up to 45 seconds to drain) when you choose **Quit OnQ** or
+  switch to a remote server.
 
 ### Remote server profiles
 
@@ -25,8 +25,8 @@ You can add one or more remote server profiles to connect the desktop app to
 a self-hosted remote OnQ server:
 
 1. Open the switcher from the menu bar (**Workspace → Switch server or
-   workspace…**), from the tray icon, or by pressing `Cmd+Shift+S` on macOS
-   (`Ctrl+Shift+S` on Windows and Linux).
+   workspace…**), from the tray or menu bar icon, or by pressing `Cmd+Shift+S`
+   on macOS (`Ctrl+Shift+S` on Windows and Linux).
 2. Click **Add remote server**.
 3. Enter a friendly name (for example, `Production Ops`) and the server's
    origin URL (for example, `https://onq.example.org`).
@@ -35,7 +35,9 @@ a self-hosted remote OnQ server:
 When a remote profile is active:
 
 - OnQ stops the bundled local `onq` server if it is running so no unnecessary
-  background process or data-folder lock is left behind.
+  background process or data-folder lock is left behind. Local schedules do not
+  fire while a remote server is active; they run only while **Local workspace**
+  is active.
 - Your active profile and saved remote profiles persist across restarts in
   `server-profiles.json` (created with `0600` permissions on Unix) inside the
   platform app config folder.
@@ -54,14 +56,20 @@ Only one copy of the desktop app runs at a time; launching OnQ again focuses
 the running window.
 
 - **macOS and Windows:** Closing the window hides it to the menu bar (macOS)
-  or system tray (Windows) so the local server and its schedules keep running.
-  The tray menu shows the active workspace name and provides **Open OnQ**,
-  **Switch server or workspace…**, **Open data folder**, and **Quit OnQ**.
-  Choose **Quit OnQ** to stop the local server and exit.
+  or system tray (Windows). While **Local workspace** is active, the bundled
+  local server and its schedules keep running; while a remote server is active,
+  the local server and its schedules are stopped and the tray label says so.
+  The menu shows the active workspace, **Open OnQ**, **Switch server or
+  workspace…**, **Open data folder**, and **Quit OnQ**. Choose **Quit OnQ** to
+  stop the local server (waiting up to 45 seconds for running workflows to
+  finish) and exit.
 - **Linux:** OnQ uses the system tray when the desktop session provides a
-  StatusNotifier tray (`org.kde.StatusNotifierWatcher`). On sessions without a
-  tray, closing the window stops the local server and quits immediately so the
-  app cannot disappear without a way to bring it back.
+  StatusNotifier watcher with a registered tray host
+  (`org.kde.StatusNotifierWatcher` with `IsStatusNotifierHostRegistered`). On
+  sessions without a tray host, or when neither `dbus-send` nor `gdbus` is on
+  `PATH`, closing the window stops the local server (waiting up to 45 seconds
+  for running workflows to finish) and exits so the app cannot disappear
+  without a way to bring it back.
 
 ## Where your data lives
 
@@ -76,7 +84,11 @@ default data folder:
 | Linux | `$XDG_DATA_HOME/com.lipforddutch.onq` (default `~/.local/share/com.lipforddutch.onq`) | `$XDG_DATA_HOME/onq` (default `~/.local/share/onq`) |
 
 You can view the exact path in the **Workspaces and servers** switcher with
-**Open folder** and **Copy path**, or open it from the tray menu.
+**Open folder** and **Copy path**, or open it from the tray or menu bar.
+
+The commands below require the `onq` CLI on your `PATH` (see
+[Install](INSTALL.md)); use the same `onq` version as the desktop app when
+opening the same data folder.
 
 To inspect or run the desktop app's workflows from a terminal, pass `--data`:
 

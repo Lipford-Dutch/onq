@@ -105,11 +105,15 @@
       color: var(--ink);
       font: 400 14px/20px var(--font-sans);
       -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    body {
+      min-height: 100vh;
       display: flex;
       align-items: center;
       justify-content: center;
       padding: var(--space-6);
-      user-select: none;
     }
 
     body.notice-mode {
@@ -136,7 +140,7 @@
     }
 
     .sheet.notice {
-      max-width: 400px;
+      max-width: 100%;
       padding: var(--space-4);
       text-align: left;
     }
@@ -582,7 +586,7 @@
         <button id="btn-open-switcher-from-loading" class="ghost" type="button">Switch server or workspace…</button>
       </div>
       <p id="connecting-tray-note" class="tray-note">
-        OnQ keeps running in the tray when you close this window so schedules fire. Choose Quit OnQ from the tray menu to stop it.
+        OnQ keeps running in the tray when you close this window. Local schedules run only while the local workspace is active. Choose Quit OnQ from the tray menu to stop it.
       </p>
       <p class="shortcut-hint">Press <kbd>Cmd/Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> anytime to switch servers.</p>
     </section>
@@ -640,10 +644,11 @@
           </div>
         </div>
         <div id="data-folder-path" class="data-folder-path">Loading…</div>
+        <div id="data-folder-error" class="form-error hidden" role="alert"></div>
       </div>
 
       <p id="switcher-tray-note" class="footnote">
-        OnQ keeps running in the tray when you close this window so schedules fire. Choose Quit OnQ from the tray menu to stop it.
+        OnQ keeps running in the tray when you close this window. Local schedules run only while the local workspace is active. Choose Quit OnQ from the tray menu to stop it.
       </p>
 
       <p class="footnote">
@@ -653,8 +658,8 @@
 
     <!-- First-close tray notice view -->
     <section id="view-tray-notice" class="hidden">
-      <p class="notice-body">
-        OnQ keeps running in the tray so schedules fire. Choose <strong>Quit OnQ</strong> from the tray menu to stop it.
+      <p id="tray-notice-body" class="notice-body">
+        OnQ keeps running in the tray when you close this window. Local schedules run only while the local workspace is active. Choose Quit OnQ from the tray menu to stop it.
       </p>
       <div class="actions right">
         <button id="btn-dismiss-tray-notice" class="primary" type="button">Got it</button>
@@ -685,6 +690,7 @@
       var statusEl = document.getElementById("status");
       var connectingTrayNote = document.getElementById("connecting-tray-note");
       var switcherTrayNote = document.getElementById("switcher-tray-note");
+      var trayNoticeBody = document.getElementById("tray-notice-body");
       var errorTarget = document.getElementById("error-target");
       var errorHeading = document.getElementById("error-heading");
       var errorEl = document.getElementById("error");
@@ -701,6 +707,7 @@
       var btnFormSubmit = document.getElementById("btn-form-submit");
       var btnFormSaveOnly = document.getElementById("btn-form-save-only");
       var dataFolderPathEl = document.getElementById("data-folder-path");
+      var dataFolderErrorEl = document.getElementById("data-folder-error");
       var btnOpenDataFolder = document.getElementById("btn-open-data-folder");
       var btnCopyDataFolder = document.getElementById("btn-copy-data-folder");
 
@@ -730,10 +737,25 @@
         return profile.name;
       }
 
+      function showDataFolderError(msg) {
+        if (!msg) {
+          dataFolderErrorEl.classList.add("hidden");
+          dataFolderErrorEl.textContent = "";
+        } else {
+          dataFolderErrorEl.textContent = String(msg);
+          dataFolderErrorEl.classList.remove("hidden");
+        }
+      }
+
       function renderTrayNotes() {
         var trayOn = !state || state.tray_active !== false;
         connectingTrayNote.classList.toggle("hidden", !trayOn);
         switcherTrayNote.classList.toggle("hidden", !trayOn);
+        if (state && state.tray_notice_text) {
+          connectingTrayNote.textContent = state.tray_notice_text;
+          switcherTrayNote.textContent = state.tray_notice_text;
+          trayNoticeBody.textContent = state.tray_notice_text;
+        }
       }
 
       function renderDataFolder() {
@@ -969,6 +991,7 @@
       }
 
       async function copyDataFolderPath() {
+        showDataFolderError("");
         var text = (state && state.app_data_dir) || dataFolderPathEl.textContent || "";
         if (!text || text === "Loading…") return;
         try {
@@ -989,7 +1012,7 @@
             btnCopyDataFolder.textContent = "Copy path";
           }, 1500);
         } catch (err) {
-          showFormError("Could not copy path: " + err);
+          showDataFolderError("Could not copy path: " + err);
         }
       }
 
@@ -1032,10 +1055,11 @@
 
       btnOpenDataFolder.addEventListener("click", async function () {
         if (!invoke) return;
+        showDataFolderError("");
         try {
           await invoke("open_data_folder");
         } catch (err) {
-          showFormError(err);
+          showDataFolderError("Could not open folder: " + err);
         }
       });
       btnCopyDataFolder.addEventListener("click", copyDataFolderPath);
@@ -1078,6 +1102,7 @@
         var requestedView = params.get("view");
         if (requestedView === "tray-notice") {
           setView("tray-notice");
+          await refreshState();
           return;
         }
         await refreshState();

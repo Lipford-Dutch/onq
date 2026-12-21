@@ -18,7 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuBuilder, MenuItem, MenuItemBuilder, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::window::Color;
+use tauri::{
+    AppHandle, Manager, RunEvent, State, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use url::Url;
 
 #[cfg(target_os = "windows")]
@@ -38,6 +41,7 @@ const MENU_OPEN_DATA_FOLDER: &str = "open_data_folder";
 const MENU_RELOAD_VIEW: &str = "reload_view";
 const MENU_QUIT_ONQ: &str = "quit_onq";
 
+const TRAY_ID: &str = "main-tray";
 const TRAY_OPEN_ONQ: &str = "tray_open_onq";
 const TRAY_ACTIVE_WORKSPACE: &str = "tray_active_workspace";
 const TRAY_SWITCH_SERVER: &str = "tray_switch_server";
@@ -47,6 +51,9 @@ const TRAY_QUIT_ONQ: &str = "tray_quit_onq";
 const MAX_LOCAL_START_ATTEMPTS: usize = 3;
 const LOG_TAIL_MAX_LINES: usize = 12;
 const LOG_TAIL_MAX_CHARS: usize = 1500;
+
+const TRAY_NOTICE_WIDTH: f64 = 480.0;
+const TRAY_NOTICE_HEIGHT: f64 = 260.0;
 
 struct RuntimeState {
     store: ProfileStore,
@@ -81,12 +88,16 @@ struct DesktopStateSnapshot {
     last_error: Option<String>,
     app_data_dir: String,
     tray_active: bool,
+    os: String,
+    tray_notice_text: String,
 }
 
 impl AppState {
     fn snapshot(&self) -> DesktopStateSnapshot {
         let rt = self.runtime.lock().expect("runtime mutex poisoned");
         let active_profile = rt.store.active_profile();
+        let os = std::env::consts::OS;
+        let tray_notice_text = tray_close_notice_text(active_profile.mode, os);
         DesktopStateSnapshot {
             profiles: rt.store.all_profiles(),
             active_profile_id: active_profile.id.clone(),
@@ -97,6 +108,8 @@ impl AppState {
             last_error: rt.last_error.clone(),
             app_data_dir: self.app_data_dir.display().to_string(),
             tray_active: rt.tray_active,
+            os: os.to_string(),
+            tray_notice_text,
         }
     }
 
@@ -124,7 +137,7 @@ impl AppState {
     fn update_tray_workspace_label(&self, profile: &ServerProfile) {
         if let Ok(rt) = self.runtime.lock() {
             if let Some(item) = &rt.tray_active_item {
-                let _ = item.set_text(format!("Active: {}", profile.name));
+                let _ = item.set_text(tray_workspace_label(profile));
             }
         }
     }
@@ -135,6 +148,39 @@ fn default_bundled_ui_base() -> &'static str {
         "http://tauri.localhost"
     } else {
         "tauri://localhost"
+    }
+}
+
+fn window_background_for_theme(theme: Theme) -> Color {
+    match theme {
+        Theme::Dark => Color(0x0f, 0x11, 0x13, 0xff),
+        _ => Color(0xf6, 0xf7, 0xf8, 0xff),
+    }
+}
+
+fn tray_workspace_label(profile: &ServerProfile) -> String {
+    match profile.mode {
+        ServerMode::Local => format!("Active: {}", profile.name),
+        ServerMode::Remote => format!(
+            "Active: {} — Local schedules stopped (remote server active)",
+            profile.name
+        ),
+    }
+}
+
+fn tray_close_notice_text(mode: ServerMode, os: &str) -> String {
+    let (location, menu_phrase) = if os == "macos" {
+        ("menu bar", "the menu bar")
+    } else {
+        ("tray", "the tray menu")
+    };
+    match mode {
+        ServerMode::Local => format!(
+            "OnQ keeps running in the {location} when you close this window. Local schedules run only while the local workspace is active. Choose Quit OnQ from {menu_phrase} to stop it."
+        ),
+        ServerMode::Remote => format!(
+            "OnQ stays in the {location} when you close this window. Local schedules are stopped while a remote server is active and run only while the local workspace is active. Choose Quit OnQ from {menu_phrase} to exit."
+        ),
     }
 }
 
@@ -196,7 +242,7 @@ fn format_startup_failure(summary: &str, log_tail: Option<&str>, log_path: &Path
 
 #[cfg(target_os = "linux")]
 fn detect_tray_available() -> bool {
-    if let Ok(out) = Command::new("dbus-send")
+    let has_watcher_dbus = Command::new("dbus-send")
         .args([
             "--session",
             "--dest=org.freedesktop.DBus",
@@ -208,14 +254,36 @@ fn detect_tray_available() -> bool {
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
-    {
+        .output();
+
+    if let Ok(out) = has_watcher_dbus {
         if out.status.success() {
-            return String::from_utf8_lossy(&out.stdout).contains("boolean true");
+            if !String::from_utf8_lossy(&out.stdout).contains("boolean true") {
+                return false;
+            }
+            if let Ok(host_out) = Command::new("dbus-send")
+                .args([
+                    "--session",
+                    "--dest=org.kde.StatusNotifierWatcher",
+                    "--type=method_call",
+                    "--print-reply",
+                    "/StatusNotifierWatcher",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "string:org.kde.StatusNotifierWatcher",
+                    "string:IsStatusNotifierHostRegistered",
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+            {
+                return host_out.status.success()
+                    && String::from_utf8_lossy(&host_out.stdout).contains("boolean true");
+            }
+            return false;
         }
     }
 
-    if let Ok(out) = Command::new("gdbus")
+    let has_watcher_gdbus = Command::new("gdbus")
         .args([
             "call",
             "--session",
@@ -229,10 +297,34 @@ fn detect_tray_available() -> bool {
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
-    {
+        .output();
+
+    if let Ok(out) = has_watcher_gdbus {
         if out.status.success() {
-            return String::from_utf8_lossy(&out.stdout).contains("(true,)");
+            if !String::from_utf8_lossy(&out.stdout).contains("(true,)") {
+                return false;
+            }
+            if let Ok(host_out) = Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.kde.StatusNotifierWatcher",
+                    "--object-path",
+                    "/StatusNotifierWatcher",
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "org.kde.StatusNotifierWatcher",
+                    "IsStatusNotifierHostRegistered",
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+            {
+                return host_out.status.success()
+                    && String::from_utf8_lossy(&host_out.stdout).contains("true");
+            }
+            return false;
         }
     }
 
@@ -573,21 +665,50 @@ fn show_tray_notice_window(handle: &AppHandle) {
         let _ = existing.set_focus();
         return;
     }
-    let _ = WebviewWindowBuilder::new(
+    let theme = handle
+        .get_webview_window("main")
+        .and_then(|w| w.theme().ok())
+        .unwrap_or(Theme::Light);
+    if let Ok(win) = WebviewWindowBuilder::new(
         handle,
         "tray-notice",
         WebviewUrl::App("index.html?view=tray-notice".into()),
     )
     .title("OnQ")
-    .inner_size(440.0, 190.0)
+    .inner_size(TRAY_NOTICE_WIDTH, TRAY_NOTICE_HEIGHT)
     .resizable(false)
     .center()
-    .build();
+    .visible(false)
+    .background_color(window_background_for_theme(theme))
+    .build()
+    {
+        let _ = win.show();
+    }
 }
 
-fn request_quit(handle: &AppHandle, quitting: &Arc<AtomicBool>) {
-    quitting.store(true, Ordering::SeqCst);
-    handle.exit(0);
+fn request_quit(handle: &AppHandle, state: &AppState) {
+    if state.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    for label in ["main", "tray-notice"] {
+        if let Some(win) = handle.get_webview_window(label) {
+            let _ = win.hide();
+        }
+    }
+    if let Some(tray) = handle.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some("Stopping OnQ…"));
+    }
+    if let Ok(rt) = state.runtime.lock() {
+        if let Some(item) = &rt.tray_active_item {
+            let _ = item.set_text("Stopping OnQ…");
+        }
+    }
+    let handle_clone = handle.clone();
+    let child_slot = Arc::clone(&state.child_slot);
+    thread::spawn(move || {
+        stop_server(&child_slot);
+        handle_clone.exit(0);
+    });
 }
 
 fn escape_js_string(s: &str) -> String {
@@ -1018,12 +1139,10 @@ fn setup_tray(
     active_profile: &ServerProfile,
 ) -> tauri::Result<MenuItem<tauri::Wry>> {
     let open_item = MenuItemBuilder::with_id(TRAY_OPEN_ONQ, "Open OnQ").build(handle)?;
-    let active_item = MenuItemBuilder::with_id(
-        TRAY_ACTIVE_WORKSPACE,
-        format!("Active: {}", active_profile.name),
-    )
-    .enabled(false)
-    .build(handle)?;
+    let active_item =
+        MenuItemBuilder::with_id(TRAY_ACTIVE_WORKSPACE, tray_workspace_label(active_profile))
+            .enabled(false)
+            .build(handle)?;
     let switch_item = MenuItemBuilder::with_id(TRAY_SWITCH_SERVER, "Switch server or workspace…")
         .build(handle)?;
     let data_item =
@@ -1040,7 +1159,7 @@ fn setup_tray(
         .item(&quit_item)
         .build()?;
 
-    let mut builder = TrayIconBuilder::with_id("main-tray")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&tray_menu)
         .tooltip("OnQ")
         .show_menu_on_left_click(cfg!(target_os = "macos"));
@@ -1064,7 +1183,7 @@ fn setup_tray(
                 let _ = open_path_in_file_manager(&state_for_tray.app_data_dir);
             }
             TRAY_QUIT_ONQ => {
-                request_quit(app_handle, &state_for_tray.quitting);
+                request_quit(app_handle, &state_for_tray);
             }
             _ => {}
         })
@@ -1297,6 +1416,7 @@ fn main() {
                 .ok_or("missing main window configuration")?;
 
             let window = WebviewWindowBuilder::from_config(&handle, &win_cfg)?
+                .visible(false)
                 .on_navigation(move |url| {
                     let allowed = runtime_for_nav
                         .lock()
@@ -1312,6 +1432,12 @@ fn main() {
                     }
                 })
                 .build()?;
+
+            // Match the native window background to the system theme before showing
+            // so light mode does not flash dark and dark mode does not flash white.
+            let theme = window.theme().unwrap_or(Theme::Light);
+            let _ = window.set_background_color(Some(window_background_for_theme(theme)));
+            let _ = window.show();
 
             // Record the exact bundled UI origin Tauri used on this platform.
             if let Ok(initial_url) = window.url() {
@@ -1380,7 +1506,7 @@ fn main() {
                     }
                 }
                 MENU_QUIT_ONQ => {
-                    request_quit(app_handle, &state_for_menu.quitting);
+                    request_quit(app_handle, &state_for_menu);
                 }
                 _ => {}
             });
@@ -1491,6 +1617,52 @@ mod tests {
     }
 
     #[test]
+    fn tray_labels_and_notice_text_reflect_profile_mode_and_os() {
+        let local = ServerProfile::local();
+        let remote = ServerProfile {
+            id: "remote-1".to_string(),
+            name: "Production Ops".to_string(),
+            mode: ServerMode::Remote,
+            url: Some("https://onq.example.org".to_string()),
+        };
+
+        assert_eq!(tray_workspace_label(&local), "Active: Local workspace");
+        assert!(tray_workspace_label(&remote).contains("Production Ops"));
+        assert!(tray_workspace_label(&remote)
+            .contains("Local schedules stopped (remote server active)"));
+
+        let local_win = tray_close_notice_text(ServerMode::Local, "windows");
+        assert!(local_win.contains("tray"));
+        assert!(local_win.contains("only while the local workspace is active"));
+
+        let local_mac = tray_close_notice_text(ServerMode::Local, "macos");
+        assert!(local_mac.contains("menu bar"));
+        assert!(!local_mac.contains("tray"));
+        assert!(local_mac.contains("only while the local workspace is active"));
+
+        let remote_win = tray_close_notice_text(ServerMode::Remote, "windows");
+        assert!(remote_win.contains("Local schedules are stopped while a remote server is active"));
+        assert!(remote_win.contains("tray"));
+
+        let remote_mac = tray_close_notice_text(ServerMode::Remote, "macos");
+        assert!(remote_mac.contains("Local schedules are stopped while a remote server is active"));
+        assert!(remote_mac.contains("menu bar"));
+        assert!(!remote_mac.contains("tray"));
+    }
+
+    #[test]
+    fn window_background_matches_system_theme_tokens() {
+        assert_eq!(
+            window_background_for_theme(Theme::Light),
+            Color(0xf6, 0xf7, 0xf8, 0xff)
+        );
+        assert_eq!(
+            window_background_for_theme(Theme::Dark),
+            Color(0x0f, 0x11, 0x13, 0xff)
+        );
+    }
+
+    #[test]
     fn desktop_version_matches_cargo_and_tauri_conf() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let conf_raw = fs::read_to_string(manifest_dir.join("tauri.conf.json")).unwrap();
@@ -1518,7 +1690,13 @@ mod tests {
         );
         let conf_raw = fs::read_to_string(manifest_dir.join("tauri.conf.json")).unwrap();
         let conf: serde_json::Value = serde_json::from_str(&conf_raw).unwrap();
-        assert!(conf["app"]["security"]["csp"].is_null());
+        if let Some(csp) = conf["app"]["security"]["csp"].as_str() {
+            let lower = csp.to_ascii_lowercase();
+            assert!(
+                !lower.contains("http:") && !lower.contains("https:"),
+                "CSP must not allow remote origins: {csp}"
+            );
+        }
     }
 
     #[test]
@@ -1556,7 +1734,9 @@ mod tests {
         assert!(html.contains("open_data_folder"));
         assert!(html.contains("Open folder"));
         assert!(html.contains("Copy path"));
-        assert!(html.contains("keeps running in the tray"));
+        assert!(html.contains("data-folder-error"));
+        assert!(html.contains("tray_notice_text"));
+        assert!(html.contains("only while the local workspace is active"));
     }
 
     #[test]
@@ -1577,6 +1757,18 @@ mod tests {
         assert!(
             wf.contains("git rev-parse HEAD"),
             "workflow must verify checked-out commit matches tag"
+        );
+        assert!(
+            wf.contains("github.ref == 'refs/heads/main'"),
+            "signing and publish must be gated to tag pushes or dispatches from main"
+        );
+        assert!(
+            wf.contains("inputs.release_tag != '' && inputs.release_tag"),
+            "concurrency group must be keyed on the release tag"
+        );
+        assert!(
+            !wf.contains("existing or new"),
+            "release_tag description must not claim new tags work"
         );
         assert!(
             !wf.contains("@tauri-apps/cli@2\n") && !wf.contains("@tauri-apps/cli@2 "),
