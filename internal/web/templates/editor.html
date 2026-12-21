@@ -59,9 +59,33 @@
 
   <div class="field">
     <label for="text">Workflow YAML</label>
-    <textarea id="text" name="text" class="editor" rows="22" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"{{if .Errors}} aria-invalid="true"{{end}} aria-describedby="text-hint">{{.Text}}</textarea>
+    <div class="editor-wrap{{if .Errors}} editor-wrap--invalid{{end}}">
+      <div class="editor-gutter" aria-hidden="true">{{- range .Lines}}<span class="editor-gutter__line">{{.}}</span>{{- end}}</div>
+      <textarea id="text" name="text" class="editor" rows="{{.Rows}}" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"{{if .Errors}} aria-invalid="true"{{end}} aria-describedby="text-hint">
+{{.Text}}</textarea>
+    </div>
     <p id="text-hint" class="hint">YAML requires spaces for indentation, not tabs. See the <a href="{{.FormatDocsURL}}" target="_blank" rel="noopener noreferrer">workflow format docs{{icon "external-link"}}</a>.</p>
   </div>
+
+  <details class="editor-names">
+    <summary>{{icon "chevron-right"}}Names you can use</summary>
+    <div class="panel">
+      <dl class="kv">
+        <div class="kv__row">
+          <dt>Secrets <code>${secrets.name}</code></dt>
+          <dd class="data">{{if .SecretNames}}{{range $i, $n := .SecretNames}}{{if $i}}, {{end}}{{$n}}{{end}}{{else}}<span class="muted">None defined</span>{{end}}</dd>
+        </div>
+        <div class="kv__row">
+          <dt>MCP servers <code>mcp.server</code></dt>
+          <dd class="data">{{if .MCPNames}}{{range $i, $n := .MCPNames}}{{if $i}}, {{end}}{{$n}}{{end}}{{else}}<span class="muted">None configured</span>{{end}}</dd>
+        </div>
+        <div class="kv__row">
+          <dt>Agents <code>agent.use</code></dt>
+          <dd class="data">{{if .AgentNames}}{{range $i, $n := .AgentNames}}{{if $i}}, {{end}}{{$n}}{{end}}{{else}}<span class="muted">None configured</span>{{end}}</dd>
+        </div>
+      </dl>
+    </div>
+  </details>
 
   <div class="actions">
     <button class="button button--primary" type="submit" name="action" value="save">{{if .Create}}Create workflow{{else}}Save{{end}}</button>

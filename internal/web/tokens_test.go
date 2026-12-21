@@ -98,6 +98,71 @@ func TestTokensPageCreateRevealAndRevoke(t *testing.T) {
 	}
 }
 
+func TestTokensPagePolishU1U11(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tokLive, err := tokens.OpenLive(filepath.Join(dir, tokens.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(Options{
+		History:   db,
+		Workflows: &Folder{DB: db, Data: dir, Secrets: secrets.Map{}},
+		Runner:    &recordingRunner{},
+		Redactor:  secrets.NewRedactor(secrets.Map{}),
+		Tokens:    tokLive,
+	})
+
+	req := httptest.NewRequest("GET", "http://127.0.0.1/tokens", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	body := rr.Body.String()
+	for _, want := range []string{
+		"<h1>API and agent tokens</h1>",
+		`class="scopes"`,
+		`class="button button--primary"`,
+		`class="empty"`,
+		"Limits what <code>read</code> and <code>run</code> can see and start.",
+		"Not allowed with <code>admin</code>.",
+		"includes <code>read</code>",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET /tokens missing %q", want)
+		}
+	}
+
+	csrf := extractCSRF(t, body)
+	cookies := rr.Result().Cookies()
+	form := url.Values{"csrf": {csrf}, "name": {"bot"}, "scopes": {"read"}}
+	postReq := httptest.NewRequest("POST", "http://127.0.0.1/tokens", strings.NewReader(form.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.Header.Set("Origin", "http://127.0.0.1")
+	for _, c := range cookies {
+		postReq.AddCookie(c)
+	}
+	postRR := httptest.NewRecorder()
+	h.ServeHTTP(postRR, postReq)
+	createdBody := postRR.Body.String()
+	for _, want := range []string{
+		`class="payload payload--wrap"`,
+		`class="payload__label">Claude Code`,
+		`class="payload__label">Codex / OpenCode / MCP JSON`,
+		`class="payload__label">Remote OnQ CLI`,
+		`class="payload__label">curl (REST API v1)`,
+	} {
+		if !strings.Contains(createdBody, want) {
+			t.Errorf("POST /tokens missing %q", want)
+		}
+	}
+}
+
 func extractCSRF(t *testing.T, html string) string {
 	t.Helper()
 	const marker = `name="csrf" value="`

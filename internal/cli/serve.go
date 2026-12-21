@@ -187,6 +187,10 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 			DocsURL:           cfg.Docs(),
 			MCPServers:        cfg.MCPServers,
 			Agents:            cfg.Agents,
+			Retention:         cfg.Retention,
+			Network:           cfg.Network,
+			Notifications:     cfg.Notifications,
+			GitCommitOnSave:   cfg.GitCommitOnSave,
 			SecretNames:       func() []string { return svc.Secrets().Names() },
 		},
 	})

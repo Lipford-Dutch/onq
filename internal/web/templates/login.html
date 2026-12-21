@@ -41,7 +41,8 @@
   {{- if .SavedText}}
   <div class="field">
     <label for="saved-text">Your unsaved workflow YAML</label>
-    <textarea id="saved-text" class="editor" rows="12" readonly spellcheck="false" wrap="off">{{.SavedText}}</textarea>
+    <textarea id="saved-text" class="editor" rows="12" readonly spellcheck="false" wrap="off">
+{{.SavedText}}</textarea>
   </div>
   {{- end}}
 </div>

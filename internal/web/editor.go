@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
@@ -18,10 +19,12 @@ const (
 	maxEditorBody   = 4 << 20 // 4 MiB URL-encoded form body for editor POSTs
 )
 
-// newWorkflowSample is the starter YAML shown on GET /new. It starts with
+// newWorkflowSample returns the starter YAML shown on GET /new. It starts with
 // enabled: false so saving a draft does not immediately activate triggers.
-const newWorkflowSample = `# A sample workflow. Run it by hand: onq run hello
-# Every key is described in docs/FORMAT.md.
+func newWorkflowSample(formatDocsURL string) string {
+	return fmt.Sprintf(`# A sample workflow. Give it a name above and create it, then run it by hand
+# with the Run button on its page, or: onq run <name>
+# Every key is described in the workflow format docs: %s
 name: Hello
 enabled: false
 on:
@@ -37,7 +40,8 @@ steps:
   - name: repeat
     command:
       argv: [echo, "greet printed ${size(steps.greet.stdout)} characters"]
-`
+`, formatDocsURL)
+}
 
 type editorPage struct {
 	base
@@ -55,6 +59,45 @@ type editorPage struct {
 	Errors        []string
 	ProblemNote   string // top-level problem sentence (conflict, removed, missing hash, too large, read-only)
 	DiskText      string // redacted current text on disk (stale-file conflict or read-only view)
+	Rows          int
+	Lines         []int
+	SecretNames   []string
+	MCPNames      []string
+	AgentNames    []string
+}
+
+func (s *server) renderEditor(w http.ResponseWriter, status int, p editorPage) {
+	// The gutter numbers every row of the box; the box has room for ten
+	// more lines than the text, so typed lines stay numbered until Check.
+	lineCount := strings.Count(p.Text, "\n") + 1
+	rows := max(30, lineCount+10)
+	p.Rows = rows
+	p.Lines = make([]int, rows)
+	for i := range rows {
+		p.Lines[i] = i + 1
+	}
+	if raw := s.secretNames(); len(raw) > 0 {
+		p.SecretNames = make([]string, len(raw))
+		for i, n := range raw {
+			p.SecretNames[i] = s.clean(n)
+		}
+		sort.Strings(p.SecretNames)
+	}
+	if len(s.Settings.MCPServers) > 0 {
+		p.MCPNames = make([]string, 0, len(s.Settings.MCPServers))
+		for n := range s.Settings.MCPServers {
+			p.MCPNames = append(p.MCPNames, s.clean(n))
+		}
+		sort.Strings(p.MCPNames)
+	}
+	if len(s.Settings.Agents) > 0 {
+		p.AgentNames = make([]string, 0, len(s.Settings.Agents))
+		for n := range s.Settings.Agents {
+			p.AgentNames = append(p.AgentNames, s.clean(n))
+		}
+		sort.Strings(p.AgentNames)
+	}
+	s.page(w, status, "editor", p)
 }
 
 type deletePage struct {
@@ -68,53 +111,61 @@ type gitDeleter interface {
 	DeleteResult(ctx context.Context, slug string) (wfiles.GitResult, error)
 }
 
-func (s *server) putNotice(msg string) string {
+// gitNotice is the Git outcome of a save or delete, shown once on the next
+// page: a skipped commit is a .notice, a failed one a .problem.
+type gitNotice struct {
+	Text    string
+	Problem bool
+}
+
+func (s *server) putNotice(n gitNotice) string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	id := hex.EncodeToString(b[:])
 	s.noticesMu.Lock()
 	defer s.noticesMu.Unlock()
 	if s.notices == nil {
-		s.notices = map[string]string{}
+		s.notices = map[string]gitNotice{}
 	}
 	if len(s.notices) >= 64 {
 		clear(s.notices)
 	}
-	s.notices[id] = msg
+	s.notices[id] = n
 	return id
 }
 
-func (s *server) takeNotice(id string) string {
+func (s *server) takeNotice(id string) gitNotice {
 	if id == "" {
-		return ""
+		return gitNotice{}
 	}
 	s.noticesMu.Lock()
 	defer s.noticesMu.Unlock()
-	msg := s.notices[id]
+	n := s.notices[id]
 	delete(s.notices, id)
-	return msg
+	return n
 }
 
-func gitNoticeMessage(verb string, res wfiles.GitResult) string {
+func gitNoticeMessage(verb string, res wfiles.GitResult) gitNotice {
 	switch res.Status {
 	case wfiles.GitFailed:
 		if res.Reason == "" {
-			return verb + ", but Git commit failed."
+			return gitNotice{Text: verb + ", but Git commit failed.", Problem: true}
 		}
-		return fmt.Sprintf("%s, but Git commit failed: %s", verb, res.Reason)
+		return gitNotice{Text: fmt.Sprintf("%s, but Git commit failed: %s", verb, res.Reason), Problem: true}
 	case wfiles.GitSkipped:
 		if res.Reason == "" || res.Reason == "unchanged workflow" {
-			return ""
+			return gitNotice{}
 		}
-		return fmt.Sprintf("%s, but Git commit was skipped: %s", verb, res.Reason)
+		return gitNotice{Text: fmt.Sprintf("%s, but Git commit was skipped: %s", verb, res.Reason)}
 	default:
-		return ""
+		return gitNotice{}
 	}
 }
 
 func (s *server) redirectWithGit(w http.ResponseWriter, r *http.Request, target, verb string, res wfiles.GitResult) {
-	if msg := s.clean(gitNoticeMessage(verb, res)); msg != "" {
-		target += "?notice=" + s.putNotice(msg)
+	if n := gitNoticeMessage(verb, res); n.Text != "" {
+		n.Text = s.clean(n.Text)
+		target += "?notice=" + s.putNotice(n)
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
@@ -173,14 +224,15 @@ func (s *server) workflowNew(w http.ResponseWriter, r *http.Request) {
 	}
 	b := s.base(w, r, "workflows")
 	b.HideTheme = true
+	docsURL := s.formatDocsURL()
 	p := editorPage{
 		base:          b,
 		Create:        true,
 		Dir:           s.clean(s.Workflows.Dir()),
-		Text:          newWorkflowSample,
-		FormatDocsURL: s.formatDocsURL(),
+		Text:          newWorkflowSample(docsURL),
+		FormatDocsURL: docsURL,
 	}
-	s.page(w, http.StatusOK, "editor", p)
+	s.renderEditor(w, http.StatusOK, p)
 }
 
 // workflowCreate is POST /workflows: check or create a new workflow file.
@@ -206,7 +258,7 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 
 	if len(text) > maxWorkflowText {
 		p.ProblemNote = fmt.Sprintf("The workflow text is %d bytes, larger than the 1 MiB browser editor limit. Nothing was written.", len(text))
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 		return
 	}
 
@@ -221,17 +273,17 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 		errs, err := s.validateEditorText(r.Context(), ed, slug, text)
 		if err != nil {
 			p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
-			s.page(w, http.StatusInternalServerError, "editor", p)
+			s.renderEditor(w, http.StatusInternalServerError, p)
 			return
 		}
 		if slugErr == "" && len(errs) == 0 {
 			p.ValidMessage = s.clean(fmt.Sprintf("Valid: %s.yaml has no errors.", slug))
-			s.page(w, http.StatusOK, "editor", p)
+			s.renderEditor(w, http.StatusOK, p)
 			return
 		}
 		p.SlugError = s.clean(slugErr)
 		p.Errors = errs
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 		return
 	}
 
@@ -240,19 +292,19 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 		if errs, err := s.validateEditorText(r.Context(), ed, slug, text); err == nil && len(errs) > 0 {
 			p.Errors = errs
 		}
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 		return
 	}
 
 	errs, err := s.validateEditorText(r.Context(), ed, slug, text)
 	if err != nil {
 		p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
-		s.page(w, http.StatusInternalServerError, "editor", p)
+		s.renderEditor(w, http.StatusInternalServerError, p)
 		return
 	}
 	if len(errs) > 0 {
 		p.Errors = errs
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 		return
 	}
 
@@ -261,19 +313,19 @@ func (s *server) workflowCreate(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, wfiles.ErrExists):
 		p.SlugError = s.clean(fmt.Sprintf("A workflow named %q already exists (%s.yaml).", slug, slug))
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 	case errors.Is(err, wfiles.ErrSymlink):
 		p.ProblemNote = s.clean(fmt.Sprintf("%s.yaml is a symbolic link, so nothing was written. Edit the linked file on disk instead.", slug))
-		s.page(w, http.StatusConflict, "editor", p)
+		s.renderEditor(w, http.StatusConflict, p)
 	case errors.Is(err, wfiles.ErrInvalidSlug):
 		p.SlugError = s.clean(slugErrorText(slug, err))
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 	case errors.As(err, &inv):
 		p.Errors = s.cleanSlice(inv.Messages())
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 	case err != nil:
 		p.ProblemNote = s.clean("Could not create workflow: " + err.Error())
-		s.page(w, http.StatusInternalServerError, "editor", p)
+		s.renderEditor(w, http.StatusInternalServerError, p)
 	default:
 		s.redirectWithGit(w, r, "/workflows/"+url.PathEscape(slug), "Saved", saved.Git)
 	}
@@ -309,7 +361,7 @@ func (s *server) workflowEdit(w http.ResponseWriter, r *http.Request) {
 		p.ReadOnly = true
 		p.ProblemNote = s.clean(fmt.Sprintf("This file is %d bytes, larger than the 1 MiB limit, so it is too large to edit here. Edit %s on disk instead.", len(f.Text), f.Path))
 		p.DiskText = s.clean(f.Text)
-		s.page(w, http.StatusOK, "editor", p)
+		s.renderEditor(w, http.StatusOK, p)
 		return
 	}
 	p.Text = s.clean(strings.ToValidUTF8(f.Text, ""))
@@ -317,7 +369,7 @@ func (s *server) workflowEdit(w http.ResponseWriter, r *http.Request) {
 	if errs, err := s.validateEditorText(r.Context(), ed, f.Slug, f.Text); err == nil && len(errs) > 0 {
 		p.Errors = errs
 	}
-	s.page(w, http.StatusOK, "editor", p)
+	s.renderEditor(w, http.StatusOK, p)
 }
 
 func removedSlugNote(slug string, canRecreate bool) string {
@@ -365,7 +417,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 
 	if len(text) > maxWorkflowText {
 		p.ProblemNote = fmt.Sprintf("The workflow text is %d bytes, larger than the 1 MiB browser editor limit. Nothing was written.", len(text))
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 		return
 	}
 
@@ -375,7 +427,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		errs, err := s.validateEditorText(r.Context(), ed, slug, text)
 		if err != nil {
 			p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
-			s.page(w, http.StatusInternalServerError, "editor", p)
+			s.renderEditor(w, http.StatusInternalServerError, p)
 			return
 		}
 		if errors.Is(readErr, wfiles.ErrNotFound) {
@@ -383,21 +435,21 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 			p.Hash = ""
 			p.ProblemNote = s.clean(removedSlugNote(slug, canRecreate))
 			p.Errors = errs
-			s.page(w, http.StatusConflict, "editor", p)
+			s.renderEditor(w, http.StatusConflict, p)
 			return
 		}
 		if readErr != nil {
 			p.ProblemNote = s.clean("Could not read workflow on disk: " + readErr.Error())
-			s.page(w, http.StatusInternalServerError, "editor", p)
+			s.renderEditor(w, http.StatusInternalServerError, p)
 			return
 		}
 		if len(errs) == 0 {
 			p.ValidMessage = s.clean(fmt.Sprintf("Valid: %s.yaml has no errors.", slug))
-			s.page(w, http.StatusOK, "editor", p)
+			s.renderEditor(w, http.StatusOK, p)
 			return
 		}
 		p.Errors = errs
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 		return
 	}
 
@@ -407,7 +459,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 			p.Removed = false
 			p.Hash = ""
 			p.ProblemNote = s.clean(removedSlugNote(slug, false))
-			s.page(w, http.StatusUnprocessableEntity, "editor", p)
+			s.renderEditor(w, http.StatusUnprocessableEntity, p)
 			return
 		}
 		if !recreate {
@@ -419,7 +471,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 				p.Removed = true
 				p.ProblemNote = s.clean(removedSlugNote(slug, true))
 			}
-			s.page(w, http.StatusConflict, "editor", p)
+			s.renderEditor(w, http.StatusConflict, p)
 			return
 		}
 		// Explicit deliberate recreate after the removed-on-disk page.
@@ -428,12 +480,12 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		errs, err := s.validateEditorText(r.Context(), ed, slug, text)
 		if err != nil {
 			p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
-			s.page(w, http.StatusInternalServerError, "editor", p)
+			s.renderEditor(w, http.StatusInternalServerError, p)
 			return
 		}
 		if len(errs) > 0 {
 			p.Errors = errs
-			s.page(w, http.StatusUnprocessableEntity, "editor", p)
+			s.renderEditor(w, http.StatusUnprocessableEntity, p)
 			return
 		}
 		saved, err := ed.Create(r.Context(), slug, text)
@@ -449,13 +501,13 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 			} else {
 				p.ProblemNote = "This file changed on disk before it could be written back. Nothing was written."
 			}
-			s.page(w, http.StatusConflict, "editor", p)
+			s.renderEditor(w, http.StatusConflict, p)
 		case errors.As(err, &inv):
 			p.Errors = s.cleanSlice(inv.Messages())
-			s.page(w, http.StatusUnprocessableEntity, "editor", p)
+			s.renderEditor(w, http.StatusUnprocessableEntity, p)
 		case err != nil:
 			p.ProblemNote = s.clean("Could not write workflow: " + err.Error())
-			s.page(w, http.StatusInternalServerError, "editor", p)
+			s.renderEditor(w, http.StatusInternalServerError, p)
 		default:
 			s.redirectWithGit(w, r, "/workflows/"+url.PathEscape(slug), "Saved", saved.Git)
 		}
@@ -463,7 +515,7 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if readErr != nil {
 		p.ProblemNote = s.clean("Could not read workflow on disk: " + readErr.Error())
-		s.page(w, http.StatusInternalServerError, "editor", p)
+		s.renderEditor(w, http.StatusInternalServerError, p)
 		return
 	}
 
@@ -473,26 +525,26 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		p.Hash = cur.Hash
 		p.DiskText = s.clean(cur.Text)
 		p.ProblemNote = "The form is missing the file's version hash, so nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
-		s.page(w, http.StatusConflict, "editor", p)
+		s.renderEditor(w, http.StatusConflict, p)
 		return
 	}
 	if hash != cur.Hash {
 		p.Hash = cur.Hash
 		p.DiskText = s.clean(cur.Text)
 		p.ProblemNote = "This file changed on disk since you opened it. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
-		s.page(w, http.StatusConflict, "editor", p)
+		s.renderEditor(w, http.StatusConflict, p)
 		return
 	}
 
 	errs, err := s.validateEditorText(r.Context(), ed, slug, text)
 	if err != nil {
 		p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
-		s.page(w, http.StatusInternalServerError, "editor", p)
+		s.renderEditor(w, http.StatusInternalServerError, p)
 		return
 	}
 	if len(errs) > 0 {
 		p.Errors = errs
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 		return
 	}
 
@@ -509,28 +561,28 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 			if !canRecreate {
 				status = http.StatusUnprocessableEntity
 			}
-			s.page(w, status, "editor", p)
+			s.renderEditor(w, status, p)
 			return
 		}
 		if diskErr != nil {
 			p.ProblemNote = s.clean("This file changed on disk and could not be read: " + diskErr.Error())
-			s.page(w, http.StatusInternalServerError, "editor", p)
+			s.renderEditor(w, http.StatusInternalServerError, p)
 			return
 		}
 		p.Path = s.clean(disk.Path)
 		p.Hash = disk.Hash
 		p.DiskText = s.clean(disk.Text)
 		p.ProblemNote = "This file changed on disk since you opened it. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
-		s.page(w, http.StatusConflict, "editor", p)
+		s.renderEditor(w, http.StatusConflict, p)
 	case errors.Is(err, wfiles.ErrSymlink):
 		p.ProblemNote = s.clean(fmt.Sprintf("%s.yaml is a symbolic link, so nothing was written. Edit the linked file on disk instead.", slug))
-		s.page(w, http.StatusConflict, "editor", p)
+		s.renderEditor(w, http.StatusConflict, p)
 	case errors.As(err, &inv):
 		p.Errors = s.cleanSlice(inv.Messages())
-		s.page(w, http.StatusUnprocessableEntity, "editor", p)
+		s.renderEditor(w, http.StatusUnprocessableEntity, p)
 	case err != nil:
 		p.ProblemNote = s.clean("Could not save workflow: " + err.Error())
-		s.page(w, http.StatusInternalServerError, "editor", p)
+		s.renderEditor(w, http.StatusInternalServerError, p)
 	default:
 		s.redirectWithGit(w, r, "/workflows/"+url.PathEscape(slug), "Saved", saved.Git)
 	}

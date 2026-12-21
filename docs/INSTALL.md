@@ -246,10 +246,15 @@ secret's value, in run output, history and logs, it prints
 `•••• ${secrets.chat_webhook}` instead.
 
 Admins can also add or replace a secret on **Settings** by entering its
-name and new value. **Delete file entry** removes the stored value. Both
-use the same private file as the CLI. The page never returns a value.
-An environment variable still wins after an edit or deletion. Restart
-`onq serve` to change the shared login password (`web_password`).
+name and new value. **Delete** beside a file entry asks first, then removes
+the stored value. Both use the same private file as the CLI, and a notice
+confirms each change. The page never returns a value. Each secret shows
+where it comes from (the file, the environment, or both, where the
+environment wins) and what uses it: workflows, notifications, MCP servers,
+agents, the web login; secrets that something uses and nobody has set are
+listed as missing. Deleting asks first and says what stops working. An environment variable still
+wins after an edit or deletion, and the page says so. Restart `onq serve`
+to change the shared login password (`web_password`).
 
 The `ONQ_SECRET_*` variables are not passed on to `command` steps or MCP
 servers; hand one on through the step's `env`.
@@ -495,12 +500,16 @@ an agent step and when a plain step does the job.
 <http://127.0.0.1:8377/>. It shows the workflows (each with its file path,
 its trigger and any validation errors), the runs, one run with every
 step's input, output, duration and attempts, and a Settings page
-(`/settings`) showing the version, data folder, listen address, concurrency
-and proxy settings, configured MCP servers (with secrets by name only) and
-defined secret names (never values). A workflow's page has a button
-to fire it by hand. **Re-run** (or **Re-run all steps**) starts over. On a failed run, choose
-**Re-run from failed step** to reuse earlier results. Expand **Edit trigger
-payload** first to change the JSON for the remaining steps. The header also includes a
+(`/settings`) showing the version, data folder, listen address, concurrency,
+proxy, retention, network, notification and `git_commit_on_save` settings,
+the login lockout, configured MCP servers and agents (with secrets by name
+only) and defined secret names (never values). A workflow's page has a button
+to fire it by hand. **Re-run** (or **Re-run all steps**) starts over. On a
+failed or cancelled run, **Re-run from <step>** reuses the outputs of the
+steps before it. Those buttons reuse the stored payload; to change it, expand
+**Edit trigger payload before re-running** and use **Re-run with this
+payload**. The editor numbers its lines and lists the
+secret, MCP server and agent names a workflow can use. The header also includes a
 theme toggle (system, light, or dark) and a `Docs` link, which opens
 `https://lipfordutch.com/onq/docs/` by default; set `docs_url` in `config.yaml`
 to point it at another `http` or `https` address. New workflow, Edit and

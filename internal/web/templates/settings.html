@@ -20,16 +20,49 @@
     <dl class="kv">
       <div class="kv__row"><dt>Version</dt><dd class="data">{{.Version}}</dd></div>
       <div class="kv__row"><dt>Data folder</dt><dd class="data">{{.DataDir}}</dd></div>
-      <div class="kv__row"><dt>Listen</dt><dd class="data">{{.Listen}}</dd></div>
-      <div class="kv__row"><dt>max_runs</dt><dd class="data">{{.MaxRuns}}</dd></div>
-      <div class="kv__row"><dt>max_queue</dt><dd class="data">{{.MaxQueue}}</dd></div>
-      <div class="kv__row"><dt>shutdown_grace</dt><dd class="data">{{.ShutdownGrace}}</dd></div>
-      <div class="kv__row"><dt>trust_proxy</dt><dd class="data">{{.TrustProxy}}</dd></div>
+      <div class="kv__row"><dt>Listen <code>listen</code></dt><dd class="data">{{.Listen}}</dd></div>
+      <div class="kv__row"><dt>Max concurrent runs <code>max_runs</code></dt><dd class="data">{{.MaxRuns}}</dd></div>
+      <div class="kv__row"><dt>Max queue per workflow <code>max_queue</code></dt><dd class="data">{{.MaxQueue}}</dd></div>
+      <div class="kv__row"><dt>Shutdown grace <code>shutdown_grace</code></dt><dd class="data">{{.ShutdownGrace}}</dd></div>
+      <div class="kv__row"><dt>Trust proxy <code>trust_proxy</code></dt><dd class="data">{{.TrustProxy}}</dd></div>
+      <div class="kv__row"><dt>Run retention <code>retention</code></dt><dd class="data">{{.Retention}}</dd></div>
+      <div class="kv__row"><dt>Network policy <code>network</code></dt><dd>{{.Network}}</dd></div>
+      <div class="kv__row"><dt>Commit on save <code>git_commit_on_save</code></dt><dd class="data">{{.GitCommitOnSave}}</dd></div>
+      <div class="kv__row"><dt>Login lockout</dt><dd>{{.Lockout}}</dd></div>
       <div class="kv__row"><dt>Web UI access</dt><dd>{{.Access}}</dd></div>
-      <div class="kv__row"><dt>Docs</dt><dd class="data"><a href="{{.DocsURL}}" target="_blank" rel="noopener noreferrer">{{.DocsURL}}</a></dd></div>
+      <div class="kv__row"><dt>Docs <code>docs_url</code></dt><dd class="data"><a href="{{.DocsURL}}" target="_blank" rel="noopener noreferrer">{{.DocsURL}}</a></dd></div>
     </dl>
     <p class="settings-file"><span class="file-path">{{icon "file-text"}}{{.ConfigFile}}</span></p>
   </div>
+</section>
+
+<section class="section">
+  <h2>Notifications</h2>
+  <p class="hint">Configured under <code>notifications</code> in <code>{{.ConfigFile}}</code>. Target paths and signing secret values are never shown.</p>
+  {{- if .Notifications}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Target</th>
+          <th scope="col">Signing secret</th>
+          <th scope="col">Events</th>
+        </tr>
+      </thead>
+      <tbody>
+      {{- range .Notifications}}
+        <tr>
+          <td class="data">{{.Target}}</td>
+          <td class="data">{{.SecretRef}}</td>
+          <td class="muted">{{.Events}}</td>
+        </tr>
+      {{- end}}
+      </tbody>
+    </table>
+  </div>
+  {{- else}}
+  <div class="table-wrap"><p class="empty">No notifications configured. Add <code>notifications</code> to <code>{{.ConfigFile}}</code>.</p></div>
+  {{- end}}
 </section>
 
 <section class="section">
@@ -92,43 +125,79 @@
   {{- end}}
 </section>
 
-<section class="section">
+<section class="section" id="secrets">
   <h2>Secrets</h2>
-  <p class="hint">Names only; values are never shown. Set or remove secrets in <code>{{.SecretsFile}}</code> with <code>onq secrets set</code> / <code>onq secrets rm</code>, or via <code>ONQ_SECRET_*</code> environment variables.</p>
-  {{if .CanWriteSecrets}}
-  <p class="hint">Environment variables override file values. Deleting a file entry leaves its environment variable active. Restart serve after changing web_password.</p>
+  {{- if .Notice}}
+  <div class="notice" role="status">{{icon "circle-check"}}<div class="notice__body"><p>{{.Notice}}</p></div></div>
+  {{- end}}
+  {{- if .Problem}}
+  <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Problem}}</p></div></div>
+  {{- end}}
+  {{- if .CanWriteSecrets}}
+  <p class="hint">Names only; values are never shown. Add or replace secrets in <code>{{.SecretsFile}}</code> with the form below, or from the CLI with <code>onq secrets set</code> / <code>onq secrets rm</code>. Environment variables (<code>ONQ_SECRET_*</code>) override file values. Restart serve after changing <code>web_password</code>.</p>
   <form method="post" action="/settings/secrets" class="panel">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <div class="field"><label for="secret-name">Name</label><input id="secret-name" name="name" pattern="[a-z][a-z0-9_]*" required></div>
-    <div class="field"><label for="secret-value">New value</label><input id="secret-value" type="password" name="value" autocomplete="new-password" minlength="8" required></div>
-    <div class="actions"><button class="button" name="action" value="set">Add or replace secret</button></div>
+    <div class="form-row">
+      <div class="field"><label for="secret-name">Name</label><input id="secret-name" name="name" pattern="[a-z][a-z0-9_]*" autocapitalize="none" spellcheck="false" required></div>
+      <div class="field"><label for="secret-value">New value (at least 8 characters)</label><input id="secret-value" type="password" name="value" autocomplete="new-password" minlength="8" required></div>
+    </div>
+    <div class="actions actions--top"><button class="button button--primary" name="action" value="set">Add or replace secret</button></div>
   </form>
-  {{end}}
-  {{- if .SecretNames}}
+  {{- else}}
+  <p class="hint">Names only; values are never shown. Set or remove secrets in <code>{{.SecretsFile}}</code> with <code>onq secrets set</code> / <code>onq secrets rm</code>, or via <code>ONQ_SECRET_*</code> environment variables.</p>
+  {{- end}}
+  {{- if .Secrets}}
   <div class="table-wrap">
     <table class="table">
       <thead>
         <tr>
-          <th scope="col">Name</th>{{if .CanWriteSecrets}}<th scope="col">File entry</th>{{end}}
+          <th scope="col">Name</th>
+          <th scope="col">Source</th>
+          <th scope="col">Used by</th>
+          {{- if .CanWriteSecrets}}<th scope="col"><span class="visually-hidden">Actions</span></th>{{end}}
         </tr>
       </thead>
       <tbody>
-      {{- range .SecretNames}}
+      {{- range .Secrets}}
         <tr>
-          <td class="data">{{icon "key"}}{{.}}</td>
-          {{if $.CanWriteSecrets}}<td><form method="post" action="/settings/secrets">
-            <input type="hidden" name="csrf" value="{{$.CSRF}}">
-            <input type="hidden" name="name" value="{{.}}">
-            <button class="button button--quiet link--danger" name="action" value="delete">Delete file entry</button>
-          </form></td>{{end}}
+          <td class="data">{{icon "key"}}{{.Name}}</td>
+          <td class="muted">{{.Source}}</td>
+          <td>{{if .UsedBy}}{{template "used-by" .UsedBy}}{{else}}<span class="muted">—</span>{{end}}</td>
+          {{- if $.CanWriteSecrets}}
+          <td class="table__end">{{if .InFile}}<a class="button button--quiet link--danger" href="/settings/secrets/{{.Name}}/delete">Delete</a>{{else}}<span class="muted">—</span>{{end}}</td>
+          {{- end}}
         </tr>
       {{- end}}
       </tbody>
     </table>
   </div>
   {{- else}}
-  <div class="table-wrap"><p class="empty">No secrets defined. Set one with <code>onq secrets set &lt;name&gt;</code>.</p></div>
+  <div class="table-wrap"><p class="empty">No secrets defined.{{if .CanWriteSecrets}} Add one above or with <code>onq secrets set &lt;name&gt;</code>.{{else}} Set one with <code>onq secrets set &lt;name&gt;</code>.{{end}}</p></div>
+  {{- end}}
+  {{- if .MissingSecrets}}
+  <h3>Missing secrets</h3>
+  <p class="hint">Named by a workflow or by <code>config.yaml</code>, but not set in <code>{{.SecretsFile}}</code> or the environment.</p>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Used by</th>
+        </tr>
+      </thead>
+      <tbody>
+      {{- range .MissingSecrets}}
+        <tr>
+          <td class="data">{{icon "triangle-alert"}}{{.Name}}</td>
+          <td>{{template "used-by" .UsedBy}}</td>
+        </tr>
+      {{- end}}
+      </tbody>
+    </table>
+  </div>
   {{- end}}
 </section>
 {{end}}
 {{end}}
+
+{{define "used-by"}}{{range $i, $u := .}}{{if $i}}, {{end}}{{if $u.Href}}<a class="data" href="{{$u.Href}}">{{$u.Label}}</a>{{else}}{{$u.Label}}{{end}}{{end}}{{end}}

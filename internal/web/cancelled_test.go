@@ -33,7 +33,7 @@ func TestCancelledRunPage(t *testing.T) {
 	_, body := fetch(t, srv.URL+"/runs/1")
 	for _, w := range []string{
 		`<span class="status status--cancelled">`, "cancelled by keith", `chain__step--cancelled`,
-		"Re-run from cancelled step", `name="from_step" value="b"`,
+		"Re-run from b", `name="from_step" value="b"`,
 	} {
 		if !strings.Contains(body, w) {
 			t.Errorf("/runs/1 lacks %q", w)

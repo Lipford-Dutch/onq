@@ -184,7 +184,7 @@ func TestPages(t *testing.T) {
 			"<h1>Workflows</h1>", `href="/workflows/retry-fails"`, "schedule 0 7 * * * (Europe/London)", "webhook /hooks/contact",
 			"poll https://api.example.com/issues every ", `<span class="status status--skipped">skipped</span>`, "no runs yet",
 			`<div class="problem" role="alert"><div class="problem__body"><p>invalid: <code>onq validate</code> says</p>`, `broken.yaml: step &#34;post&#34;: http.url: secret &#34;chat&#34; is not defined`,
-			filepath.Join("workflows", "early-stop.yaml"),
+			`href="/workflows/early-stop"`,
 		}},
 		{"/workflows/retry-fails", 200, []string{
 			"A step that keeps failing", `action="/workflows/retry-fails/run"`, `<textarea id="payload" name="payload"`,
@@ -199,7 +199,7 @@ func TestPages(t *testing.T) {
 		{"/runs?status=done", 400, []string{"is not a run status"}},
 		{"/runs?before=x", 400, []string{"is not a run id"}},
 		{"/runs/1", 200, []string{
-			`<h1>Run 1</h1><span class="status status--failed">failed</span>`, `<button class="button button--primary" type="submit">Re-run from failed step</button>`, `<button class="button" type="submit">Re-run all steps</button>`,
+			`<h1>Run 1</h1><span class="status status--failed">failed</span>`, `<button class="button button--primary" type="submit" name="from_step" value="flaky">`, `Re-run from flaky</button>`, `<button class="button" type="submit" name="all" value="true">`, `Re-run all steps</button>`,
 			`<time datetime="2026-11-30T09:00:00Z">`, "attempt 3 of 3", "Earlier attempts", "attempt 1 of 3",
 			"exit code 1: still down", `<li class="chain__step chain__step--trigger"><span class="chain__marker" role="img" aria-label="trigger: manual">`,
 			`aria-label="flaky: failed"`, `aria-label="never: not reached"`, `<span class="step__name">never</span>`, "not reached",
@@ -408,7 +408,6 @@ func TestPass2UX(t *testing.T) {
 		`invalid</span>`,
 		`<span class="trigger__kind">schedule</span>`,
 		`<span class="trigger__detail data">0 7 * * * (Europe/London)</span>`,
-		`>early-stop.yaml</span>`,
 	} {
 		if !strings.Contains(wfList, w) {
 			t.Errorf("/ lacks %q", w)
@@ -513,7 +512,7 @@ steps:
 `})
 	path := s.fire(t, "resume", `{"mode":"bad"}`)
 	_, page, _ := s.get(t, path)
-	if !strings.Contains(page, "Re-run from failed step") || !strings.Contains(page, `name="from_step" value="finish"`) {
+	if !strings.Contains(page, "Re-run from finish") || !strings.Contains(page, `name="from_step" value="finish"`) {
 		t.Fatal("missing resume action")
 	}
 	form := url.Values{"from_step": {"finish"}, "payload": {`{"mode":"good"}`}}

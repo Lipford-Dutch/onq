@@ -71,6 +71,7 @@ func (s *server) routes() []route {
 
 		{"GET /settings", editor, s.settings},
 		{"POST /settings/secrets", admin, s.changeSecret},
+		{"GET /settings/secrets/{name}/delete", admin, s.deleteSecretAsk},
 		{"GET /tokens", admin, s.tokensPage},
 		{"POST /tokens", admin, s.createToken},
 		{"POST /tokens/{id}/revoke", admin, s.revokeToken},

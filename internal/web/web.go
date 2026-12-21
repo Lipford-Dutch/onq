@@ -146,13 +146,19 @@ type Settings struct {
 	DocsURL           string // empty: config.DefaultDocsURL
 	MCPServers        map[string]config.MCPServer
 	Agents            map[string]config.Agent
-	SecretNames       func() []string // names only; values are never read
+	// What serve loaded from config.yaml at start; Settings shows these, never
+	// a re-read of the file, which may have changed since.
+	Retention       config.Retention
+	Network         config.Network
+	Notifications   []config.Notification
+	GitCommitOnSave bool
+	SecretNames     func() []string // names only; values are never read
 }
 
 type server struct {
 	secretMu  sync.Mutex
 	noticesMu sync.Mutex
-	notices   map[string]string
+	notices   map[string]gitNotice
 	Options
 	pages    map[string]*template.Template
 	csrf     *http.CrossOriginProtection
@@ -176,7 +182,7 @@ func newServer(o Options) (*server, http.Handler) {
 	if o.Log == nil {
 		o.Log = log.Default()
 	}
-	s := &server{Options: o, notices: map[string]string{}, pages: parsePages(), csrf: http.NewCrossOriginProtection(),
+	s := &server{Options: o, notices: map[string]gitNotice{}, pages: parsePages(), csrf: http.NewCrossOriginProtection(),
 		sessions: sessions{byToken: map[string]*session{}}, lockout: lockout.New(),
 		checks: make(chan struct{}, maxChecks), wait: checkWait}
 	mux := http.NewServeMux()

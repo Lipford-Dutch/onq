@@ -94,7 +94,7 @@
       <td>{{template "status" .Status}}</td>
       <td class="table__end data"><a href="/runs/{{.ID}}">#{{.ID}}</a></td>
       {{- if not $.HideWorkflow}}
-      <td><a class="table__name" href="/workflows/{{.Workflow}}">{{.Workflow}}</a></td>
+      <td class="table__slug-cell"><a class="table__name" href="/workflows/{{.Workflow}}">{{.Workflow}}</a></td>
       {{- end}}
       <td>{{if .Chain}}{{template "chain-small" .Chain}}{{end}}</td>
       <td class="data table__time"><time datetime="{{.StartedISO}}">{{.Started}}</time></td>
@@ -106,6 +106,16 @@
 </table>
 </div>
 {{end}}
+
+{{define "git-notice"}}
+{{- if .Text}}
+{{- if .Problem}}
+<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Text}}</p></div></div>
+{{- else}}
+<div class="notice" role="status">{{icon "circle-check"}}<div class="notice__body"><p>{{.Text}}</p></div></div>
+{{- end}}
+{{- end}}
+{{- end}}
 
 {{define "problem"}}
 <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>invalid: <code>onq validate</code> says{{if .Active}}; the earlier version is still active{{end}}</p><ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul></div></div>
