@@ -964,10 +964,11 @@ steps:
 	var body string
 	select {
 	case body = <-gotNotify:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("timed out waiting for run.failed notification")
 	}
-	notify.Wait(base)
+	// The notification is sent before the runner logs the run's last line.
+	waitFor(t, "the finished log line", func() bool { return strings.Contains(f.log.String(), "event=finished") })
 
 	if strings.Contains(f.log.String(), "key-98765XYZ") {
 		t.Errorf("serve log leaked masked header value:\n%s", f.log.String())

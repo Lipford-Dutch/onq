@@ -78,7 +78,6 @@ lists the runs. `onq show <run-id>` prints what each step got and gave.
   and the owner who writes the workflows is trusted.
 - Not an agent runner: OnQ needs no model and ships none. An `agent` step
   asks one you already have, and only a workflow with such a step calls it.
-- No Windows build.
 
 ## Read on
 
@@ -89,7 +88,7 @@ lists the runs. `onq show <run-id>` prints what each step got and gave.
 - [docs/FORMAT.md](docs/FORMAT.md): everything a workflow file can say.
 - [docs/AGENTS-GUIDE.md](docs/AGENTS-GUIDE.md): how an agent goes from a
   sentence to a tested workflow.
-- [examples/](examples): nine workflows to copy, each with how to try it.
+- [examples/](examples): eleven workflows to copy, each with how to try it.
 - [docs/PLAN.md](docs/PLAN.md) and [docs/DESIGN.md](docs/DESIGN.md): the
   plan, and how OnQ looks and reads. [CHANGELOG.md](CHANGELOG.md) lists
   what each version changed.

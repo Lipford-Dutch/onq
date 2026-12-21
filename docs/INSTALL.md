@@ -12,8 +12,9 @@ format is in [FORMAT.md](FORMAT.md); ready-made workflows are in
 ### Download a release
 
 Releases are on <https://github.com/Lipford-Dutch/onq/releases>, one archive
-per system: `onq_<version>_<os>_<arch>.tar.gz`, for `linux` and `darwin`
-(macOS) on `amd64` and `arm64`. Each holds the binary, `LICENSE`, `README.md`
+per system: `onq_<version>_<os>_<arch>.tar.gz` for `linux` and `darwin`
+(macOS), and `onq_<version>_windows_<arch>.zip` for Windows, on `amd64` and
+`arm64`. Each holds the binary, `LICENSE`, `README.md`
 and `licenses/` with the texts for the fonts (`OFL-Geist.txt`) and icons
 (`ISC-Lucide.txt`) the web UI embeds. `checksums.txt` lists their SHA-256
 hashes.
