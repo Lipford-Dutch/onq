@@ -158,9 +158,10 @@ type writeWorkflowInput struct {
 }
 
 type writeWorkflowOutput struct {
-	Slug string `json:"slug"`
-	File string `json:"file"`
-	Hash string `json:"hash"`
+	Slug string            `json:"slug"`
+	File string            `json:"file"`
+	Hash string            `json:"hash"`
+	Git  *wfiles.GitResult `json:"git,omitempty" jsonschema:"What git_commit_on_save did (committed with hash, skipped or failed with reason); absent when it is off"`
 }
 
 type deleteWorkflowInput struct {
@@ -168,8 +169,9 @@ type deleteWorkflowInput struct {
 }
 
 type deleteWorkflowOutput struct {
-	Slug    string `json:"slug"`
-	Deleted bool   `json:"deleted"`
+	Slug    string            `json:"slug"`
+	Deleted bool              `json:"deleted"`
+	Git     *wfiles.GitResult `json:"git,omitempty" jsonschema:"What git_commit_on_save did; absent when it is off"`
 }
 
 type toggleWorkflowInput struct {
@@ -177,9 +179,10 @@ type toggleWorkflowInput struct {
 }
 
 type toggleWorkflowOutput struct {
-	Slug    string `json:"slug"`
-	Enabled bool   `json:"enabled"`
-	Hash    string `json:"hash"`
+	Slug    string            `json:"slug"`
+	Enabled bool              `json:"enabled"`
+	Hash    string            `json:"hash"`
+	Git     *wfiles.GitResult `json:"git,omitempty" jsonschema:"What git_commit_on_save did; absent when it is off"`
 }
 
 type runWorkflowInput struct {
@@ -453,7 +456,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, writeWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
 		b.AfterChange()
-		return nil, writeWorkflowOutput{Slug: f.Slug, File: f.File, Hash: f.Hash}, nil
+		return nil, writeWorkflowOutput{Slug: f.Slug, File: f.File, Hash: f.Hash, Git: api.GitOutcome(f.Git)}, nil
 	})
 
 	// 5. delete_workflow
@@ -465,11 +468,12 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err := checkWorkflow(ctx, tokens.ScopeEdit, in.Slug); err != nil {
 			return nil, deleteWorkflowOutput{}, err
 		}
-		if err := b.Files().DeleteContext(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug); err != nil {
+		g, err := b.Files().DeleteResult(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug)
+		if err != nil {
 			return nil, deleteWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
 		b.AfterChange()
-		return nil, deleteWorkflowOutput{Slug: in.Slug, Deleted: true}, nil
+		return nil, deleteWorkflowOutput{Slug: in.Slug, Deleted: true, Git: api.GitOutcome(g)}, nil
 	})
 
 	// 6. run_workflow
@@ -643,7 +647,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
 		b.AfterChange()
-		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: false, Hash: saved.Hash}, nil
+		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: false, Hash: saved.Hash, Git: api.GitOutcome(saved.Git)}, nil
 	})
 
 	// 11. resume_workflow
@@ -664,7 +668,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
 		b.AfterChange()
-		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: true, Hash: saved.Hash}, nil
+		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: true, Hash: saved.Hash, Git: api.GitOutcome(saved.Git)}, nil
 	})
 
 	// 12. cancel_run

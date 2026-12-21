@@ -1859,6 +1859,32 @@
           "workflows"
         ]
       },
+      "GitResult": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "committed, skipped or failed. A skipped or failed commit never undoes the file change.",
+            "enum": [
+              "committed",
+              "skipped",
+              "failed"
+            ]
+          },
+          "hash": {
+            "type": "string",
+            "description": "committed: the short commit hash."
+          },
+          "reason": {
+            "type": "string",
+            "description": "skipped or failed: why, in one line with secret values hidden."
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "description": "What git_commit_on_save did after a write or delete. Answers leave it out when git_commit_on_save is off."
+      },
       "WorkflowDetail": {
         "type": "object",
         "properties": {
@@ -1875,6 +1901,9 @@
           "hash": {
             "type": "string",
             "description": "SHA-256 of the file: the ETag."
+          },
+          "git": {
+            "$ref": "#/components/schemas/GitResult"
           }
         },
         "required": [
@@ -1892,6 +1921,9 @@
           },
           "deleted": {
             "type": "boolean"
+          },
+          "git": {
+            "$ref": "#/components/schemas/GitResult"
           }
         },
         "required": [
@@ -1910,6 +1942,9 @@
           },
           "hash": {
             "type": "string"
+          },
+          "git": {
+            "$ref": "#/components/schemas/GitResult"
           }
         },
         "required": [

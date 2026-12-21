@@ -254,6 +254,11 @@ the least a token needs; stdio `onq mcp serve` has every scope.
 | `list_agents` | read | The agents in `config.yaml`. |
 | `get_health` | read | Version, workflow counts, running runs. |
 
+With `git_commit_on_save` on, `write_workflow`, `delete_workflow`,
+`pause_workflow` and `resume_workflow` (and REST's writes) answer with `git`:
+`{"status": "committed", "hash": "3f2a9c1"}`, or `skipped`/`failed` with a
+`reason`. The file change stands either way.
+
 `run_workflow` and `rerun` take an `idempotency_key`: a retry with the same
 key and arguments, within 24 hours, gets the first call's run instead of a
 second one. A key belongs to the token that sent it.
