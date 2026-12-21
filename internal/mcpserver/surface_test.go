@@ -239,3 +239,26 @@ func TestDebugPromptNeedsRunID(t *testing.T) {
 		t.Fatalf("debug_failed_run 7: %v", err)
 	}
 }
+
+// TestStdioRefusesTakenWebhookPath checks that `onq mcp serve` over stdio
+// refuses a workflow whose webhook path another file holds, as serve does.
+func TestStdioRefusesTakenWebhookPath(t *testing.T) {
+	data := t.TempDir()
+	writeWF(t, data, "a", hook("a"))
+	cs := connectInMemory(t, NewFolderBackend(FolderOptions{DataDir: data}))
+	taken := strings.Replace(hook("b"), "/hooks/b", "/hooks/a", 1)
+	res := callTool(t, cs, "write_workflow", map[string]any{"slug": "b", "text": taken})
+	if !res.IsError || !strings.Contains(toolText(res), "/hooks/a is already used by a.yaml") {
+		t.Fatalf("taken path: %s", toolText(res))
+	}
+	if _, err := os.Stat(filepath.Join(data, "workflows", "b.yaml")); !os.IsNotExist(err) {
+		t.Fatal("b.yaml was written")
+	}
+	// A file may keep its own path, and a free path is fine.
+	if res := callTool(t, cs, "write_workflow", map[string]any{"slug": "a", "text": hook("a")}); res.IsError {
+		t.Fatalf("rewrite a: %s", toolText(res))
+	}
+	if res := callTool(t, cs, "write_workflow", map[string]any{"slug": "b", "text": hook("b")}); res.IsError {
+		t.Fatalf("free path: %s", toolText(res))
+	}
+}

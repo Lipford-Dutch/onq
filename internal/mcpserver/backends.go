@@ -313,6 +313,8 @@ func NewFolderBackend(opts FolderOptions) *FolderBackend {
 		wopts.MCPServers = b.mcpServers
 	}
 	b.files = wfiles.New(wopts)
+	// No serve runs to say which paths are taken: the folder does.
+	b.files.SetWebhookConflict(b.files.FolderWebhookConflict)
 	return b
 }
 
