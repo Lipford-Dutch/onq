@@ -667,8 +667,9 @@ step: if its `if` is false it is `skipped`; otherwise its expressions are
 filled in and it runs, and it is `ok` or `failed`. The run stops at the
 first failed step, at a `stop` step, or when it is cancelled.
 
-With `--dry-run` (or `POST /api/v1/workflows/<slug>/dry-run`, or the **Dry run**
-button on a workflow's page in the web UI), OnQ evaluates `if` conditions,
+With `--dry-run` (or `POST /api/v1/workflows/<slug>/dry-run`, the MCP tool
+`dry_run_workflow`, or the **Dry run** button on a workflow's page in the web
+UI), OnQ evaluates `if` conditions,
 `for_each` lists and step config expressions against the sample payload without
 making HTTP requests, running commands, calling MCP tools or agents, or writing
 to run history. Secret references are rendered as redacted placeholders
@@ -723,7 +724,8 @@ output of a step it would reuse holds a redacted secret
 (`•••• ${secrets.<name>}`) or a `[cut at ...]` note, the rerun is refused,
 naming the step: `onq rerun 42 --all` re-runs every step, and
 `--from <step>` re-runs from an earlier one. The CLI exits 4, REST answers
-`422`, and the run page shows the reason in place of its resume button.
+`422`, the MCP `rerun` tool answers `VALIDATION_FAILED`, all in the same
+words, and the run page shows the reason in place of its resume button.
 `onq rerun 42 --check` prints the plan (the steps it would reuse, the step
 it starts at, the `for_each` items it keeps, or why it is refused) and
 starts nothing: exit 0 when the rerun would start, 4 when it would be
@@ -731,8 +733,9 @@ refused.
 
 Use `--all` to start over. Runs that did not fail and were not cancelled start over by default.
 The new run records `rerun_of`. The REST endpoint
-`POST /api/v1/runs/42/rerun` accepts the same options as JSON, for example
-`{"from_step":"send","payload":{"name":"Ada"}}` or `{"all":true}`.
+`POST /api/v1/runs/42/rerun` and the MCP tool `rerun` accept the same
+options as JSON, for example `{"from_step":"send","payload":{"name":"Ada"}}`
+or `{"all":true}`.
 
 Without `--payload`, `rerun` uses the payload as stored, which is the redacted one: where the
 original payload held a secret's value, the rerun's holds

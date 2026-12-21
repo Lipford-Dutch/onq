@@ -391,16 +391,21 @@ $ onq tokens create ci --scopes read,run --workflows deploy,build --expires 30d
 
 The token is shown once. Send it as `Authorization: Bearer <token>`.
 
-- **Scopes.** `read` sees workflows, runs and events. `run` also starts runs,
-  re-runs and cancels them. `edit` also writes, pauses and deletes
-  workflows. `admin` can do everything, including making and revoking
-  tokens.
+- **Scopes.** `read` sees workflows, runs and events, and validates and
+  dry-runs workflows. `run` also starts runs, re-runs and cancels them, and
+  starts the MCP servers in `config.yaml`: listing a server's tools
+  (`GET /api/v1/mcp-servers/{name}/tools`, MCP `list_mcp_tools`) and
+  validating with `online: true` run the server's command, so they need
+  `run`. `edit` also writes, pauses and deletes workflows. `admin` can do
+  everything, including making and revoking tokens.
 - **`--workflows`** limits what a `read` or `run` token sees and starts to
   the workflows named: other workflows and their runs and events are not
   listed, and asking for one by name or run id is answered as if it did not
-  exist. It is not a secrecy boundary for an `edit` token: an `edit` token
-  can change its workflows to read any secret by name and run any command,
-  so treat it like an editor's account. An `admin` token cannot be limited
+  exist. A token with a list cannot save an `on.run` trigger that watches a
+  workflow outside it, or every workflow (no `workflows` key): that run
+  would read the watched runs' errors. It is not a secrecy boundary for an
+  `edit` token: an `edit` token can change its workflows to read any secret
+  by name and run any command, so treat it like an editor's account. An `admin` token cannot be limited
   (it can make an unlimited token), so `--workflows` with `admin` is
   refused. A `tokens.yaml` from before this rule that gives an admin token a
   list still loads; the token is listed as allowed `all` workflows and
@@ -411,6 +416,13 @@ The token is shown once. Send it as `Authorization: Bearer <token>`.
   workflows, or its expiry.
 - Wrong tokens are slowed as on `/mcp` (above); a right scoped token is
   never slowed.
+- **`Idempotency-Key`** (REST) and `idempotency_key` (MCP) belong to the
+  token that sends them: two tokens using one key start two runs.
+
+`GET /api/v1/openapi.json` describes the API, with the scope each endpoint
+needs; [AGENTS-GUIDE.md](AGENTS-GUIDE.md#the-same-over-rest) covers
+`Idempotency-Key`, `If-Match`, the rerun options, the dry run and reading the
+newest events with `?tail=`.
 
 ## Connect an agent
 
