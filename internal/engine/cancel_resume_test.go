@@ -449,3 +449,32 @@ steps:
 		t.Fatalf("items run %q, want abc then def", got)
 	}
 }
+
+// In a parallel for_each, an item that never started (no attempt) is
+// "not reached", as in the sequential path, never "failed".
+func TestForEachParallelNotReached(t *testing.T) {
+	wf := parse(t, `
+name: Par
+on: {webhook: {path: /hooks/p}}
+steps:
+  - name: work
+    for_each: ["0", "1", "2", "3", "4"]
+    max_parallel: 2
+    retry: {attempts: 2, delay: 1ms}
+    command: {argv: [sh, -c, 'test $0 != 2', "${item}"]}
+`, nil)
+	for range 100 {
+		res := engine.Run(context.Background(), wf, nil, engine.Options{})
+		o, _ := res.Steps[0].Output.(map[string]any)
+		if res.Status != out.Failed || o == nil || o["failed_index"] != int64(2) {
+			t.Fatalf("%+v", res.Steps[0])
+		}
+		st, _ := o["statuses"].([]any)
+		tries, _ := o["attempts"].([]any)
+		for i, s := range st {
+			if tries[i] == int64(0) && s != "not reached" {
+				t.Fatalf("item %d never started but is %q: statuses %v, attempts %v", i, s, st, tries)
+			}
+		}
+	}
+}

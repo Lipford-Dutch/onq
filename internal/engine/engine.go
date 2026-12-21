@@ -623,6 +623,10 @@ func runForEachStep(
 				}
 				outVal, n, err := runForEachItem(gctx, st, kind, vars, items[i], i, attempts, timeout, clock)
 				tries[i] = int64(n)
+				if err != nil && n == 0 && gctx.Err() != nil {
+					// Stopped before its first attempt: not reached.
+					return
+				}
 				if err != nil {
 					statuses[i] = out.Failed
 					errMu.Lock()
