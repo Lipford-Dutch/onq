@@ -192,19 +192,20 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	idemScope := IdempotencyScope(fmt.Sprintf("rerun:%d", id), p)
 	if body.All && body.From != "" {
 		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Conflicting options", ErrRerunOptions.Error(), nil)
 		return
 	}
+	var newPayload any
 	if body.Payload != nil {
 		old.Payload, err = steps.DecodeJSON(bytes.NewReader(body.Payload))
 		if err != nil {
 			writeProblem(w, http.StatusBadRequest, "INVALID_JSON", "Invalid payload", err.Error(), nil)
 			return
 		}
+		newPayload = old.Payload
 	}
-	idemFP := store.Fingerprint(idemScope, map[string]any{"run_id": id, "from_step": body.From, "all": body.All, "payload": body.Payload})
+	idemScope, idemFP := RerunIdempotency(id, p, body.From, body.All, newPayload)
 	claim, answered := h.claimIdempotency(w, r, idemScope, idemKey, idemFP, map[string]any{"workflow": old.Workflow, "rerun_of": old.ID}, body.Wait, body.WaitTimeoutMS)
 	if answered {
 		return

@@ -2,12 +2,19 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
 )
 
 // A refused `secrets set` leaves nothing behind: no data folder, no lock.
@@ -47,5 +54,73 @@ func TestHelpCommand(t *testing.T) {
 	}
 	if code, _, stderr := run(t, nil, false, "help", "nope"); code != exit.Usage || !strings.Contains(stderr, `unknown command "nope"`) {
 		t.Errorf("help nope: exit %d %s", code, stderr)
+	}
+}
+
+// One token and one idempotency key start one run, over REST and MCP alike.
+func TestIdempotencyKeySharedByRESTAndMCP(t *testing.T) {
+	skipWithoutShell(t)
+	data := webData(t)
+	tokLive, err := tokens.OpenLive(filepath.Join(data, tokens.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain string
+	if _, err := tokLive.Update(func(s *tokens.Set) error {
+		_, plain, err = s.Add(tokens.CreateOptions{Name: "runner", Scopes: []tokens.Scope{tokens.ScopeRun}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"ONQ_SECRET_MCP_TOKEN": "serve-mcp-token-9988"}
+	for k, v := range fixtureSecrets {
+		env[k] = v
+	}
+	base, _, stop := startServe(t, data, env)
+	defer stop()
+
+	req, _ := http.NewRequest("POST", base+"/api/v1/workflows/hi/run", strings.NewReader(`{"payload":{"body":{"word":"x"}}}`))
+	req.Header.Set("Authorization", "Bearer "+plain)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "k1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rest struct {
+		RunID int64 `json:"run_id"`
+	}
+	json.NewDecoder(resp.Body).Decode(&rest)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted || rest.RunID == 0 {
+		t.Fatalf("REST run: %d %+v", resp.StatusCode, rest)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	client := sdk.NewClient(&sdk.Implementation{Name: "idem-test", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, &sdk.StreamableClientTransport{
+		Endpoint:             base + "/mcp",
+		HTTPClient:           &http.Client{Transport: bearerRT{token: plain}},
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("MCP connect: %v", err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{
+		Name:      "run_workflow",
+		Arguments: map[string]any{"slug": "hi", "payload": map[string]any{"body": map[string]any{"word": "x"}}, "idempotency_key": "k1"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("run_workflow: %v %+v", err, res)
+	}
+	var mcpOut struct {
+		RunID int64 `json:"run_id"`
+	}
+	b, _ := json.Marshal(res.StructuredContent)
+	json.Unmarshal(b, &mcpOut)
+	if mcpOut.RunID != rest.RunID {
+		t.Fatalf("MCP with the same key started run %d, REST run %d", mcpOut.RunID, rest.RunID)
 	}
 }

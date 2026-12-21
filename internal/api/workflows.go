@@ -381,8 +381,7 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	idemScope := IdempotencyScope("run:"+slug, p)
-	idemFP := store.Fingerprint(idemScope, map[string]any{"payload": payload})
+	idemScope, idemFP := RunIdempotency(slug, p, payload)
 	claim, answered := h.claimIdempotency(w, r, idemScope, idemKey, idemFP, map[string]any{"workflow": slug}, body.Wait, body.WaitTimeoutMS)
 	if answered {
 		return

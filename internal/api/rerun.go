@@ -49,6 +49,20 @@ func IdempotencyScope(scope string, p tokens.Principal) string {
 	return scope + "|" + who
 }
 
+// RunIdempotency is the scope and fingerprint of a run of slug with payload,
+// the same over REST and MCP, so one key used on both starts one run.
+func RunIdempotency(slug string, p tokens.Principal, payload any) (scope, fingerprint string) {
+	scope = IdempotencyScope("run:"+slug, p)
+	return scope, store.Fingerprint(scope, map[string]any{"payload": payload})
+}
+
+// RerunIdempotency is RunIdempotency for a rerun of run id; payload is nil
+// when the request gave none.
+func RerunIdempotency(id int64, p tokens.Principal, from string, all bool, payload any) (scope, fingerprint string) {
+	scope = IdempotencyScope(fmt.Sprintf("rerun:%d", id), p)
+	return scope, store.Fingerprint(scope, map[string]any{"run_id": id, "from_step": from, "all": all, "payload": payload})
+}
+
 // RunTriggerOutside says why p may not save text, or "": a token limited to
 // some workflows may not write an on.run trigger that watches a workflow
 // outside its list (or every workflow, with no workflows key), since the
