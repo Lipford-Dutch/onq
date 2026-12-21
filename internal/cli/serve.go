@@ -161,6 +161,9 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	servedBackend.SetDocsURL(cfg.Docs())
 	if cfg.GitCommitOnSave {
 		servedBackend.Files().EnableGit(c.Env.Stderr)
+		if warn := servedBackend.Files().GitSecretsWarning(context.Background()); warn != "" {
+			log.Log("git-warning", "note", warn)
+		}
 	}
 	// Every writer (the browser editor, /api/v1, /mcp) refuses a webhook
 	// path another workflow listens on, before anything is written.

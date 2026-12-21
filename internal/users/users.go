@@ -19,6 +19,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v4"
 
+	"github.com/Lipford-Dutch/onq/internal/filelock"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
@@ -438,7 +439,10 @@ var afterUpdate func()
 // the lock is still held so it belongs to this write and no later one.
 func update(path string, change func(*Set) error) (*Set, stat, error) {
 	s, st, err := func() (*Set, stat, error) {
-		unlock, err := lock(path)
+		unlock, err := filelock.Lock(path)
+		if errors.Is(err, filelock.ErrBusy) {
+			return nil, stat{}, errors.New("another onq is changing the accounts file; try again")
+		}
 		if err != nil {
 			return nil, stat{}, err
 		}

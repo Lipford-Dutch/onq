@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -355,4 +356,37 @@ steps:
 		}
 	}
 	t.Fatal(logs.String())
+}
+
+func TestServeGitSecretsWarning(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	data := t.TempDir()
+	if err := os.Mkdir(filepath.Join(data, "workflows"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "config.yaml"), []byte("git_commit_on_save: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = data
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	_, logs, stop := startServe(t, data, nil)
+	stop()
+	if !strings.Contains(logs.String(), "git-warning") || !strings.Contains(logs.String(), ".gitignore") {
+		t.Fatalf("expected git-warning in serve logs, got:\n%s", logs.String())
+	}
+
+	// Once secrets is ignored, serve emits no git-warning.
+	if err := os.WriteFile(filepath.Join(data, ".gitignore"), []byte("secrets\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, logs2, stop2 := startServe(t, data, nil)
+	stop2()
+	if strings.Contains(logs2.String(), "git-warning") {
+		t.Fatalf("unexpected git-warning when secrets is in .gitignore:\n%s", logs2.String())
+	}
 }
