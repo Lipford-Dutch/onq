@@ -41,10 +41,12 @@ func ValidateResume(wf *workflow.Workflow, from string, prior []StepResult) erro
 }
 
 // The marks history leaves in a value it did not keep whole: the mask a
-// secret is replaced with, and the note at the end of a cut text.
+// secret or unstored credential header is replaced with, and the note at the
+// end of a cut text.
 var (
-	redactedMark = secrets.Mask + " ${secrets."
-	cutNote      = regexp.MustCompile(`\n\[cut at [0-9.]+ (B|KiB|MiB) of [0-9.]+ (B|KiB|MiB)\]$`)
+	redactedMark  = secrets.Mask + " ${secrets."
+	notStoredMark = secrets.Mask + " (not stored)"
+	cutNote       = regexp.MustCompile(`\n\[cut at [0-9.]+ (B|KiB|MiB) of [0-9.]+ (B|KiB|MiB)\]$`)
 )
 
 // CheckReuse refuses a resume that would pass on a stored output history
@@ -100,6 +102,9 @@ func notWhole(v any) string {
 		case string:
 			if strings.Contains(t, redactedMark) && !slices.Contains(why, "a secret in it was redacted") {
 				why = append(why, "a secret in it was redacted")
+			}
+			if strings.Contains(t, notStoredMark) && !slices.Contains(why, "a credential header was not stored") {
+				why = append(why, "a credential header was not stored")
 			}
 			if cutNote.MatchString(t) && !slices.Contains(why, "it was cut to fit the history") {
 				why = append(why, "it was cut to fit the history")

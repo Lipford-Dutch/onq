@@ -61,6 +61,6 @@ jobs:
         run: |
           # Use the private user profile for account and secrets fixtures.
           $env:TMP = $env:TEMP = "$env:LOCALAPPDATA\Temp"
-          go test ./internal/winutil ./internal/steps ./internal/mcp ./internal/store ./internal/secrets ./internal/tokens ./internal/users ./internal/wfiles
+          go test ./internal/winutil ./internal/filelock ./internal/steps ./internal/mcp ./internal/store ./internal/secrets ./internal/tokens ./internal/users ./internal/wfiles
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test ./internal/cli -run '^(TestInitThenRun|TestServeStopsOnStdinEOF|TestServeLockReopens)$'

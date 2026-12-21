@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/Lipford-Dutch/onq/internal/filelock"
 )
 
 // FileName is the secrets file inside the data folder.
@@ -64,6 +66,46 @@ func (f *File) Get(name string) (string, bool) { return f.values.Get(name) }
 
 // Names returns the secrets in the file, sorted.
 func (f *File) Names() []string { return f.values.Names() }
+
+// ErrBusy is returned when another process holds the secrets file lock.
+var ErrBusy = errors.New("another onq is changing the secrets file; try again")
+
+// SetInFile takes a cross-process lock beside path, reads the secrets file,
+// stores name=value, and atomically writes the result.
+func SetInFile(path, name, value string) error {
+	unlock, err := filelock.Lock(path)
+	if errors.Is(err, filelock.ErrBusy) {
+		return ErrBusy
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	f, err := OpenFile(path)
+	if err != nil {
+		return err
+	}
+	return f.Set(name, value)
+}
+
+// RemoveFromFile takes a cross-process lock beside path, reads the secrets
+// file, deletes name if present, and atomically writes the result. It reports
+// false when the file did not hold name.
+func RemoveFromFile(path, name string) (bool, error) {
+	unlock, err := filelock.Lock(path)
+	if errors.Is(err, filelock.ErrBusy) {
+		return false, ErrBusy
+	}
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	f, err := OpenFile(path)
+	if err != nil {
+		return false, err
+	}
+	return f.Remove(name)
+}
 
 // Set stores a secret and writes the file.
 func (f *File) Set(name, value string) error {

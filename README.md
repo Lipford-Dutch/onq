@@ -84,6 +84,8 @@ lists the runs. `onq show <run-id>` prints what each step got and gave.
 
 - [docs/INSTALL.md](docs/INSTALL.md): install, first run, secrets, MCP
   servers, agents, systemd, Docker, a reverse proxy, backups, upgrades.
+- [docs/REMOTE.md](docs/REMOTE.md): connect `onq` to a remote `onq serve`,
+  profiles, `push`/`pull`, `logs`, `tokens` and scopes.
 - [docs/FORMAT.md](docs/FORMAT.md): everything a workflow file can say.
 - [docs/AGENTS-GUIDE.md](docs/AGENTS-GUIDE.md): how an agent goes from a
   sentence to a tested workflow.

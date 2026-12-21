@@ -84,6 +84,7 @@ not_in_nav: |
 nav:
   - Home: index.md
   - Install: INSTALL.md
+  - Remote CLI: REMOTE.md
   - Desktop app: DESKTOP.md
   - Workflows:
       - The workflow format: FORMAT.md

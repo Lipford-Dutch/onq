@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -417,21 +418,26 @@ func (s *server) changeSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	outcome := "deleted"
-	file, err := secrets.OpenFile(s.Settings.SecretPath)
-	if err == nil {
-		if action == "set" {
-			_, existed := file.Get(name)
-			err = file.Set(name, value)
-			if _, inEnv := secrets.FromEnv(os.Environ()).Get(name); inEnv {
-				outcome = "replaced_env"
-			} else if existed {
-				outcome = "replaced"
-			} else {
-				outcome = "added"
-			}
-		} else {
-			_, err = file.Remove(name)
+	var err error
+	if action == "set" {
+		existed := false
+		if file, ferr := secrets.OpenFile(s.Settings.SecretPath); ferr == nil {
+			_, existed = file.Get(name)
 		}
+		err = secrets.SetInFile(s.Settings.SecretPath, name, value)
+		if _, inEnv := secrets.FromEnv(os.Environ()).Get(name); inEnv {
+			outcome = "replaced_env"
+		} else if existed {
+			outcome = "replaced"
+		} else {
+			outcome = "added"
+		}
+	} else {
+		_, err = secrets.RemoveFromFile(s.Settings.SecretPath, name)
+	}
+	if errors.Is(err, secrets.ErrBusy) {
+		http.Redirect(w, r, "/settings?secret=busy#secrets", http.StatusSeeOther)
+		return
 	}
 	if err != nil {
 		http.Error(w, "Could not update the secrets file.", http.StatusInternalServerError)

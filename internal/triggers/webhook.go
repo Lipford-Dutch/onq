@@ -23,6 +23,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -37,8 +38,104 @@ const retryAfter = "5"
 // MaxBody is the largest webhook body accepted; a larger one is 413.
 const MaxBody = 1 << 20
 
-// dropHeaders carry credentials and are left out of the stored payload.
+// dropHeaders carry credentials and are left out of the trigger payload.
 var dropHeaders = map[string]bool{"authorization": true, "proxy-authorization": true, "cookie": true, "x-onq-secret": true}
+
+// maskedHeaderValue replaces credential-like webhook header values in stored
+// run history while keeping the real value available to steps during the run.
+const maskedHeaderValue = secrets.Mask + " (not stored)"
+
+// maskStoredHeader reports whether a lower-cased webhook header name holds a
+// credential whose value is replaced by maskedHeaderValue before storing the
+// trigger payload in run history.
+func maskStoredHeader(name string) bool {
+	switch name {
+	case "x-api-key", "x-auth-token", "x-amz-security-token", "x-csrf-token":
+		return true
+	}
+	if strings.Contains(name, "authorization") || strings.Contains(name, "api-key") || strings.Contains(name, "apikey") {
+		return true
+	}
+	if strings.HasSuffix(name, "-signature") && len(name) > len("-signature") {
+		return true
+	}
+	if strings.Contains(name, "-signature-") && !strings.HasPrefix(name, "-signature-") && !strings.HasSuffix(name, "-signature-") {
+		return true
+	}
+	if strings.HasPrefix(name, "x-") && strings.HasSuffix(name, "-secret") && len(name) > len("x--secret") {
+		return true
+	}
+	if strings.HasPrefix(name, "x-") && strings.HasSuffix(name, "-token") && len(name) > len("x--token") {
+		return true
+	}
+	return false
+}
+
+// maskStoredQuery reports whether a lower-cased webhook query parameter name
+// holds a credential whose value is replaced by maskedHeaderValue in history.
+func maskStoredQuery(name string) bool {
+	switch name {
+	case "token", "access_token", "api_key", "apikey", "secret", "signature", "sig":
+		return true
+	}
+	return false
+}
+
+// storedWebhookPayload returns a shallow copy of a webhook trigger payload
+// with credential-like header and query values replaced by maskedHeaderValue,
+// along with the masked values so the run's redactor can also hide them in
+// step input, output and errors. The original payload is untouched so steps
+// see the real values at run time.
+func storedWebhookPayload(kind string, payload any) (any, []string) {
+	if kind != workflow.Webhook {
+		return payload, nil
+	}
+	m, ok := payload.(map[string]any)
+	if !ok {
+		return payload, nil
+	}
+	var values []string
+	maskMap := func(src map[string]any, match func(string) bool) map[string]any {
+		if len(src) == 0 {
+			return nil
+		}
+		var masked map[string]any
+		for k, v := range src {
+			if !match(strings.ToLower(k)) {
+				continue
+			}
+			if masked == nil {
+				masked = make(map[string]any, len(src))
+				for hk, hv := range src {
+					masked[hk] = hv
+				}
+			}
+			if s, ok := v.(string); ok && s != "" {
+				values = append(values, s)
+			}
+			masked[k] = maskedHeaderValue
+		}
+		return masked
+	}
+	hdrs, _ := m["headers"].(map[string]any)
+	query, _ := m["query"].(map[string]any)
+	maskedHdrs := maskMap(hdrs, maskStoredHeader)
+	maskedQuery := maskMap(query, maskStoredQuery)
+	if maskedHdrs == nil && maskedQuery == nil {
+		return payload, nil
+	}
+	cp := make(map[string]any, len(m))
+	for k, v := range m {
+		cp[k] = v
+	}
+	if maskedHdrs != nil {
+		cp["headers"] = maskedHdrs
+	}
+	if maskedQuery != nil {
+		cp["query"] = maskedQuery
+	}
+	return cp, values
+}
 
 // Hooks returns the handler for POST /hooks/<path>.
 func (s *Service) Hooks() http.Handler { return http.HandlerFunc(s.hook) }
@@ -142,7 +239,7 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		if dedupeHash == "" {
 			return
 		}
-		if fireErr == nil {
+		if fireErr == nil && (fired.Status == out.Running || fired.Status == Queued) {
 			if err := s.opts.DB.PutWebhookDedupe(store.WebhookDedupeRecord{
 				Workflow:  wf.Slug,
 				Key:       dedupeHash,

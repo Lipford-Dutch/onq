@@ -430,11 +430,184 @@ func TestMissingGitDoesNotUndoSave(t *testing.T) {
 	var log strings.Builder
 	st := New(Options{Dir: t.TempDir()})
 	st.EnableGit(&log)
-	if _, err := st.Save(t.Context(), "hello", validYAML, ""); err != nil {
+	f, err := st.Save(t.Context(), "hello", validYAML, "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := st.Read("hello")
-	if err != nil || f.Text != validYAML || !strings.Contains(log.String(), "Git") || strings.Contains(log.String(), validYAML) {
-		t.Fatal("expected saved workflow and safe warning")
+	if f.Git.Status != GitFailed || f.Git.Reason == "" || strings.Contains(f.Git.Reason, "\n") {
+		t.Fatalf("expected failed GitResult with one-line reason, got %+v", f.Git)
+	}
+	read, err := st.Read("hello")
+	if err != nil || read.Text != validYAML || !strings.Contains(log.String(), "Git") || !strings.Contains(log.String(), f.Git.Reason) || strings.Contains(log.String(), validYAML) {
+		t.Fatalf("expected saved workflow and safe warning with reason, log=%q", log.String())
+	}
+}
+
+func TestGitCommitOutcomeAndParentRepoGuard(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	// 1. Committed & skipped-unchanged & delete outcomes in a dedicated repo.
+	repo := t.TempDir()
+	wfDir := filepath.Join(repo, "workflows")
+	if err := os.MkdirAll(wfDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	if out, err := runGit(repo, "init", "-q"); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	var log strings.Builder
+	st := New(Options{Dir: wfDir})
+	st.EnableGit(&log)
+	ctx := WithActor(t.Context(), "keith")
+
+	f1, err := st.Create(ctx, "hello", validYAML)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if f1.Git.Status != GitCommitted || f1.Git.Hash == "" {
+		t.Fatalf("Create GitResult = %+v, want committed with short hash", f1.Git)
+	}
+	head, err := runGit(repo, "rev-parse", "--short", "HEAD")
+	if err != nil || f1.Git.Hash != head {
+		t.Fatalf("Create hash = %q, HEAD = %q (err=%v)", f1.Git.Hash, head, err)
+	}
+
+	// Unchanged save reports skipped.
+	f2, err := st.Save(ctx, "hello", validYAML, f1.Hash)
+	if err != nil {
+		t.Fatalf("unchanged Save: %v", err)
+	}
+	if f2.Git.Status != GitSkipped || f2.Git.Reason == "" {
+		t.Fatalf("unchanged Save GitResult = %+v, want skipped with reason", f2.Git)
+	}
+
+	// DeleteResult reports committed with short hash.
+	delRes, err := st.DeleteResult(ctx, "hello")
+	if err != nil {
+		t.Fatalf("DeleteResult: %v", err)
+	}
+	if delRes.Status != GitCommitted || delRes.Hash == "" {
+		t.Fatalf("DeleteResult = %+v, want committed with short hash", delRes)
+	}
+
+	// 2. Nested workflows folder inside a larger parent repo must NOT commit into the parent repo.
+	parentRepo := t.TempDir()
+	if out, err := runGit(parentRepo, "init", "-q"); err != nil {
+		t.Fatalf("parent git init: %v %s", err, out)
+	}
+	nestedDir := filepath.Join(parentRepo, "sub", "data", "workflows")
+	if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var nestedLog strings.Builder
+	nested := New(Options{Dir: nestedDir})
+	nested.EnableGit(&nestedLog)
+
+	nf, err := nested.Create(ctx, "hello", validYAML)
+	if err != nil {
+		t.Fatalf("nested Create: %v", err)
+	}
+	if nf.Git.Status != GitSkipped || nf.Git.Reason == "" {
+		t.Fatalf("nested Create GitResult = %+v, want skipped with reason", nf.Git)
+	}
+	if !strings.Contains(nestedLog.String(), nf.Git.Reason) {
+		t.Fatalf("nested log %q missing reason %q", nestedLog.String(), nf.Git.Reason)
+	}
+	if out, err := runGit(parentRepo, "rev-list", "--count", "--all"); err != nil || out != "0" {
+		t.Fatalf("parent repo should have 0 commits, got %q (err=%v)", out, err)
+	}
+
+	ndel, err := nested.DeleteResult(ctx, "hello")
+	if err != nil {
+		t.Fatalf("nested DeleteResult: %v", err)
+	}
+	if ndel.Status != GitSkipped || ndel.Reason == "" {
+		t.Fatalf("nested DeleteResult = %+v, want skipped with reason", ndel)
+	}
+	if out, err := runGit(parentRepo, "rev-list", "--count", "--all"); err != nil || out != "0" {
+		t.Fatalf("parent repo should still have 0 commits after delete, got %q (err=%v)", out, err)
+	}
+
+	// 3. Deleting a workflow that was never committed skips cleanly instead of failing:
+	// (a) untracked file, (b) intent-to-add entry in index with existing commits, and
+	// (c) repository with no commits yet.
+	if err := os.WriteFile(filepath.Join(wfDir, "untracked.yaml"), []byte(validYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uDel, err := st.DeleteResult(ctx, "untracked")
+	if err != nil {
+		t.Fatalf("DeleteResult untracked: %v", err)
+	}
+	if uDel.Status != GitSkipped || uDel.Reason != "the workflow was never committed" {
+		t.Fatalf("untracked DeleteResult = %+v, want skipped 'the workflow was never committed'", uDel)
+	}
+
+	if err := os.WriteFile(filepath.Join(wfDir, "staged.yaml"), []byte(validYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(wfDir, "add", "--intent-to-add", "--", "staged.yaml"); err != nil {
+		t.Fatalf("git add -N: %v %s", err, out)
+	}
+	sDel, err := st.DeleteResult(ctx, "staged")
+	if err != nil {
+		t.Fatalf("DeleteResult intent-to-add: %v", err)
+	}
+	if sDel.Status != GitSkipped || sDel.Reason != "the workflow was never committed" {
+		t.Fatalf("intent-to-add DeleteResult = %+v, want skipped 'the workflow was never committed'", sDel)
+	}
+
+	emptyRepo := t.TempDir()
+	emptyWfDir := filepath.Join(emptyRepo, "workflows")
+	if err := os.MkdirAll(emptyWfDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(emptyRepo, "init", "-q"); err != nil {
+		t.Fatalf("emptyRepo git init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(emptyWfDir, "never.yaml"), []byte(validYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(emptyWfDir, "add", "--intent-to-add", "--", "never.yaml"); err != nil {
+		t.Fatalf("emptyRepo git add -N: %v %s", err, out)
+	}
+	var emptyLog strings.Builder
+	emptyStore := New(Options{Dir: emptyWfDir})
+	emptyStore.EnableGit(&emptyLog)
+	eDel, err := emptyStore.DeleteResult(ctx, "never")
+	if err != nil {
+		t.Fatalf("emptyRepo DeleteResult: %v", err)
+	}
+	if eDel.Status != GitSkipped || eDel.Reason != "the workflow was never committed" {
+		t.Fatalf("emptyRepo DeleteResult = %+v, want skipped 'the workflow was never committed'", eDel)
+	}
+
+	// 4. GitSecretsWarning warns when data folder is the repo and secrets is not ignored.
+	if warn := st.GitSecretsWarning(ctx); warn == "" || !strings.Contains(warn, ".gitignore") {
+		t.Fatalf("expected GitSecretsWarning when data folder is repo without .gitignore, got %q", warn)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("secrets\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if warn := st.GitSecretsWarning(ctx); warn != "" {
+		t.Fatalf("expected no GitSecretsWarning once secrets is in .gitignore, got %q", warn)
+	}
+	// When workflows/ itself is the repo, no warning is emitted.
+	wfRepo := filepath.Join(t.TempDir(), "workflows")
+	if err := os.MkdirAll(wfRepo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(wfRepo, "init", "-q"); err != nil {
+		t.Fatalf("wfRepo git init: %v %s", err, out)
+	}
+	if warn := New(Options{Dir: wfRepo}).GitSecretsWarning(ctx); warn != "" {
+		t.Fatalf("expected no GitSecretsWarning when workflows/ is the repo, got %q", warn)
 	}
 }

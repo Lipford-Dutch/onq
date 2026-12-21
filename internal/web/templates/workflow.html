@@ -43,6 +43,9 @@
 {{if .WF.LastPollErr}}
 <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>Last poll failed ({{.WF.LastPoll}}): {{.WF.LastPollErr}}</p></div></div>
 {{end}}
+{{if .GitProblem}}
+<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.GitProblem}}</p></div></div>
+{{end}}
 
 <div class="{{if .WF.Active}}workflow-grid{{else}}workflow-main{{end}}">
   <div class="workflow-main">

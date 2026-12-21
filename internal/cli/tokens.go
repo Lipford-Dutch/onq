@@ -50,7 +50,7 @@ func runTokens(c *Context) int {
 		}
 		scopes, err := tokens.ParseScopes(scopesRaw)
 		if err != nil {
-			fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+			c.writeCLIError(0, "USAGE", err.Error())
 			return exit.Usage
 		}
 		var wfs []string
@@ -65,7 +65,7 @@ func runTokens(c *Context) int {
 		if strings.TrimSpace(expiresRaw) != "" {
 			t, err := parseTokenExpiry(strings.TrimSpace(expiresRaw), time.Now().UTC())
 			if err != nil {
-				fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+				c.writeCLIError(0, "USAGE", err.Error())
 				return exit.Usage
 			}
 			exp = &t
@@ -98,6 +98,9 @@ func parseTokenExpiry(raw string, now time.Time) (time.Time, error) {
 		return now.Add(d), nil
 	}
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		if !t.After(now) {
+			return time.Time{}, fmt.Errorf("--expires %q is in the past; give a future time or duration", raw)
+		}
 		return t.UTC(), nil
 	}
 	return time.Time{}, fmt.Errorf("invalid --expires %q; use e.g. 30d, 24h, or RFC3339", raw)
@@ -184,11 +187,11 @@ func (c *Context) localTokensRevoke(idOrName string) int {
 		return err
 	})
 	if errors.Is(err, tokens.ErrNotFound) {
-		fmt.Fprintf(c.Env.Stderr, "onq: no token %q\n", idOrName)
+		c.writeCLIError(0, "NOT_FOUND", fmt.Sprintf("no token %q", idOrName))
 		return exit.NotFound
 	}
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "ERROR", err.Error())
 		return exit.Error
 	}
 	if c.JSON {

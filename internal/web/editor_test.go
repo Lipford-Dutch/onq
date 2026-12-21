@@ -713,3 +713,99 @@ func TestServedEditorReloadsValidatesAgentsAndWebhookConflicts(t *testing.T) {
 		t.Fatalf("GET /workflows/ask immediately after delete: %d, want 404", resp.StatusCode)
 	}
 }
+
+func TestEditorShowsGitOutcomeOnSaveAndDelete(t *testing.T) {
+	// Missing git on PATH makes every commit fail while the file write still stands.
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	sec := secrets.Map{"api_key": "super-secret-value-99"}
+	m := mcp.NewManager(nil, sec)
+	defer m.Close()
+	svc := triggers.New(triggers.Options{Dir: wfDir, DB: db, MCP: m, Secrets: sec})
+	svc.Start()
+	defer svc.Stop(0)
+
+	var gitLog strings.Builder
+	wfStore := wfiles.New(wfiles.Options{
+		Dir:     wfDir,
+		Secrets: func() (secrets.Store, error) { return svc.Secrets(), nil },
+	})
+	wfStore.EnableGit(&gitLog)
+	fromServe := &Served{DB: db, Service: svc, Files: wfStore}
+	srv := httptest.NewServer(New(Options{
+		History:   fromServe,
+		Workflows: fromServe,
+		Editor:    fromServe,
+		Runner:    fromServe,
+		Redactor:  fromServe,
+	}))
+	defer srv.Close()
+
+	c := newClient(srv.URL)
+	_, page := c.do(t, "GET", "/new", nil, nil)
+	tok := tokenRE.FindStringSubmatch(page)[1]
+
+	wf1 := "name: Git check\non:\n  schedule:\n    cron: \"0 9 * * *\"\nsteps:\n  - name: s\n    stop: ok\n"
+	resp, _ := c.do(t, "POST", "/workflows", url.Values{
+		"csrf": {tok}, "slug": {"gitcheck"}, "text": {wf1}, "action": {"save"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("create: %d", resp.StatusCode)
+	}
+	loc := resp.Header.Get("Location")
+	if !strings.HasPrefix(loc, "/workflows/gitcheck?notice=") {
+		t.Fatalf("create redirect = %q, want /workflows/gitcheck?notice=...", loc)
+	}
+	_, body := c.do(t, "GET", loc, nil, nil)
+	if !strings.Contains(body, `class="problem"`) || !strings.Contains(body, "git is not installed") {
+		t.Fatalf("workflow page after create missing git problem notice:\n%s", body)
+	}
+	// Notice is one-time: reloading does not repeat it.
+	_, body2 := c.do(t, "GET", loc, nil, nil)
+	if strings.Contains(body2, "git is not installed") {
+		t.Fatalf("notice should be one-time, still present on reload")
+	}
+
+	// Edit save also shows the git problem notice.
+	_, editPage := c.do(t, "GET", "/workflows/gitcheck/edit", nil, nil)
+	h := hashRE.FindStringSubmatch(editPage)[1]
+	wf2 := strings.Replace(wf1, "stop: ok", "stop: updated", 1)
+	resp, _ = c.do(t, "POST", "/workflows/gitcheck/edit", url.Values{
+		"csrf": {tok}, "hash": {h}, "text": {wf2}, "action": {"save"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("save: %d", resp.StatusCode)
+	}
+	loc = resp.Header.Get("Location")
+	if !strings.HasPrefix(loc, "/workflows/gitcheck?notice=") {
+		t.Fatalf("save redirect = %q, want /workflows/gitcheck?notice=...", loc)
+	}
+	_, body = c.do(t, "GET", loc, nil, nil)
+	if !strings.Contains(body, `class="problem"`) || !strings.Contains(body, "git is not installed") {
+		t.Fatalf("workflow page after save missing git problem notice")
+	}
+
+	// Delete shows the git problem notice on /.
+	resp, _ = c.do(t, "POST", "/workflows/gitcheck/delete", url.Values{"csrf": {tok}}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("delete: %d", resp.StatusCode)
+	}
+	loc = resp.Header.Get("Location")
+	if !strings.HasPrefix(loc, "/?notice=") {
+		t.Fatalf("delete redirect = %q, want /?notice=...", loc)
+	}
+	_, body = c.do(t, "GET", loc, nil, nil)
+	if !strings.Contains(body, `class="problem"`) || !strings.Contains(body, "git is not installed") {
+		t.Fatalf("workflows page after delete missing git problem notice")
+	}
+}
