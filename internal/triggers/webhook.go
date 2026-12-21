@@ -210,7 +210,7 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 		w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(fired.ID, 10))
-		if res.Status == out.Failed {
+		if res.Status == out.Failed || res.Status == out.Cancelled {
 			body := map[string]any{
 				"run_id": fired.ID,
 				"status": res.Status,

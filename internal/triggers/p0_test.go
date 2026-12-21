@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -233,32 +234,117 @@ on_failure:
 	}
 
 	// Cancel queued run f2
-	if !r.Cancel(f2.ID) {
+	if !r.Cancel(f2.ID, "token:ci") {
 		t.Fatalf("Cancel(f2) returned false")
 	}
 	got2, _ = db.Get(f2.ID)
-	if got2.Status != out.Failed || !strings.Contains(got2.Error, "cancelled") {
+	if got2.Status != out.Cancelled || got2.Error != "cancelled by token:ci" || got2.CancelledBy != "token:ci" || len(got2.Steps) != 0 {
 		t.Fatalf("cancelled queued run = %+v", got2)
 	}
 
 	// Cancel running run f1
-	if !r.Cancel(f1.ID) {
+	if !r.Cancel(f1.ID, "keith") {
 		t.Fatalf("Cancel(f1) returned false")
 	}
 	r.Wait()
 	got1, _ := db.Get(f1.ID)
-	if got1.Status != out.Failed {
-		t.Fatalf("cancelled running run status = %s, want failed", got1.Status)
+	if got1.Status != out.Cancelled || got1.CancelledBy != "keith" || got1.Error != "cancelled by keith" {
+		t.Fatalf("cancelled running run = %+v", got1)
 	}
-	// Verify on_failure ran for f1
-	foundCleanup := false
-	for _, st := range got1.Steps {
-		if st.Name == "cleanup" && st.Status == out.OK {
-			foundCleanup = true
+	// A cancel runs no on_failure step; the step in flight says who.
+	if len(got1.Steps) != 1 || got1.Steps[0].Status != out.Cancelled || got1.Steps[0].Error != "cancelled by keith" {
+		t.Fatalf("steps of a cancelled run: %+v", got1.Steps)
+	}
+	if c := r.Completed(); c[out.Cancelled] != 2 || c[out.Failed] != 0 {
+		t.Fatalf("completed %v", c)
+	}
+}
+
+// A run stopped because serve stops is failed, not cancelled.
+func TestStopIsNotCancel(t *testing.T) {
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	wf, errs := workflow.Parse("slow.yaml", []byte(`
+name: Slow job
+on:
+  webhook: {path: /hooks/slow}
+steps:
+  - name: wait
+    command: {argv: [sleep, "30"]}
+`), secrets.Map{})
+	if len(errs) != 0 {
+		t.Fatalf("parse errs: %v", errs)
+	}
+	r := triggers.NewRunner(context.Background(), db, nil, secrets.Map{}, triggers.NewLogger(os.Stderr, nil), nil, 2, 10)
+	f, err := r.Fire(wf, workflow.Webhook, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	r.Stop(50 * time.Millisecond)
+	got, _ := db.Get(f.ID)
+	if got.Status != out.Failed || got.CancelledBy != "" {
+		t.Fatalf("stopped run = %+v", got)
+	}
+}
+
+// on.run: {status: failed} does not fire for a cancel; {status: cancelled} does.
+func TestOnRunCancelled(t *testing.T) {
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, "workflows")
+	os.MkdirAll(wfDir, 0o755)
+	os.WriteFile(filepath.Join(wfDir, "slow.yaml"), []byte(`
+name: Slow
+on:
+  webhook: {path: /hooks/slow}
+steps:
+  - name: wait
+    command: {argv: [sleep, "30"]}
+`), 0o644)
+	for _, st := range []string{"failed", "cancelled"} {
+		os.WriteFile(filepath.Join(wfDir, "on-"+st+".yaml"), []byte(`
+name: On `+st+`
+on:
+  run:
+    status: `+st+`
+steps:
+  - name: note
+    command: {argv: [echo, "${trigger.status}"]}
+`), 0o644)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := triggers.New(triggers.Options{Dir: wfDir, DB: db})
+	svc.Start()
+	defer svc.Stop(2 * time.Second)
+	w := httptest.NewRecorder()
+	svc.Hooks().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/hooks/slow", strings.NewReader(`{}`)))
+	var fired triggers.Fired
+	if err := json.Unmarshal(w.Body.Bytes(), &fired); err != nil || fired.ID == 0 {
+		t.Fatalf("fire: %s %v", w.Body, err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if !svc.Runner().Cancel(fired.ID, "keith") {
+		t.Fatal("not cancelled")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if runs, _ := db.List(store.Filter{Workflow: "on-cancelled"}); len(runs) > 0 && runs[0].Status == out.OK {
+			break
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if !foundCleanup {
-		t.Fatalf("expected on_failure cleanup step on cancelled run, got %+v", got1.Steps)
+	if runs, _ := db.List(store.Filter{Workflow: "on-cancelled"}); len(runs) != 1 {
+		t.Fatalf("on-cancelled runs: %+v", runs)
+	}
+	if runs, _ := db.List(store.Filter{Workflow: "on-failed"}); len(runs) != 0 {
+		t.Fatalf("on-failed fired for a cancel: %+v", runs)
 	}
 }
 

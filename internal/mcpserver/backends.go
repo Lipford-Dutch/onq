@@ -159,11 +159,11 @@ func (s *ServedBackend) Redactor() (*secrets.Redactor, error) {
 	return secrets.NewRedactor(s.service.Secrets()), nil
 }
 
-func (s *ServedBackend) CancelRun(id int64) (bool, error) {
+func (s *ServedBackend) CancelRun(id int64, by string) (bool, error) {
 	if _, err := s.db.Get(id); err != nil {
 		return false, err
 	}
-	return s.service.Runner().Cancel(id), nil
+	return s.service.Runner().Cancel(id, by), nil
 }
 
 func (s *ServedBackend) WaitRun(ctx context.Context, runID int64, timeoutMS int) (*store.Run, bool) {
@@ -409,7 +409,7 @@ func (f *FolderBackend) Redactor() (*secrets.Redactor, error) {
 	return secrets.NewRedactor(sec), nil
 }
 
-func (f *FolderBackend) CancelRun(id int64) (bool, error) {
+func (f *FolderBackend) CancelRun(id int64, _ string) (bool, error) {
 	db, err := store.Open(f.dataDir)
 	if err != nil {
 		return false, fmt.Errorf("history: %v", err)

@@ -102,7 +102,7 @@ func Load(dir string) (Config, error) {
 		}
 		for _, event := range t.Events {
 			switch event {
-			case "run.started", "run.failed", "run.succeeded":
+			case "run.started", "run.failed", "run.succeeded", "run.cancelled":
 			default:
 				return c, fmt.Errorf("config.yaml: notifications[%d] has an unknown event", i)
 			}

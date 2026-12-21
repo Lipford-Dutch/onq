@@ -97,7 +97,7 @@ func runRun(c *Context) int {
 
 // fire runs wf, stores the run in the history, prints it and returns the
 // exit code: 4 when an mcp step's server or an agent step's agent is not
-// usable, 5 when the run failed.
+// usable, 5 when the run failed or was cancelled.
 func (c *Context) fire(wf *workflow.Workflow, payload any, sec secrets.Store, meta store.Meta) int {
 	base, m, code := c.stepContext(context.Background(), sec)
 	if code != exit.OK {
@@ -123,7 +123,7 @@ func (c *Context) fire(wf *workflow.Workflow, payload any, sec secrets.Store, me
 	rec := db.Recorder(red, meta)
 	res := engine.Run(ctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Secrets: sec, Recorder: rec, Clock: c.clock()})
 	printRun(c, res, red, meta.RerunOf)
-	if res.Status == out.Failed {
+	if res.Status == out.Failed || res.Status == out.Cancelled {
 		return exit.RunFailed
 	}
 	if err := rec.Err(); err != nil {
@@ -193,7 +193,7 @@ func printRun(c *Context, res *engine.Result, r *secrets.Redactor, rerunOf int64
 	for _, s := range lines {
 		width = max(width, len(s.name))
 	}
-	printSteps(p, lines, r, width)
+	printSteps(p, lines, r, width, statusWidth(lines))
 	end := ""
 	if res.ID != 0 {
 		end = fmt.Sprintf(" (onq show %d)", res.ID)
@@ -209,11 +209,21 @@ type stepLine struct {
 	err, stopped      string // stopped: the reason a stop step gave
 }
 
+// statusWidth is the status column's width: the longest word in lines,
+// and at least "skipped".
+func statusWidth(lines []stepLine) int {
+	n := len(out.Skipped)
+	for _, s := range lines {
+		n = max(n, len(s.status))
+	}
+	return n
+}
+
 // printSteps prints one line per attempt: status, step, duration, the
 // attempt when the step may have more than one, and the error or the
 // reason a stop step gave.
-// The name column is width wide.
-func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width int) {
+// The name column is width wide and the status column sw.
+func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width, sw int) {
 	for _, s := range lines {
 		dur, notes := "", []string{}
 		if s.status != out.Skipped {
@@ -229,7 +239,7 @@ func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width int
 			notes = append(notes, r.String("stopped the run: "+s.stopped))
 		}
 		// Pad the plain word, then color it, so columns line up either way.
-		pad := strings.Repeat(" ", len("skipped")-len(s.status))
+		pad := strings.Repeat(" ", max(sw-len(s.status), 0))
 		line := fmt.Sprintf("%s%s  %-*s  %6s  %s", p.Status(s.status), pad, width, s.name, dur, strings.Join(notes, "  "))
 		fmt.Fprintln(p.Writer(), strings.TrimRight(line, " "))
 	}

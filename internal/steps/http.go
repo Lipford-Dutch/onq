@@ -166,14 +166,7 @@ func (h *HTTP) Run(ctx context.Context, raw any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		q, err := url.ParseQuery(req.URL.RawQuery)
-		if err != nil {
-			return nil, errors.New("invalid query in url")
-		}
-		for k, v := range values {
-			q.Set(k, v)
-		}
-		req.URL.RawQuery = q.Encode()
+		req.URL.RawQuery = setQuery(req.URL.RawQuery, values)
 	}
 	for _, k := range headerKeys {
 		req.Header.Set(k, headers[k])
@@ -286,4 +279,38 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// setQuery puts values into the query string raw: the first pair with a
+// matching key takes the new value in its place, later ones go, new keys
+// are added at the end in key order, and every other pair is kept as
+// written (a bare flag, %20, the order, a ';').
+func setQuery(raw string, values map[string]string) string {
+	var pairs []string
+	done := map[string]bool{}
+	if raw != "" {
+		for _, pair := range strings.Split(raw, "&") {
+			k, _, _ := strings.Cut(pair, "=")
+			key, err := url.QueryUnescape(k)
+			if v, ok := values[key]; err == nil && ok {
+				if !done[key] {
+					pairs = append(pairs, url.QueryEscape(key)+"="+url.QueryEscape(v))
+					done[key] = true
+				}
+				continue
+			}
+			pairs = append(pairs, pair)
+		}
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		if !done[k] {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		pairs = append(pairs, url.QueryEscape(k)+"="+url.QueryEscape(values[k]))
+	}
+	return strings.Join(pairs, "&")
 }

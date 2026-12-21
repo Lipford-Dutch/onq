@@ -332,3 +332,24 @@ func TestHTTPPayloads(t *testing.T) {
 		}
 	}
 }
+
+// D9: query replaces the named parameters and leaves the rest of the
+// query string byte for byte.
+func TestHTTPQueryKeepsOtherParameters(t *testing.T) {
+	got := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got <- r.URL.RawQuery }))
+	defer srv.Close()
+	for _, tc := range []struct{ url, want string }{
+		{"?flag&sig=a%20b&keep=1", "flag&sig=a%20b&keep=2&y=a%26b%3Dc+d%2F%C3%A9%23%3F"},
+		{"?a;b=1&keep=1&keep=3&z", "a;b=1&keep=2&z&y=a%26b%3Dc+d%2F%C3%A9%23%3F"},
+		{"", "keep=2&y=a%26b%3Dc+d%2F%C3%A9%23%3F"},
+	} {
+		in := map[string]any{"url": srv.URL + "/q" + tc.url, "query": map[string]any{"y": "a&b=c d/é#?", "keep": "2"}}
+		if _, err := (&HTTP{MaxBody: 1024}).Run(t.Context(), in); err != nil {
+			t.Fatalf("%s: %v", tc.url, err)
+		}
+		if q := <-got; q != tc.want {
+			t.Errorf("%s: server saw %q, want %q", tc.url, q, tc.want)
+		}
+	}
+}
