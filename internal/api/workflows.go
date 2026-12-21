@@ -122,6 +122,10 @@ func (h *Handler) handleCreateWorkflow(w http.ResponseWriter, r *http.Request, p
 		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to modify workflow %q", p.Name, body.Slug), nil)
 		return
 	}
+	if msg := RunTriggerOutside(p, body.Text); msg != "" {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", msg, nil)
+		return
+	}
 	f, err := h.opts.Files.Create(r.Context(), body.Slug, body.Text)
 	if err != nil {
 		writeFileError(w, body.Slug, err)
@@ -150,6 +154,10 @@ func (h *Handler) handlePutWorkflow(w http.ResponseWriter, r *http.Request, p to
 	}
 	if err := h.decodeBody(r, &body); err != nil {
 		writeProblem(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON", err.Error(), nil)
+		return
+	}
+	if msg := RunTriggerOutside(p, body.Text); msg != "" {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", msg, nil)
 		return
 	}
 	expected := body.ExpectedHash
@@ -214,6 +222,11 @@ func (h *Handler) handleValidateWorkflow(w http.ResponseWriter, r *http.Request,
 	}
 	if slug == "" {
 		slug = body.Slug
+	}
+	if body.Online && !p.HasScope(OnlineScope) {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden",
+			fmt.Sprintf("token %q lacks required scope %q: online validation starts the configured MCP servers", p.Name, OnlineScope), nil)
+		return
 	}
 	text := body.Text
 	if text == "" && slug != "" {
@@ -341,7 +354,7 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	idemScope := "run:" + slug
+	idemScope := IdempotencyScope("run:"+slug, p)
 	idemFP := store.Fingerprint(idemScope, map[string]any{"payload": payload})
 	claim, answered := h.claimIdempotency(w, r, idemScope, idemKey, idemFP, map[string]any{"workflow": slug}, body.Wait, body.WaitTimeoutMS)
 	if answered {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
@@ -121,13 +122,9 @@ func (s *ServedBackend) AfterChange() {
 }
 
 // RunWorkflow fires slug through serve's runner with trigger "mcp".
-func (s *ServedBackend) RunWorkflow(ctx context.Context, slug string, payload any, rerunOf int64) (RunResult, error) {
+func (s *ServedBackend) RunWorkflow(ctx context.Context, slug string, payload any, rerun *Rerun) (RunResult, error) {
 	if err := wfiles.SafeSlug(slug); err != nil {
 		return RunResult{}, err
-	}
-	firedBy := ""
-	if p, ok := tokens.PrincipalFrom(ctx); ok {
-		firedBy = p.FiredBy()
 	}
 	for _, l := range s.service.Loaded() {
 		if workflow.Slug(l.File) != slug {
@@ -136,21 +133,78 @@ func (s *ServedBackend) RunWorkflow(ctx context.Context, slug string, payload an
 		if l.Workflow == nil {
 			return RunResult{}, errors.New(strings.Join(l.Invalid, "\n"))
 		}
-		f, err := s.service.Runner().FireMeta(l.Workflow, store.Meta{
-			Trigger: TriggerMCP,
-			RerunOf: rerunOf,
-			FiredBy: firedBy,
-		}, payload)
+		meta, err := rerun.meta(ctx, l.Workflow)
 		if err != nil {
 			return RunResult{}, err
 		}
-		res := RunResult{RunID: f.ID, Workflow: slug, Status: f.Status}
-		if rerunOf != 0 {
-			res.RerunOf = &rerunOf
+		f, err := s.service.Runner().FireMeta(l.Workflow, meta, payload)
+		if err != nil {
+			return RunResult{}, err
 		}
-		return res, nil
+		return rerun.result(RunResult{RunID: f.ID, Workflow: slug, Status: f.Status}), nil
 	}
 	return RunResult{}, fmt.Errorf("no workflow %q: %w", slug, wfiles.ErrNotFound)
+}
+
+// Rerun is a rerun of Old: by default from the step that failed or was
+// cancelled; From names another step, All runs every step.
+type Rerun struct {
+	Old  *store.Run
+	From string
+	All  bool
+}
+
+// meta is what a run started through MCP records, planned as REST plans a
+// rerun (api.PlanRerun) when r is not nil.
+func (r *Rerun) meta(ctx context.Context, wf *workflow.Workflow) (store.Meta, error) {
+	var m store.Meta
+	if r != nil {
+		var err error
+		if m, err = api.PlanRerun(r.Old, wf, r.From, r.All); err != nil {
+			return store.Meta{}, err
+		}
+	}
+	m.Trigger = TriggerMCP
+	if p, ok := tokens.PrincipalFrom(ctx); ok {
+		m.FiredBy = p.FiredBy()
+	}
+	return m, nil
+}
+
+// result adds rerun_of to res for a rerun.
+func (r *Rerun) result(res RunResult) RunResult {
+	if r != nil {
+		id := r.Old.ID
+		res.RerunOf = &id
+	}
+	return res
+}
+
+// DryRun previews slug as serve has it loaded, as REST's dry run does.
+func (s *ServedBackend) DryRun(ctx context.Context, slug string, payload any) (*engine.DryRunResult, error) {
+	if err := wfiles.SafeSlug(slug); err != nil {
+		return nil, err
+	}
+	for _, l := range s.service.Loaded() {
+		if workflow.Slug(l.File) != slug {
+			continue
+		}
+		if l.Workflow == nil {
+			return nil, &wfiles.InvalidError{Errors: invalidErrors(l.File, l.Invalid)}
+		}
+		sec := s.service.Secrets()
+		return engine.DryRun(ctx, l.Workflow, payload, engine.DryRunOptions{Secrets: sec, Redactor: secrets.NewRedactor(sec)}), nil
+	}
+	return nil, fmt.Errorf("no workflow %q: %w", slug, wfiles.ErrNotFound)
+}
+
+// invalidErrors turns serve's messages for an invalid file into errors.
+func invalidErrors(file string, msgs []string) []workflow.Error {
+	errs := make([]workflow.Error, 0, len(msgs))
+	for _, m := range msgs {
+		errs = append(errs, workflow.Error{File: file, Message: strings.TrimPrefix(m, file+": ")})
+	}
+	return errs
 }
 
 func (s *ServedBackend) ListRuns(f store.Filter) ([]store.Run, error) { return s.db.List(f) }
@@ -315,7 +369,7 @@ func (f *FolderBackend) ListWorkflows(ctx context.Context) ([]WorkflowSummary, e
 
 func (f *FolderBackend) AfterChange() {}
 
-func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload any, rerunOf int64) (RunResult, error) {
+func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload any, rerun *Rerun) (RunResult, error) {
 	f.wg.Add(1)
 	defer f.wg.Done()
 
@@ -355,32 +409,48 @@ func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload an
 	if len(errs) > 0 {
 		return RunResult{}, &wfiles.InvalidError{Errors: errs}
 	}
+	meta, err := rerun.meta(ctx, wf)
+	if err != nil {
+		return RunResult{}, err
+	}
 	db, err := store.Open(f.dataDir)
 	if err != nil {
 		return RunResult{}, fmt.Errorf("history: %v", err)
 	}
 	defer db.Close()
-	firedBy := ""
-	if p, ok := tokens.PrincipalFrom(ctx); ok {
-		firedBy = p.FiredBy()
-	}
 	red := secrets.NewRedactor(sec)
-	rec := db.Recorder(red, store.Meta{Trigger: TriggerMCP, RerunOf: rerunOf, FiredBy: firedBy})
+	rec := db.Recorder(red, meta)
 	defer notify.Wait(rctx)
-	res := engine.Run(rctx, wf, payload, engine.Options{Secrets: sec, Recorder: rec, Clock: f.clock})
+	res := engine.Run(rctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Secrets: sec, Recorder: rec, Clock: f.clock})
 	if err := rec.Err(); err != nil {
 		return RunResult{}, err
 	}
-	outRes := RunResult{
+	return rerun.result(RunResult{
 		RunID:    res.ID,
 		Workflow: res.Workflow,
 		Status:   res.Status,
 		Error:    red.String(res.Error),
+	}), nil
+}
+
+// DryRun previews slug as the file in the folder reads, without running it.
+func (f *FolderBackend) DryRun(ctx context.Context, slug string, payload any) (*engine.DryRunResult, error) {
+	file, err := f.files.Read(slug)
+	if err != nil {
+		return nil, err
 	}
-	if rerunOf != 0 {
-		outRes.RerunOf = &rerunOf
+	v, err := f.files.Validate(ctx, slug, file.Text)
+	if err != nil {
+		return nil, err
 	}
-	return outRes, nil
+	if !v.OK {
+		return nil, &wfiles.InvalidError{Errors: v.Errors}
+	}
+	sec, err := f.secrets()
+	if err != nil {
+		return nil, err
+	}
+	return engine.DryRun(ctx, v.Workflow, payload, engine.DryRunOptions{Secrets: sec, Redactor: secrets.NewRedactor(sec)}), nil
 }
 
 func (f *FolderBackend) ListRuns(filter store.Filter) ([]store.Run, error) {

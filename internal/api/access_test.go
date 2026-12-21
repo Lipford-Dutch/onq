@@ -399,9 +399,14 @@ func TestIfMatchStar(t *testing.T) {
 // firing its run does not hold up a retry: it starts one run at once.
 func TestStaleIdempotencyKey(t *testing.T) {
 	env := newTestEnv(t)
-	idemFP := store.Fingerprint("run:echo", map[string]any{"payload": map[string]any{}})
+	runner, ok := env.handler.opts.Auth.Authenticate(env.runToken, time.Now())
+	if !ok {
+		t.Fatal("run token does not authenticate")
+	}
+	scope := IdempotencyScope("run:echo", runner)
+	idemFP := store.Fingerprint(scope, map[string]any{"payload": map[string]any{}})
 	long := func() time.Time { return time.Now().Add(-time.Minute) }
-	if c, _, err := env.db.ClaimIdempotency(context.Background(), "run:echo", "k-crash", idemFP, long); err != nil || c == nil {
+	if c, _, err := env.db.ClaimIdempotency(context.Background(), scope, "k-crash", idemFP, long); err != nil || c == nil {
 		t.Fatalf("claim: %v %v", c, err)
 	}
 	start := time.Now()

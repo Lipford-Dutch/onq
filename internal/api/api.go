@@ -117,7 +117,7 @@ func (h *Handler) registerRoutes() {
 
 	h.mux.Handle("GET /api/v1/secrets", h.require(tokens.ScopeRead, h.handleListSecrets))
 	h.mux.Handle("GET /api/v1/mcp-servers", h.require(tokens.ScopeRead, h.handleListMCPServers))
-	h.mux.Handle("GET /api/v1/mcp-servers/{name}/tools", h.require(tokens.ScopeRead, h.handleListMCPTools))
+	h.mux.Handle("GET /api/v1/mcp-servers/{name}/tools", h.require(OnlineScope, h.handleListMCPTools)) // it starts the server
 	h.mux.Handle("GET /api/v1/agents", h.require(tokens.ScopeRead, h.handleListAgents))
 
 	h.mux.Handle("GET /api/v1/tokens", h.require(tokens.ScopeAdmin, h.handleListTokens))

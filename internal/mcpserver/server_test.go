@@ -115,7 +115,7 @@ func TestAllToolsInProcess(t *testing.T) {
 	})
 	cs := connectInMemory(t, b)
 
-	// Verify all 18 expected tools are advertised.
+	// Verify all 19 expected tools are advertised.
 	wantTools := map[string]bool{
 		"list_workflows": true, "read_workflow": true, "validate_workflow": true,
 		"write_workflow": true, "delete_workflow": true, "run_workflow": true,
@@ -123,6 +123,7 @@ func TestAllToolsInProcess(t *testing.T) {
 		"pause_workflow": true, "resume_workflow": true, "cancel_run": true,
 		"test_trigger": true, "list_secrets": true, "list_mcp_servers": true,
 		"list_mcp_tools": true, "list_agents": true, "get_health": true,
+		"dry_run_workflow": true,
 	}
 	gotTools := map[string]bool{}
 	for tool, err := range cs.Tools(context.Background(), nil) {
@@ -704,7 +705,7 @@ func TestNoRedactorReturnsNothing(t *testing.T) {
 	src := strings.ReplaceAll(greetYAML, "Greet", "Greet "+literal)
 	os.WriteFile(filepath.Join(dir, "workflows", "greet.yaml"), []byte(src), 0o644)
 	fb := NewFolderBackend(FolderOptions{DataDir: dir})
-	res, err := fb.RunWorkflow(context.Background(), "greet", map[string]any{"body": map[string]any{"name": literal}}, 0)
+	res, err := fb.RunWorkflow(context.Background(), "greet", map[string]any{"body": map[string]any{"name": literal}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
