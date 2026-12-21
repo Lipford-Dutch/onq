@@ -20,6 +20,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/lockout"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
 )
 
@@ -726,14 +727,30 @@ func TestNoRedactorReturnsNothing(t *testing.T) {
 }
 
 // TestHTTPValidTokenDoesNotClearFailures checks that a right token does not
-// wipe the wrong ones sent from the same address before it.
+// wipe the wrong ones sent from the same address before it: the legacy
+// mcp_token, which a person chose, is then slowed too, while a right
+// scoped token never is.
 func TestHTTPValidTokenDoesNotClearFailures(t *testing.T) {
 	data := t.TempDir()
 	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
 	b := NewFolderBackend(FolderOptions{DataDir: data})
-	const token = "mcp-secret-token-5678"
+	live, err := tokens.OpenLive(filepath.Join(data, tokens.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scoped string
+	if _, err := live.Update(func(s *tokens.Set) error {
+		_, scoped, err = s.Add(tokens.CreateOptions{Name: "rd", Scopes: []tokens.Scope{tokens.ScopeRead}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const legacy = "mcp-secret-token-5678"
 	clk := &manualClock{t: time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)}
-	ts := httptest.NewServer(NewHTTPHandler(b, HTTPOptions{Token: token, Now: clk.Now, Version: "test"}))
+	ts := httptest.NewServer(NewHTTPHandler(b, HTTPOptions{
+		Auth: &tokens.Authenticator{Live: live, LegacyToken: func() string { return legacy }},
+		Now:  clk.Now, Version: "test",
+	}))
 	defer ts.Close()
 	post := func(auth string) int {
 		req, _ := http.NewRequest("POST", ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
@@ -751,12 +768,18 @@ func TestHTTPValidTokenDoesNotClearFailures(t *testing.T) {
 		if c := post("Bearer wrong"); c != http.StatusUnauthorized {
 			t.Fatalf("wrong %d: %d", i+1, c)
 		}
-		if c := post("Bearer " + token); c == http.StatusUnauthorized || c == http.StatusTooManyRequests {
-			t.Fatalf("right token after wrong %d: %d", i+1, c)
+		if c := post("Bearer " + legacy); c == http.StatusUnauthorized || c == http.StatusTooManyRequests {
+			t.Fatalf("legacy token after wrong %d: %d", i+1, c)
+		}
+		if c := post("Bearer " + scoped); c == http.StatusUnauthorized || c == http.StatusTooManyRequests {
+			t.Fatalf("scoped token after wrong %d: %d", i+1, c)
 		}
 	}
-	post("Bearer wrong")
-	if c := post("Bearer wrong"); c != http.StatusTooManyRequests {
-		t.Errorf("seventh wrong token with right ones between: %d, want 429", c)
+	post("Bearer " + tokens.Prefix + "00000000_wrong") // a wrong scoped-looking token counts
+	if c := post("Bearer " + legacy); c != http.StatusTooManyRequests {
+		t.Errorf("legacy token after six wrong ones: %d, want 429", c)
+	}
+	if c := post("Bearer " + scoped); c == http.StatusUnauthorized || c == http.StatusTooManyRequests {
+		t.Errorf("scoped token after six wrong ones: %d", c)
 	}
 }

@@ -81,6 +81,12 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
 		return exit.Error
 	}
+	// An Idempotency-Key whose request died before firing its run (a crash)
+	// would hold the key; none of this serve's requests is going yet.
+	if err := db.DropUnstartedIdempotency(); err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		return exit.Error
+	}
 	base, err := notify.With(context.Background(), cfg, sec)
 	if err != nil {
 		fmt.Fprintln(c.Env.Stderr, err)

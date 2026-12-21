@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -391,5 +392,43 @@ func TestIfMatchStar(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(env.dir, "workflows", "fresh.yaml")); !os.IsNotExist(err) {
 		t.Fatal("fresh.yaml was written")
+	}
+}
+
+// TestStaleIdempotencyKey checks that a key whose request died before
+// firing its run does not hold up a retry: it starts one run at once.
+func TestStaleIdempotencyKey(t *testing.T) {
+	env := newTestEnv(t)
+	idemFP := store.Fingerprint("run:echo", map[string]any{"payload": map[string]any{}})
+	long := func() time.Time { return time.Now().Add(-time.Minute) }
+	if c, _, err := env.db.ClaimIdempotency(context.Background(), "run:echo", "k-crash", idemFP, long); err != nil || c == nil {
+		t.Fatalf("claim: %v %v", c, err)
+	}
+	start := time.Now()
+	rr := env.do("POST", "/api/v1/workflows/echo/run", env.runToken, `{}`, map[string]string{"Idempotency-Key": "k-crash"})
+	if rr.Code != http.StatusAccepted || time.Since(start) > 2*time.Second {
+		t.Fatalf("retry after a stale reservation: %d after %v: %s", rr.Code, time.Since(start), rr.Body)
+	}
+	if runs, _ := env.db.List(store.Filter{Workflow: "echo"}); len(runs) != 1 {
+		t.Fatalf("%d runs, want 1", len(runs))
+	}
+}
+
+// TestEventsFullPage checks has_more on a page of the largest size.
+func TestEventsFullPage(t *testing.T) {
+	env := newTestEnv(t)
+	for i := range store.MaxEventsPage + 2 {
+		if _, err := env.db.AppendEvent("run.started", "echo", int64(i+1), nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var evs struct {
+		Events  []store.Event `json:"events"`
+		HasMore bool          `json:"has_more"`
+	}
+	rr := env.do("GET", fmt.Sprintf("/api/v1/events?limit=%d", store.MaxEventsPage), env.readToken, "", nil)
+	decodeJSON(t, rr, &evs)
+	if len(evs.Events) != store.MaxEventsPage || !evs.HasMore {
+		t.Fatalf("limit=%d: %d events, has_more %v", store.MaxEventsPage, len(evs.Events), evs.HasMore)
 	}
 }

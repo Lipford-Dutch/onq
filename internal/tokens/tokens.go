@@ -606,6 +606,17 @@ func (a *Authenticator) Enabled() bool {
 	return false
 }
 
+// AuthenticateScoped verifies raw against the scoped tokens of tokens.yaml
+// only. A scoped token holds 32 random bytes, so there is nothing to guess:
+// a right one needs no wrong-token brake, while the user-chosen legacy
+// mcp_token does.
+func (a *Authenticator) AuthenticateScoped(raw string, now time.Time) (Principal, bool) {
+	if a == nil || a.Live == nil || !strings.HasPrefix(raw, Prefix) {
+		return Principal{}, false
+	}
+	return a.Live.Current().Verify(raw, now)
+}
+
 // Authenticate verifies raw against scoped tokens first, then legacy mcp_token.
 func (a *Authenticator) Authenticate(raw string, now time.Time) (Principal, bool) {
 	if a == nil || raw == "" {

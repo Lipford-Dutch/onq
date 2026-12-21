@@ -338,9 +338,12 @@ changing it). Without `mcp_token`, `/mcp` returns `404` and the log says
 checks; wrong tokens are slowed by client address (honoring `trust_proxy`):
 after 5 wrong tokens from one address, each try from it waits a second, then
 longer, up to 5 minutes. A right token does not clear that count, so one
-client's valid token cannot wipe the wrong ones another sent; a client that
-only sends its valid token is never slowed. Runs `/mcp` starts are recorded
-with the trigger `mcp`. If you expose `/mcp` behind a reverse proxy or tunnel, set
+client's valid token cannot wipe the wrong ones another sent. A right
+scoped token (`onq_tk_...`, see Tokens below) is never slowed: it is random
+and long, so there is nothing to guess. The legacy `mcp_token`, which you
+chose, goes through the count even when right, so a client using it can be
+slowed by wrong tokens sent from its own address. Runs `/mcp` starts are
+recorded with the trigger `mcp`. If you expose `/mcp` behind a reverse proxy or tunnel, set
 `trust_proxy: true` in `config.yaml`: without it, requests arriving on
 `127.0.0.1` with a non-localhost `Host` header are refused with `403` (invalid
 Host).
@@ -398,7 +401,8 @@ The token is shown once. Send it as `Authorization: Bearer <token>`.
   event stream (`GET /api/v1/events` as `text/event-stream`) the token has
   open: the stream ends. So does a change to the token's scopes or
   workflows, or its expiry.
-- Wrong tokens are slowed as on `/mcp` (above).
+- Wrong tokens are slowed as on `/mcp` (above); a right scoped token is
+  never slowed.
 
 ## Connect an agent
 
@@ -541,7 +545,8 @@ passwords for one name, the next try for that name waits a second, then
 longer, up to 5 minutes. After 20 wrong passwords from one address for any
 names, every try from it waits the same way. A right password clears only
 its own name's count from that address, never another name's and never the
-address's, which empties an hour after its last wrong password. Only four passwords are checked at a time, so a flood of
+address's, which empties an hour after its last wrong password. An IPv6
+address counts by its /64, the block one client usually holds. Only four passwords are checked at a time, so a flood of
 logins cannot slow the workflows down; a login that finds them all busy
 for 5 seconds is asked to try again.
 

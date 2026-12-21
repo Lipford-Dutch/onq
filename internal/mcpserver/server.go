@@ -297,6 +297,19 @@ func checkAccess(ctx context.Context, need tokens.Scope, slug string) error {
 	return nil
 }
 
+// checkWorkflow is checkAccess for a tool or resource that names one
+// workflow: a workflow outside the token's list is not found, in the words
+// used for one that does not exist; a missing scope is still forbidden.
+func checkWorkflow(ctx context.Context, need tokens.Scope, slug string) error {
+	if err := checkAccess(ctx, need, ""); err != nil {
+		return err
+	}
+	if !principalFor(ctx).AllowsWorkflow(slug) {
+		return friendlyFileError(slug, wfiles.ErrNotFound)
+	}
+	return nil
+}
+
 func codedError(code, msg string) error {
 	return fmt.Errorf("[%s] %s", code, msg)
 }
@@ -354,7 +367,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Description: "Read a workflow file's YAML text and its SHA-256 hash by slug. Any literal secret values in the file are hidden in the returned text.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in readWorkflowInput) (*sdk.CallToolResult, readWorkflowOutput, error) {
-		if err := checkAccess(ctx, tokens.ScopeRead, in.Slug); err != nil {
+		if err := checkWorkflow(ctx, tokens.ScopeRead, in.Slug); err != nil {
 			return nil, readWorkflowOutput{}, err
 		}
 		f, err := b.Files().Read(in.Slug)
@@ -378,7 +391,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Description: "Validate workflow YAML text against OnQ's format, secrets and configured MCP servers (optionally online) without writing to disk.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in validateWorkflowInput) (*sdk.CallToolResult, validateWorkflowOutput, error) {
-		if err := checkAccess(ctx, tokens.ScopeRead, in.Slug); err != nil {
+		if err := checkWorkflow(ctx, tokens.ScopeRead, in.Slug); err != nil {
 			return nil, validateWorkflowOutput{}, err
 		}
 		v, err := b.Files().ValidateOnline(ctx, in.Slug, in.Text, in.Online)
@@ -402,7 +415,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Description: "Create or replace a workflow file by slug. Refuses invalid YAML or a stale expected_hash without modifying disk.",
 		Annotations: mutating,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in writeWorkflowInput) (*sdk.CallToolResult, writeWorkflowOutput, error) {
-		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
+		if err := checkWorkflow(ctx, tokens.ScopeEdit, in.Slug); err != nil {
 			return nil, writeWorkflowOutput{}, err
 		}
 		f, err := b.Files().Save(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug, in.Text, in.ExpectedHash)
@@ -419,7 +432,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Description: "Delete a workflow file by slug. Its past runs remain in history.",
 		Annotations: destructive,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in deleteWorkflowInput) (*sdk.CallToolResult, deleteWorkflowOutput, error) {
-		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
+		if err := checkWorkflow(ctx, tokens.ScopeEdit, in.Slug); err != nil {
 			return nil, deleteWorkflowOutput{}, err
 		}
 		if err := b.Files().DeleteContext(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug); err != nil {
@@ -435,7 +448,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Description: "Run a workflow by slug with an optional JSON trigger payload, optional synchronous wait, and optional idempotency_key.",
 		Annotations: executing,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in runWorkflowInput) (*sdk.CallToolResult, RunResult, error) {
-		if err := checkAccess(ctx, tokens.ScopeRun, in.Slug); err != nil {
+		if err := checkWorkflow(ctx, tokens.ScopeRun, in.Slug); err != nil {
 			return nil, RunResult{}, err
 		}
 		payload, err := decodePayload(in.Payload)
@@ -444,38 +457,14 @@ func NewServer(b Backend, version string) *sdk.Server {
 		}
 		scope := "mcp:run:" + in.Slug
 		fp := store.Fingerprint(scope, map[string]any{"payload": payload})
-		if in.IdempotencyKey != "" {
-			if cached, hit, err := checkIdempotency(b, scope, in.IdempotencyKey, fp); err != nil {
-				return nil, RunResult{}, err
-			} else if hit {
-				return nil, cached, nil
+		res, err := idempotentRun(ctx, b, scope, in.IdempotencyKey, fp, RunResult{Workflow: in.Slug}, in.Wait, in.WaitTimeoutMS, func() (RunResult, error) {
+			res, err := b.RunWorkflow(ctx, in.Slug, payload, 0)
+			if err != nil {
+				return RunResult{}, friendlyRunError(in.Slug, err)
 			}
-		}
-		res, err := b.RunWorkflow(ctx, in.Slug, payload, 0)
-		if err != nil {
-			return nil, RunResult{}, friendlyRunError(in.Slug, err)
-		}
-		if in.Wait {
-			run, completed := b.WaitRun(ctx, res.RunID, in.WaitTimeoutMS)
-			res.Completed = &completed
-			if run != nil {
-				red, _ := b.Redactor()
-				res.Status = run.Status
-				if red != nil {
-					res.Error = red.String(run.Error)
-				} else {
-					res.Error = run.Error
-				}
-				if completed {
-					d := detailRun(run, red, true)
-					res.Run = &d
-				}
-			}
-		}
-		if in.IdempotencyKey != "" {
-			saveIdempotency(b, scope, in.IdempotencyKey, fp, res)
-		}
-		return nil, res, nil
+			return res, nil
+		})
+		return nil, res, err
 	})
 
 	// 7. list_runs
@@ -587,38 +576,14 @@ func NewServer(b Backend, version string) *sdk.Server {
 		}
 		scope := fmt.Sprintf("mcp:rerun:%d", in.ID)
 		fp := store.Fingerprint(scope, map[string]any{"id": in.ID})
-		if in.IdempotencyKey != "" {
-			if cached, hit, err := checkIdempotency(b, scope, in.IdempotencyKey, fp); err != nil {
-				return nil, RunResult{}, err
-			} else if hit {
-				return nil, cached, nil
+		res, err := idempotentRun(ctx, b, scope, in.IdempotencyKey, fp, RunResult{Workflow: old.Workflow, RerunOf: &old.ID}, in.Wait, in.WaitTimeoutMS, func() (RunResult, error) {
+			res, err := b.RunWorkflow(ctx, old.Workflow, old.Payload, old.ID)
+			if err != nil {
+				return RunResult{}, friendlyRunError(old.Workflow, err)
 			}
-		}
-		res, err := b.RunWorkflow(ctx, old.Workflow, old.Payload, old.ID)
-		if err != nil {
-			return nil, RunResult{}, friendlyRunError(old.Workflow, err)
-		}
-		if in.Wait {
-			run, completed := b.WaitRun(ctx, res.RunID, in.WaitTimeoutMS)
-			res.Completed = &completed
-			if run != nil {
-				red, _ := b.Redactor()
-				res.Status = run.Status
-				if red != nil {
-					res.Error = red.String(run.Error)
-				} else {
-					res.Error = run.Error
-				}
-				if completed {
-					d := detailRun(run, red, true)
-					res.Run = &d
-				}
-			}
-		}
-		if in.IdempotencyKey != "" {
-			saveIdempotency(b, scope, in.IdempotencyKey, fp, res)
-		}
-		return nil, res, nil
+			return res, nil
+		})
+		return nil, res, err
 	})
 
 	// 10. pause_workflow
@@ -627,7 +592,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Description: "Pause a workflow by setting enabled: false in its YAML file and reloading triggers.",
 		Annotations: mutating,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in toggleWorkflowInput) (*sdk.CallToolResult, toggleWorkflowOutput, error) {
-		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
+		if err := checkWorkflow(ctx, tokens.ScopeEdit, in.Slug); err != nil {
 			return nil, toggleWorkflowOutput{}, err
 		}
 		f, err := b.Files().Read(in.Slug)
@@ -648,7 +613,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Description: "Resume a paused workflow by setting enabled: true in its YAML file and reloading triggers.",
 		Annotations: mutating,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in toggleWorkflowInput) (*sdk.CallToolResult, toggleWorkflowOutput, error) {
-		if err := checkAccess(ctx, tokens.ScopeEdit, in.Slug); err != nil {
+		if err := checkWorkflow(ctx, tokens.ScopeEdit, in.Slug); err != nil {
 			return nil, toggleWorkflowOutput{}, err
 		}
 		f, err := b.Files().Read(in.Slug)
@@ -695,7 +660,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Description: "Inspect and validate a workflow's trigger configuration and sample payload without modifying disk or starting a run.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in testTriggerInput) (*sdk.CallToolResult, testTriggerOutput, error) {
-		if err := checkAccess(ctx, tokens.ScopeRun, in.Slug); err != nil {
+		if err := checkWorkflow(ctx, tokens.ScopeRun, in.Slug); err != nil {
 			return nil, testTriggerOutput{}, err
 		}
 		f, err := b.Files().Read(in.Slug)
@@ -921,7 +886,7 @@ func registerResources(s *sdk.Server, b Backend, version string) {
 		MIMEType:    "application/yaml",
 	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
 		slug := strings.TrimPrefix(req.Params.URI, "onq://workflows/")
-		if err := checkAccess(ctx, tokens.ScopeRead, slug); err != nil {
+		if err := checkWorkflow(ctx, tokens.ScopeRead, slug); err != nil {
 			return nil, err
 		}
 		f, err := b.Files().Read(slug)
@@ -1084,44 +1049,81 @@ func registerPrompts(s *sdk.Server, b Backend) {
 	})
 }
 
-func checkIdempotency(b Backend, scope, key, fp string) (RunResult, bool, error) {
-	db, cleanup, err := b.IdempotencyDB()
-	if err != nil || db == nil {
-		return RunResult{}, false, nil
+// idempotentRun fires a run through fire, under key when there is one:
+// the key is claimed before the run is fired (store.ClaimIdempotency, as
+// the REST API does), so two calls with one key start one run. A call that
+// finds the key held answers with the stored result, or with the same run
+// while the first call is still going. base holds a pending answer's
+// workflow and rerun_of.
+func idempotentRun(ctx context.Context, b Backend, scope, key, fp string, base RunResult, wait bool, waitMS int, fire func() (RunResult, error)) (RunResult, error) {
+	var claim *store.IdempotencyClaim
+	if key != "" {
+		db, cleanup, err := b.IdempotencyDB()
+		if err != nil {
+			return RunResult{}, err
+		}
+		if db != nil {
+			defer cleanup()
+			var rec *store.IdempotencyRecord
+			claim, rec, err = db.ClaimIdempotency(ctx, scope, key, fp, time.Now)
+			switch {
+			case errors.Is(err, store.ErrIdempotencyConflict), errors.Is(err, store.ErrIdempotencyInProgress):
+				return RunResult{}, codedError("CONFLICT", strings.Replace(err.Error(), "idempotency key", "idempotency_key", 1))
+			case err != nil:
+				return RunResult{}, err
+			case rec != nil:
+				if id := rec.PendingRunID(); id > 0 {
+					res := base
+					res.RunID = id
+					if run, err := b.GetRun(id); err == nil {
+						res.Status = run.Status
+					}
+					return waitResult(ctx, b, res, wait, waitMS), nil
+				}
+				var cached RunResult
+				if err := json.Unmarshal([]byte(rec.Response), &cached); err != nil {
+					return RunResult{}, err
+				}
+				return cached, nil
+			}
+			defer claim.Release()
+		}
 	}
-	defer cleanup()
-	rec, err := db.GetIdempotency(scope, key, time.Now())
-	if err != nil || rec == nil {
-		return RunResult{}, false, err
+	res, err := fire()
+	if err != nil {
+		return RunResult{}, err
 	}
-	if rec.Fingerprint != fp {
-		return RunResult{}, false, codedError("CONFLICT", "idempotency_key was already used with a different request")
+	claim.Started(res.RunID)
+	res = waitResult(ctx, b, res, wait, waitMS)
+	if claim != nil {
+		if raw, err := json.Marshal(res); err == nil {
+			claim.Finish(200, raw)
+		}
 	}
-	var cached RunResult
-	if err := json.Unmarshal([]byte(rec.Response), &cached); err != nil {
-		return RunResult{}, false, nil
-	}
-	return cached, true, nil
+	return res, nil
 }
 
-func saveIdempotency(b Backend, scope, key, fp string, res RunResult) {
-	db, cleanup, err := b.IdempotencyDB()
-	if err != nil || db == nil {
-		return
+// waitResult, with wait, waits for res's run to end and adds the outcome.
+func waitResult(ctx context.Context, b Backend, res RunResult, wait bool, waitMS int) RunResult {
+	if !wait {
+		return res
 	}
-	defer cleanup()
-	raw, err := json.Marshal(res)
-	if err != nil {
-		return
+	run, completed := b.WaitRun(ctx, res.RunID, waitMS)
+	res.Completed = &completed
+	if run != nil {
+		red, _ := b.Redactor()
+		res.Status = run.Status
+		if red != nil {
+			res.Error = red.String(run.Error)
+		} else {
+			res.Error = run.Error
+		}
+		if completed {
+			d := detailRun(run, red, true)
+			res.Run = &d
+		}
 	}
-	_ = db.PutIdempotency(store.IdempotencyRecord{
-		Scope:       scope,
-		Key:         key,
-		Fingerprint: fp,
-		Status:      200,
-		Response:    string(raw),
-		CreatedAt:   time.Now().UTC(),
-	})
+	return res
 }
 
 func decodePayload(v any) (any, error) {

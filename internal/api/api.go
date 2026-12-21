@@ -167,6 +167,14 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (tokens.P
 
 	addr := lockout.ClientAddr(r, h.opts.TrustProxy)
 	now := h.opts.Now()
+	scheme, rawTok, ok := strings.Cut(authHeader, " ")
+	// A right scoped token gets in without the wrong-token brake, so other
+	// clients' wrong tokens from this address never slow it.
+	if ok && strings.EqualFold(scheme, "Bearer") {
+		if p, valid := h.opts.Auth.AuthenticateScoped(strings.TrimSpace(rawTok), now); valid {
+			return p, true
+		}
+	}
 	if wait := h.lim.Wait(addr, now); wait > 0 {
 		secs := max(int(wait.Round(time.Second)/time.Second), 1)
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
@@ -175,7 +183,6 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (tokens.P
 		return tokens.Principal{}, false
 	}
 
-	scheme, rawTok, ok := strings.Cut(authHeader, " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(rawTok) == "" {
 		h.lim.Fail(addr, now)
 		w.Header().Set("WWW-Authenticate", "Bearer")
@@ -198,7 +205,7 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (tokens.P
 		return tokens.Principal{}, false
 	}
 	// A right token clears nothing: the wrong ones another client sent from
-	// this address still count. A valid client never adds to the count.
+	// this address still count.
 	return p, true
 }
 

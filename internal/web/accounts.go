@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/users"
 )
@@ -97,7 +98,9 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	wait, finish := s.lockout.ReserveFor(addr, id.account, now)
 	if wait > 0 {
 		done()
-		s.profilePage(w, r, http.StatusTooManyRequests, "Too many wrong passwords from this address. Try again later.")
+		secs := max(int(wait.Round(time.Second)/time.Second), 1)
+		w.Header().Set("Retry-After", fmt.Sprint(secs))
+		s.profilePage(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords from this address. Try again in %ds.", secs))
 		return
 	}
 	_, ok := s.accounts().Verify(id.account, r.PostFormValue("current"))

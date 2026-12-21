@@ -51,6 +51,22 @@ func TestClientAddr(t *testing.T) {
 	if got := ClientAddr(req, true); got != "203.0.113.7" {
 		t.Errorf("trustProxy=true: got %q, want 203.0.113.7", got)
 	}
+	for _, c := range []struct{ remote, xff, want string }{
+		{"[2001:db8:abcd:1::1]:5000", "", "2001:db8:abcd:1::/64"},
+		{"127.0.0.1:1", "2001:db8:abcd:1::8", "2001:db8:abcd:1::/64"},
+		{"127.0.0.1:1", "2001:db8:abcd:2::8", "2001:db8:abcd:2::/64"},
+		{"[::1]:5000", "", "::1"},
+		{"127.0.0.1:1", "::ffff:198.51.100.4", "198.51.100.4"},
+	} {
+		r, _ := http.NewRequest("POST", "http://example.com/", nil)
+		r.RemoteAddr = c.remote
+		if c.xff != "" {
+			r.Header.Set("X-Forwarded-For", c.xff)
+		}
+		if got := ClientAddr(r, true); got != c.want {
+			t.Errorf("ClientAddr(%s, %s) = %q, want %q", c.remote, c.xff, got, c.want)
+		}
+	}
 }
 
 func TestLimiterReserveConcurrent(t *testing.T) {
@@ -60,13 +76,15 @@ func TestLimiterReserveConcurrent(t *testing.T) {
 	var allowed atomic.Int32
 	start := make(chan struct{})
 	release := make(chan struct{})
-	var wg sync.WaitGroup
+	var wg, tried sync.WaitGroup
 	for i := 0; i < burst; i++ {
 		wg.Add(1)
+		tried.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start
 			wait, finish := l.ReserveFor("10.0.0.1", "ad", now)
+			tried.Done()
 			if wait == 0 {
 				allowed.Add(1)
 				<-release
@@ -75,8 +93,8 @@ func TestLimiterReserveConcurrent(t *testing.T) {
 		}()
 	}
 	close(start)
-	// Wait briefly for all goroutines to hit Reserve while allowed ones are in flight.
-	time.Sleep(10 * time.Millisecond)
+	// Every attempt has been reserved or refused while the allowed ones are in flight.
+	tried.Wait()
 	close(release)
 	wg.Wait()
 
@@ -94,10 +112,12 @@ func TestLimiterReserveConcurrent(t *testing.T) {
 	release2 := make(chan struct{})
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
+		tried.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start2
 			wait, finish := l.ReserveFor("10.0.0.1", "ad", later)
+			tried.Done()
 			if wait == 0 {
 				allowed.Add(1)
 				<-release2
@@ -106,7 +126,7 @@ func TestLimiterReserveConcurrent(t *testing.T) {
 		}()
 	}
 	close(start2)
-	time.Sleep(10 * time.Millisecond)
+	tried.Wait()
 	close(release2)
 	wg.Wait()
 	if got := int(allowed.Load()); got != 1 {

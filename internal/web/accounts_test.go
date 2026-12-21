@@ -476,6 +476,23 @@ func TestLockoutInterleaved(t *testing.T) {
 	}
 }
 
+// TestProfilePasswordLockout checks that a locked-out password change says
+// how long to wait, as the login does.
+func TestProfilePasswordLockout(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true})
+	vi, _, _ := a.logInAs(t, "vi", pwViewer)
+	wrong := url.Values{"current": {"wrong-password-x"}, "new": {"new-password-77"}, "again": {"new-password-77"}}
+	for i := 0; i <= freeTries; i++ {
+		if resp, _ := vi.post(t, "/profile/password", wrong); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("wrong try %d: %d", i+1, resp.StatusCode)
+		}
+	}
+	resp, page := vi.post(t, "/profile/password", wrong)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "1" || !strings.Contains(page, "Try again in 1s.") {
+		t.Errorf("locked out: %d Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+}
+
 // TestSessionsEnd checks a session ends when its account's password or
 // role changes, or the account is removed, from the CLI as well as here.
 func TestSessionsEnd(t *testing.T) {

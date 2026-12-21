@@ -209,7 +209,9 @@ func (l *Limiter) forgetOldest() {
 
 // ClientAddr returns the client address to count failures by. Behind a
 // trusted proxy it is the last X-Forwarded-For entry, the one the proxy
-// wrote: everything before it came from the client and can be made up.
+// wrote: everything before it came from the client and can be made up. An
+// IPv6 address other than loopback counts by its /64, since one client
+// usually holds a whole /64 and could walk through it.
 func ClientAddr(r *http.Request, trustProxy bool) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -220,9 +222,21 @@ func ClientAddr(r *http.Request, trustProxy bool) string {
 		if len(vals) > 0 {
 			list := strings.Split(vals[len(vals)-1], ",")
 			if ip := net.ParseIP(strings.TrimSpace(list[len(list)-1])); ip != nil {
-				return ip.String()
+				return addrKey(ip)
 			}
 		}
 	}
+	if ip := net.ParseIP(host); ip != nil {
+		return addrKey(ip)
+	}
 	return host
+}
+
+// addrKey is ip as a counting key: an IPv6 address other than loopback
+// by its /64, anything else whole.
+func addrKey(ip net.IP) string {
+	if ip.To4() != nil || ip.IsLoopback() {
+		return ip.String()
+	}
+	return (&net.IPNet{IP: ip.Mask(net.CIDRMask(64, 128)), Mask: net.CIDRMask(64, 128)}).String()
 }

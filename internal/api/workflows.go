@@ -347,7 +347,7 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 	if answered {
 		return
 	}
-	defer claim.release()
+	defer claim.Release()
 
 	var target *workflow.Workflow
 	for _, l := range h.opts.Service.Loaded() {
@@ -377,7 +377,7 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to start run", err.Error(), nil)
 		return
 	}
-	claim.started(fired.ID)
+	claim.Started(fired.ID)
 
 	resp := map[string]any{
 		"run_id":   fired.ID,
@@ -385,7 +385,7 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 		"status":   fired.Status,
 	}
 	status := h.answerRun(w, r, resp, fired.ID, body.Wait, body.WaitTimeoutMS)
-	claim.finish(status, resp)
+	finishIdempotency(claim, status, resp)
 	writeJSON(w, status, resp)
 }
 

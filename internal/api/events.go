@@ -35,7 +35,7 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, p tokens.
 		return
 	}
 
-	limit := parseLimit(r, 100, 500)
+	limit := parseLimit(r, 100, store.MaxEventsPage)
 	events, err := h.opts.DB.ListEvents(store.EventFilter{
 		After:     after,
 		Workflow:  wf,

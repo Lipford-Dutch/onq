@@ -362,38 +362,46 @@ steps:
 }
 
 // TestValidTokenDoesNotClearFailures checks that a right token from an
-// address leaves the wrong ones another client sent from it counted, and
-// that a valid client's own burst is never answered 429.
+// address leaves the wrong ones another client sent from it counted, that
+// a wrong token shaped like a scoped one still counts, and that a client
+// with a right scoped token is never answered 429, however many wrong
+// tokens come from its address.
 func TestValidTokenDoesNotClearFailures(t *testing.T) {
 	env := newTestEnv(t)
-	var wg sync.WaitGroup
-	codes := make(chan int, 100)
-	for i := 0; i < 100; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			codes <- env.do("GET", "/api/v1/health", env.readToken, "", nil).Code
-		}()
-	}
-	wg.Wait()
-	close(codes)
-	for c := range codes {
-		if c != http.StatusOK {
-			t.Fatalf("valid burst: status %d, want 200", c)
+	burst := func() {
+		t.Helper()
+		var wg sync.WaitGroup
+		codes := make(chan int, 100)
+		for i := 0; i < 100; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				codes <- env.do("GET", "/api/v1/health", env.readToken, "", nil).Code
+			}()
+		}
+		wg.Wait()
+		close(codes)
+		for c := range codes {
+			if c != http.StatusOK {
+				t.Fatalf("valid burst: status %d, want 200", c)
+			}
 		}
 	}
+	burst()
+	wrong := tokens.Prefix + "00000000_" + strings.Repeat("x", 43)
 	for i := 0; i < lockout.FreeTries; i++ {
-		if rr := env.do("GET", "/api/v1/health", "wrong-token", "", nil); rr.Code != http.StatusUnauthorized {
+		if rr := env.do("GET", "/api/v1/health", wrong, "", nil); rr.Code != http.StatusUnauthorized {
 			t.Fatalf("wrong token %d: %d", i+1, rr.Code)
 		}
 		if rr := env.do("GET", "/api/v1/health", env.readToken, "", nil); rr.Code != http.StatusOK {
 			t.Fatalf("valid token after wrong %d: %d", i+1, rr.Code)
 		}
 	}
-	if rr := env.do("GET", "/api/v1/health", "wrong-token", "", nil); rr.Code != http.StatusUnauthorized {
+	if rr := env.do("GET", "/api/v1/health", wrong, "", nil); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("sixth wrong token: %d", rr.Code)
 	}
-	if rr := env.do("GET", "/api/v1/health", "wrong-token", "", nil); rr.Code != http.StatusTooManyRequests {
+	if rr := env.do("GET", "/api/v1/health", "not-a-scoped-token", "", nil); rr.Code != http.StatusTooManyRequests {
 		t.Fatalf("seventh wrong token after valid ones between: %d, want 429", rr.Code)
 	}
+	burst()
 }

@@ -209,7 +209,7 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 	if answered {
 		return
 	}
-	defer claim.release()
+	defer claim.Release()
 
 	var target *workflow.Workflow
 	for _, l := range h.opts.Service.Loaded() {
@@ -242,7 +242,7 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to start rerun", err.Error(), nil)
 		return
 	}
-	claim.started(fired.ID)
+	claim.Started(fired.ID)
 
 	resp := map[string]any{
 		"run_id":   fired.ID,
@@ -251,7 +251,7 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		"rerun_of": old.ID,
 	}
 	status := h.answerRun(w, r, resp, fired.ID, body.Wait, body.WaitTimeoutMS)
-	claim.finish(status, resp)
+	finishIdempotency(claim, status, resp)
 	writeJSON(w, status, resp)
 }
 
@@ -392,108 +392,59 @@ func formatRunDetail(run *store.Run, red *secrets.Redactor, includeIO bool) runD
 	return d
 }
 
-// idemClaim is an Idempotency-Key this request holds while it fires a run.
-// A nil claim (no key, or no store) does nothing.
-type idemClaim struct {
-	db         *store.DB
-	scope, key string
-	fp         string
-	now        time.Time
-	fired      bool
-}
-
-// claimIdempotency reserves key for this request before its run is fired,
-// so two requests with one key start one run. When another request holds
-// the key it answers here, and answered is true: the stored answer for a
-// finished request, a conflict for a different request, or, while the
-// first is still going, the same run (waited on when wait is set). base is
-// the answer's fields other than run_id and status.
-func (h *Handler) claimIdempotency(w http.ResponseWriter, r *http.Request, scope, key, fp string, base map[string]any, wait bool, waitMS int) (claim *idemClaim, answered bool) {
+// claimIdempotency reserves key for this request before its run is fired
+// (store.ClaimIdempotency), so two requests with one key start one run.
+// When another request holds the key it answers here, and answered is
+// true: the stored answer of a finished request, a conflict for a different
+// request, or, while the first is still going, the same run (waited on
+// when wait is set). base is the answer's fields other than run_id and
+// status. A nil claim (no key, or no store) does nothing.
+func (h *Handler) claimIdempotency(w http.ResponseWriter, r *http.Request, scope, key, fp string, base map[string]any, wait bool, waitMS int) (claim *store.IdempotencyClaim, answered bool) {
 	if key == "" || h.opts.DB == nil {
 		return nil, false
 	}
-	deadline := time.Now().Add(idemStartWait)
-	for {
-		rec, err := h.opts.DB.ReserveIdempotency(scope, key, fp, h.opts.Now())
-		if err != nil {
-			writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Idempotency lookup failed", err.Error(), nil)
-			return nil, true
-		}
-		if rec == nil {
-			return &idemClaim{db: h.opts.DB, scope: scope, key: key, fp: fp, now: h.opts.Now()}, false
-		}
-		if rec.Fingerprint != fp {
-			writeProblem(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency key conflict",
-				"Idempotency-Key was already used with a different request", nil)
-			return nil, true
-		}
-		w.Header().Set("Idempotency-Replayed", "true")
-		if rec.Status != store.IdempotencyPending {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(rec.Status)
-			_, _ = w.Write([]byte(rec.Response))
-			return nil, true
-		}
-		if id := rec.PendingRunID(); id > 0 {
-			resp := map[string]any{"run_id": id}
-			for k, v := range base {
-				resp[k] = v
-			}
-			if run, err := h.opts.DB.Get(id); err == nil {
-				resp["status"] = run.Status
-			}
-			status := h.answerRun(w, r, resp, id, wait, waitMS)
-			writeJSON(w, status, resp)
-			return nil, true
-		}
-		if time.Now().After(deadline) {
-			w.Header().Del("Idempotency-Replayed")
-			writeProblem(w, http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS", "Request in progress",
-				"a request with this Idempotency-Key is still starting its run; try again in a moment", nil)
-			return nil, true
-		}
-		select {
-		case <-r.Context().Done():
-			return nil, true
-		case <-time.After(50 * time.Millisecond):
-		}
+	claim, rec, err := h.opts.DB.ClaimIdempotency(r.Context(), scope, key, fp, h.opts.Now)
+	switch {
+	case errors.Is(err, store.ErrIdempotencyConflict):
+		writeProblem(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency key conflict",
+			"Idempotency-Key was already used with a different request", nil)
+		return nil, true
+	case errors.Is(err, store.ErrIdempotencyInProgress):
+		writeProblem(w, http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS", "Request in progress",
+			"a request with this Idempotency-Key is still starting its run; try again in a moment", nil)
+		return nil, true
+	case r.Context().Err() != nil:
+		return nil, true
+	case err != nil:
+		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Idempotency lookup failed", err.Error(), nil)
+		return nil, true
+	case claim != nil:
+		return claim, false
 	}
+	w.Header().Set("Idempotency-Replayed", "true")
+	id := rec.PendingRunID()
+	if id == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(rec.Status)
+		_, _ = w.Write([]byte(rec.Response))
+		return nil, true
+	}
+	resp := map[string]any{"run_id": id}
+	for k, v := range base {
+		resp[k] = v
+	}
+	if run, err := h.opts.DB.Get(id); err == nil {
+		resp["status"] = run.Status
+	}
+	writeJSON(w, h.answerRun(w, r, resp, id, wait, waitMS), resp)
+	return nil, true
 }
 
-// idemStartWait is how long a second request with a key waits for the
-// first to fire its run.
-const idemStartWait = 5 * time.Second
-
-// started records the run the claim's request fired.
-func (c *idemClaim) started(runID int64) {
-	if c == nil {
-		return
+// finishIdempotency stores the answer, for a retry with the key to replay.
+func finishIdempotency(claim *store.IdempotencyClaim, status int, resp map[string]any) {
+	if b, err := json.Marshal(resp); err == nil {
+		claim.Finish(status, b)
 	}
-	c.fired = true
-	_ = c.db.PendingIdempotency(c.scope, c.key, runID)
-}
-
-// finish stores the answer, for a retry with the key to replay.
-func (c *idemClaim) finish(status int, resp map[string]any) {
-	if c == nil {
-		return
-	}
-	b, err := json.Marshal(resp)
-	if err != nil {
-		return
-	}
-	_ = c.db.PutIdempotency(store.IdempotencyRecord{
-		Scope: c.scope, Key: c.key, Fingerprint: c.fp,
-		Status: status, Response: string(b), CreatedAt: c.now,
-	})
-}
-
-// release frees the key when the request fired no run, so a retry may.
-func (c *idemClaim) release() {
-	if c == nil || c.fired {
-		return
-	}
-	_ = c.db.ReleaseIdempotency(c.scope, c.key)
 }
 
 // answerRun fills resp for a run fired by the API: with wait, it waits for
