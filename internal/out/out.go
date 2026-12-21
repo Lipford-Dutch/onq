@@ -12,8 +12,9 @@ const (
 	Running = "running"
 	OK      = "ok"
 	Failed  = "failed"
-	Reused  = "reused"
-	Skipped = "skipped"
+	Reused    = "reused"
+	Skipped   = "skipped"
+	Cancelled = "cancelled"
 )
 
 // Options say where output goes and whether color is allowed there.
@@ -46,7 +47,8 @@ var statusCode = map[string]string{
 	Running: "34",
 	OK:      "32",
 	Failed:  "31",
-	Skipped: "2",
+	Skipped:   "2",
+	Cancelled: "2",
 }
 
 // Status returns the status word, colored beside the word when allowed.

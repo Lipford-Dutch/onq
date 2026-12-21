@@ -1077,7 +1077,7 @@ func (s *server) cancelRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c, ok := s.Runner.(Canceller); ok {
-		c.Cancel(id)
+		c.Cancel(id, s.who(r).account)
 	}
 	http.Redirect(w, r, "/runs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 }

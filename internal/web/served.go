@@ -75,8 +75,8 @@ func (s *Served) Start(slug string, payload any, meta store.Meta) (int64, error)
 }
 
 // Cancel stops a running or queued run in serve's runner.
-func (s *Served) Cancel(runID int64) bool {
-	return s.Service.Runner().Cancel(runID)
+func (s *Served) Cancel(runID int64, by string) bool {
+	return s.Service.Runner().Cancel(runID, by)
 }
 
 // redactor follows the secrets serve uses, which change when the file does.

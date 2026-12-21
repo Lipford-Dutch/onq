@@ -20,7 +20,7 @@ type fakeCanceller struct {
 	cancelled []int64
 }
 
-func (f *fakeCanceller) Cancel(id int64) bool {
+func (f *fakeCanceller) Cancel(id int64, _ string) bool {
 	f.cancelled = append(f.cancelled, id)
 	return true
 }

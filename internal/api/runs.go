@@ -317,7 +317,7 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request, p toke
 		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to cancel runs of %q", p.Name, run.Workflow), nil)
 		return
 	}
-	cancelled := h.opts.Service.Runner().Cancel(id)
+	cancelled := h.opts.Service.Runner().Cancel(id, p.FiredBy())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"run_id":    id,
 		"cancelled": cancelled,
