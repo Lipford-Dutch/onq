@@ -76,3 +76,19 @@ func RunTriggerOutside(p tokens.Principal, text string) string {
 // OnlineScope is the scope that starts configured MCP servers: listing a
 // server's tools, or validating a workflow online, runs its command.
 const OnlineScope = tokens.ScopeRun
+
+// Why the two things that start MCP servers need OnlineScope, said in the
+// 403 a read token gets, over REST and MCP alike.
+const (
+	WhyToolsNeedRun  = "listing its tools starts the configured server"
+	WhyOnlineNeedRun = "online validation starts the configured MCP servers"
+)
+
+// LacksScope is the sentence for p lacking need, with why when there is one.
+func LacksScope(p tokens.Principal, need tokens.Scope, why string) string {
+	msg := fmt.Sprintf("token %q lacks required scope %q", p.Name, need)
+	if why != "" {
+		msg += ": " + why
+	}
+	return msg
+}

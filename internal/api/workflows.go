@@ -224,8 +224,7 @@ func (h *Handler) handleValidateWorkflow(w http.ResponseWriter, r *http.Request,
 		slug = body.Slug
 	}
 	if body.Online && !p.HasScope(OnlineScope) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden",
-			fmt.Sprintf("token %q lacks required scope %q: online validation starts the configured MCP servers", p.Name, OnlineScope), nil)
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", LacksScope(p, OnlineScope, WhyOnlineNeedRun), nil)
 		return
 	}
 	text := body.Text

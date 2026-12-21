@@ -214,3 +214,24 @@ func TestOpenAPIRequestBodies(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenAPIListsBadParameterAnswers checks that every operation with a
+// {slug} or {id} answers an unsafe slug or a bad id with a status the
+// document lists for it.
+func TestOpenAPIListsBadParameterAnswers(t *testing.T) {
+	env := newTestEnv(t)
+	ops := specOps(t)
+	for _, bad := range []struct{ param, value string }{{"{slug}", ".hidden"}, {"{slug}", "a%5Cb"}, {"{id}", "abc"}, {"{id}", "0"}} {
+		for _, rt := range env.handler.routes() {
+			if !strings.Contains(rt.pattern, bad.param) {
+				continue
+			}
+			method, path, _ := strings.Cut(rt.pattern, " ")
+			got := env.do(method, strings.Replace(path, bad.param, bad.value, 1), env.adminToken, `{}`, nil)
+			rs, _ := ops[rt.pattern]["responses"].(map[string]any)
+			if _, ok := rs[fmt.Sprint(got.Code)]; !ok {
+				t.Errorf("%s with %s %q: %d is not in openapi.json: %s", rt.pattern, bad.param, bad.value, got.Code, got.Body)
+			}
+		}
+	}
+}

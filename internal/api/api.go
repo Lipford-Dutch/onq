@@ -97,6 +97,12 @@ type route struct {
 	handle  func(http.ResponseWriter, *http.Request, tokens.Principal)
 }
 
+// whyScope says, for a route whose scope is not plain from what it does,
+// why it needs it, in the 403 a weaker token gets.
+var whyScope = map[string]string{
+	"GET /api/v1/mcp-servers/{name}/tools": WhyToolsNeedRun,
+}
+
 func (h *Handler) routes() []route {
 	return []route{
 		{"GET /api/v1/openapi.json", "", func(w http.ResponseWriter, r *http.Request, _ tokens.Principal) { h.handleOpenAPI(w, r) }},
@@ -137,7 +143,7 @@ func (h *Handler) registerRoutes() {
 			h.mux.HandleFunc(rt.pattern, func(w http.ResponseWriter, r *http.Request) { handle(w, r, tokens.Principal{}) })
 			continue
 		}
-		h.mux.Handle(rt.pattern, h.require(rt.scope, rt.handle))
+		h.mux.Handle(rt.pattern, h.requireWhy(rt.scope, whyScope[rt.pattern], rt.handle))
 	}
 
 	// Fallback for unknown /api/v1/* paths returns RFC 9457 404.
@@ -156,14 +162,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Valid authenticated concurrent bursts NEVER hit lockout: only failed
 // auth attempts increment the IP lockout counter.
 func (h *Handler) require(scope tokens.Scope, next func(http.ResponseWriter, *http.Request, tokens.Principal)) http.Handler {
+	return h.requireWhy(scope, "", next)
+}
+
+// requireWhy is require, with why the route needs scope in its 403.
+func (h *Handler) requireWhy(scope tokens.Scope, why string, next func(http.ResponseWriter, *http.Request, tokens.Principal)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.authenticate(w, r)
 		if !ok {
 			return
 		}
 		if !p.HasScope(scope) {
-			writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden",
-				fmt.Sprintf("token %q lacks required scope %q", p.Name, scope), nil)
+			writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", LacksScope(p, scope, why), nil)
 			return
 		}
 		next(w, r.WithContext(wfiles.WithActor(r.Context(), p.FiredBy())), p)

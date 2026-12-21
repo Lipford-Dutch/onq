@@ -180,10 +180,10 @@ func TestMCPScopesAndKeys(t *testing.T) {
 	}
 
 	rd := e.token("rd", nil, tokens.ScopeRead)
-	if _, errText := e.tool(rd, "list_mcp_tools", map[string]any{"server": "fs"}); !strings.Contains(errText, "FORBIDDEN") {
+	if _, errText := e.tool(rd, "list_mcp_tools", map[string]any{"server": "fs"}); !strings.Contains(errText, "FORBIDDEN") || !strings.Contains(errText, api.WhyToolsNeedRun) {
 		t.Fatalf("read token lists MCP tools: %s", errText)
 	}
-	if _, errText := e.tool(rd, "validate_workflow", map[string]any{"text": hook("a"), "online": true}); !strings.Contains(errText, "FORBIDDEN") {
+	if _, errText := e.tool(rd, "validate_workflow", map[string]any{"text": hook("a"), "online": true}); !strings.Contains(errText, "FORBIDDEN") || !strings.Contains(errText, api.WhyOnlineNeedRun) {
 		t.Fatalf("read token validates online: %s", errText)
 	}
 	if _, errText := e.tool(rd, "validate_workflow", map[string]any{"text": hook("a")}); errText != "" {

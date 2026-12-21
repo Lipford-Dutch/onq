@@ -310,6 +310,15 @@ func checkAccess(ctx context.Context, need tokens.Scope, slug string) error {
 	return nil
 }
 
+// checkOnline refuses a token without the scope that starts configured MCP
+// servers, saying why, in REST's words.
+func checkOnline(ctx context.Context, why string) error {
+	if p := principalFor(ctx); !p.HasScope(api.OnlineScope) {
+		return codedError("FORBIDDEN", api.LacksScope(p, api.OnlineScope, why))
+	}
+	return nil
+}
+
 // checkWorkflow is checkAccess for a tool or resource that names one
 // workflow: a workflow outside the token's list is not found, in the words
 // used for one that does not exist; a missing scope is still forbidden.
@@ -408,8 +417,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, validateWorkflowOutput{}, err
 		}
 		if in.Online {
-			// Online validation starts the configured MCP servers.
-			if err := checkAccess(ctx, api.OnlineScope, ""); err != nil {
+			if err := checkOnline(ctx, api.WhyOnlineNeedRun); err != nil {
 				return nil, validateWorkflowOutput{}, err
 			}
 		}
@@ -790,8 +798,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Description: "List tools and input schemas exposed by a configured MCP server. It starts the server, so it needs the run scope.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in listMCPToolsInput) (*sdk.CallToolResult, listMCPToolsOutput, error) {
-		// Listing a server's tools starts it.
-		if err := checkAccess(ctx, api.OnlineScope, ""); err != nil {
+		if err := checkOnline(ctx, api.WhyToolsNeedRun); err != nil {
 			return nil, listMCPToolsOutput{}, err
 		}
 		if strings.TrimSpace(in.Server) == "" {

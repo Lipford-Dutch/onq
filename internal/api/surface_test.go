@@ -91,11 +91,11 @@ func TestRunTriggerOutsideList(t *testing.T) {
 // MCP servers: listing a server's tools and validating online need run.
 func TestOnlineNeedsRunScope(t *testing.T) {
 	env := newTestEnv(t)
-	if rr := env.do("GET", "/api/v1/mcp-servers/fs/tools", env.readToken, "", nil); rr.Code != http.StatusForbidden {
+	if rr := env.do("GET", "/api/v1/mcp-servers/fs/tools", env.readToken, "", nil); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), WhyToolsNeedRun) {
 		t.Fatalf("read token lists MCP tools: %d %s", rr.Code, rr.Body)
 	}
 	rr := env.do("POST", "/api/v1/workflows/validate", env.readToken, `{"slug":"echo","online":true}`, nil)
-	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), `\"run\"`) {
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), `\"run\"`) || !strings.Contains(rr.Body.String(), WhyOnlineNeedRun) {
 		t.Fatalf("read token validates online: %d %s", rr.Code, rr.Body)
 	}
 	if rr := env.do("POST", "/api/v1/workflows/validate", env.readToken, `{"slug":"echo"}`, nil); rr.Code != http.StatusOK {
