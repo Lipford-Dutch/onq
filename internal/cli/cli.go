@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -37,6 +38,7 @@ type Context struct {
 	TokenEnvFlag string   // --token-env, env var name holding bearer token
 	ProfileFlag  string   // --profile, named profile in ~/.config/onq/config.yaml
 	Env          Env
+	helped       bool
 }
 
 // Out returns the printer for stdout; color follows DESIGN §7.
@@ -85,16 +87,55 @@ func (c *Context) secretsPath() string { return filepath.Join(c.DataDir(), secre
 // command defines, and returns the positional arguments. Flags and
 // positionals may be mixed.
 func (c *Context) Parse(name string, define func(*flag.FlagSet)) ([]string, error) {
-	fs := c.flagSet("onq " + name)
+	fs := flag.NewFlagSet("onq "+name, flag.ContinueOnError)
+	fs.SetOutput(c.Env.Stderr)
+	fs.Usage = func() {}
+
+	// Bind global flags to fresh zero-valued vars so flag.PrintDefaults never
+	// prints a caller's earlier flag or environment value as "(default ...)".
+	var dataFlag, urlFlag, tokenEnvFlag, profileFlag string
+	var jsonFlag bool
+	fs.StringVar(&dataFlag, "data", "", "data folder")
+	fs.BoolVar(&jsonFlag, "json", false, "machine-readable output")
+	switch {
+	case name == "healthcheck":
+		fs.StringVar(&urlFlag, "url", "", "remote OnQ server URL")
+	case commandAcceptsRemote(name):
+		fs.StringVar(&urlFlag, "url", "", "remote OnQ server URL (default: $ONQ_URL)")
+		fs.StringVar(&tokenEnvFlag, "token-env", "", "env var holding bearer token (default: ONQ_TOKEN)")
+		fs.StringVar(&profileFlag, "profile", "", "named connection profile in ~/.config/onq/config.yaml")
+	}
 	if define != nil {
 		define(fs)
 	}
+
 	var pos []string
 	args := c.Args
 	for {
 		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				c.helped = true
+				fs.SetOutput(c.Env.Stdout)
+				fmt.Fprintf(c.Env.Stdout, "Usage of onq %s:\n", name)
+				fs.PrintDefaults()
+				return nil, err
+			}
 			return nil, err
 		}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "data":
+				c.DataFlag = dataFlag
+			case "json":
+				c.JSON = jsonFlag
+			case "url":
+				c.URLFlag = urlFlag
+			case "token-env":
+				c.TokenEnvFlag = tokenEnvFlag
+			case "profile":
+				c.ProfileFlag = profileFlag
+			}
+		})
 		args = fs.Args()
 		if len(args) == 0 {
 			return pos, nil
@@ -104,15 +145,23 @@ func (c *Context) Parse(name string, define func(*flag.FlagSet)) ([]string, erro
 	}
 }
 
-// flagSet returns a flag set holding the global flags.
+func commandAcceptsRemote(name string) bool {
+	if name == "runs prune" {
+		return false
+	}
+	sp, ok := commandSpec(name)
+	return ok && sp.remote == modeRemote
+}
+
+// flagSet returns a flag set holding the global flags for top-level parsing.
 func (c *Context) flagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(c.Env.Stderr)
-	fs.StringVar(&c.DataFlag, "data", c.DataFlag, "data folder")
-	fs.BoolVar(&c.JSON, "json", c.JSON, "machine-readable output")
-	fs.StringVar(&c.URLFlag, "url", c.URLFlag, "remote OnQ server URL (default: $ONQ_URL)")
-	fs.StringVar(&c.TokenEnvFlag, "token-env", c.TokenEnvFlag, "env var holding bearer token (default: ONQ_TOKEN)")
-	fs.StringVar(&c.ProfileFlag, "profile", c.ProfileFlag, "named connection profile in ~/.config/onq/config.yaml")
+	fs.StringVar(&c.DataFlag, "data", "", "data folder")
+	fs.BoolVar(&c.JSON, "json", false, "machine-readable output")
+	fs.StringVar(&c.URLFlag, "url", "", "remote OnQ server URL (default: $ONQ_URL)")
+	fs.StringVar(&c.TokenEnvFlag, "token-env", "", "env var holding bearer token (default: ONQ_TOKEN)")
+	fs.StringVar(&c.ProfileFlag, "profile", "", "named connection profile in ~/.config/onq/config.yaml")
 	return fs
 }
 
@@ -134,9 +183,15 @@ func Run(args []string, env Env) int {
 	}
 	name := rest[0]
 	c.Args = rest[1:]
-	if !isCommand(name) {
+	sp, ok := commandSpec(name)
+	if !ok {
 		fmt.Fprintf(env.Stderr, "onq: unknown command %q\nRun \"onq help\" for the commands.\n", name)
 		return exit.Usage
+	}
+	if sp.remote == modeLocalOnly && !hasHelpFlag(c.Args) {
+		if code, refused := c.refuseRemoteForArgs(name, c.Args); refused {
+			return code
+		}
 	}
 	run, ok := implemented[name]
 	if !ok {
@@ -144,4 +199,16 @@ func Run(args []string, env Env) int {
 		return exit.Error
 	}
 	return run(c)
+}
+
+func hasHelpFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "-h" || a == "--help" || a == "-help" {
+			return true
+		}
+	}
+	return false
 }

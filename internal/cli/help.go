@@ -46,6 +46,7 @@ func exitCodes() string {
 	}{
 		{exit.OK, "ok"}, {exit.Error, "error"}, {exit.Usage, "usage"},
 		{exit.NotFound, "not found"}, {exit.Invalid, "validation failed"}, {exit.RunFailed, "run failed"},
+		{exit.TimedOut, "timed out"},
 	}
 	parts := make([]string, len(codes))
 	for i, c := range codes {

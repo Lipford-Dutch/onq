@@ -8,4 +8,5 @@ const (
 	NotFound  = 3 // a named workflow, run or secret does not exist
 	Invalid   = 4 // validation failed
 	RunFailed = 5 // a run finished with status failed
+	TimedOut  = 6 // a remote run was still running when --timeout ended
 )

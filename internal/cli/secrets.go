@@ -33,6 +33,9 @@ func runSecrets(c *Context) int {
 }
 
 func secretsSet(c *Context, name string) int {
+	if code, refused := c.refuseRemote("secrets set"); refused {
+		return code
+	}
 	f, err := secrets.OpenFile(c.secretsPath())
 	if err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
@@ -103,6 +106,9 @@ func secretsList(c *Context) int {
 }
 
 func secretsRemove(c *Context, name string) int {
+	if code, refused := c.refuseRemote("secrets rm"); refused {
+		return code
+	}
 	f, err := secrets.OpenFile(c.secretsPath())
 	if err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)

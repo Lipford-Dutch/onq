@@ -98,6 +98,9 @@ func parseTokenExpiry(raw string, now time.Time) (time.Time, error) {
 		return now.Add(d), nil
 	}
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		if !t.After(now) {
+			return time.Time{}, fmt.Errorf("--expires %q is in the past; give a future time or duration", raw)
+		}
 		return t.UTC(), nil
 	}
 	return time.Time{}, fmt.Errorf("invalid --expires %q; use e.g. 30d, 24h, or RFC3339", raw)

@@ -207,6 +207,9 @@ func arguments(schema map[string]any) []mcpArgument {
 // errors go to stderr. Runs behave like `onq run` and `onq rerun` and may run
 // beside a live `onq serve` on the same data folder.
 func runMCPServe(c *Context) int {
+	if code, refused := c.refuseRemote("mcp serve"); refused {
+		return code
+	}
 	if _, code := c.workflowFiles(); code != exit.OK {
 		return code
 	}
