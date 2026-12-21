@@ -33,10 +33,20 @@ type workflowSummary struct {
 }
 
 type workflowDetail struct {
-	Slug string `json:"slug"`
-	File string `json:"file"`
-	Text string `json:"text"`
-	Hash string `json:"hash"`
+	Slug string            `json:"slug"`
+	File string            `json:"file"`
+	Text string            `json:"text"`
+	Hash string            `json:"hash"`
+	Git  *wfiles.GitResult `json:"git,omitempty"` // a write with git_commit_on_save on
+}
+
+// GitOutcome is what git_commit_on_save did, for an answer: nil when it is
+// off, so the answer leaves it out.
+func GitOutcome(g wfiles.GitResult) *wfiles.GitResult {
+	if g.Status == wfiles.GitDisabled {
+		return nil
+	}
+	return &g
 }
 
 func (h *Handler) handleListWorkflows(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
@@ -106,6 +116,7 @@ func (h *Handler) handleGetWorkflow(w http.ResponseWriter, r *http.Request, p to
 		File: f.File,
 		Text: red.String(f.Text),
 		Hash: f.Hash,
+		Git:  GitOutcome(f.Git),
 	})
 }
 
@@ -122,6 +133,10 @@ func (h *Handler) handleCreateWorkflow(w http.ResponseWriter, r *http.Request, p
 		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to modify workflow %q", p.Name, body.Slug), nil)
 		return
 	}
+	if msg := RunTriggerOutside(p, body.Text); msg != "" {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", msg, nil)
+		return
+	}
 	f, err := h.opts.Files.Create(r.Context(), body.Slug, body.Text)
 	if err != nil {
 		writeFileError(w, body.Slug, err)
@@ -135,6 +150,7 @@ func (h *Handler) handleCreateWorkflow(w http.ResponseWriter, r *http.Request, p
 		File: f.File,
 		Text: red.String(f.Text),
 		Hash: f.Hash,
+		Git:  GitOutcome(f.Git),
 	})
 }
 
@@ -150,6 +166,10 @@ func (h *Handler) handlePutWorkflow(w http.ResponseWriter, r *http.Request, p to
 	}
 	if err := h.decodeBody(r, &body); err != nil {
 		writeProblem(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON", err.Error(), nil)
+		return
+	}
+	if msg := RunTriggerOutside(p, body.Text); msg != "" {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", msg, nil)
 		return
 	}
 	expected := body.ExpectedHash
@@ -184,6 +204,7 @@ func (h *Handler) handlePutWorkflow(w http.ResponseWriter, r *http.Request, p to
 		File: f.File,
 		Text: red.String(f.Text),
 		Hash: f.Hash,
+		Git:  GitOutcome(f.Git),
 	})
 }
 
@@ -193,12 +214,17 @@ func (h *Handler) handleDeleteWorkflow(w http.ResponseWriter, r *http.Request, p
 		writeWorkflowNotFound(w, slug)
 		return
 	}
-	if err := h.opts.Files.DeleteContext(r.Context(), slug); err != nil {
+	g, err := h.opts.Files.DeleteResult(r.Context(), slug)
+	if err != nil {
 		writeFileError(w, slug, err)
 		return
 	}
 	h.opts.Service.Scan()
-	writeJSON(w, http.StatusOK, map[string]any{"slug": slug, "deleted": true})
+	answer := map[string]any{"slug": slug, "deleted": true}
+	if git := GitOutcome(g); git != nil {
+		answer["git"] = git
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
 func (h *Handler) handleValidateWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
@@ -214,6 +240,10 @@ func (h *Handler) handleValidateWorkflow(w http.ResponseWriter, r *http.Request,
 	}
 	if slug == "" {
 		slug = body.Slug
+	}
+	if body.Online && !p.HasScope(OnlineScope) {
+		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", LacksScope(p, OnlineScope, WhyOnlineNeedRun), nil)
+		return
 	}
 	text := body.Text
 	if text == "" && slug != "" {
@@ -270,11 +300,15 @@ func (h *Handler) setWorkflowEnabled(w http.ResponseWriter, r *http.Request, p t
 	}
 	h.opts.Service.Scan()
 	w.Header().Set("ETag", fmt.Sprintf("%q", saved.Hash))
-	writeJSON(w, http.StatusOK, map[string]any{
+	answer := map[string]any{
 		"slug":    saved.Slug,
 		"enabled": enable,
 		"hash":    saved.Hash,
-	})
+	}
+	if git := GitOutcome(saved.Git); git != nil {
+		answer["git"] = git
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
 func (h *Handler) handleDryRunWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
@@ -341,7 +375,7 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	idemScope := "run:" + slug
+	idemScope := IdempotencyScope("run:"+slug, p)
 	idemFP := store.Fingerprint(idemScope, map[string]any{"payload": payload})
 	claim, answered := h.claimIdempotency(w, r, idemScope, idemKey, idemFP, map[string]any{"workflow": slug}, body.Wait, body.WaitTimeoutMS)
 	if answered {

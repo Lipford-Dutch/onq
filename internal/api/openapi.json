@@ -3,317 +3,2572 @@
   "info": {
     "title": "OnQ API",
     "version": "0.3.0",
-    "description": "Self-hosted workflow automation REST API for agents, CLIs, and integrations."
+    "description": "OnQ's REST API. Every operation but this document needs `Authorization: Bearer <token>`; `x-onq-scope` names the least scope it needs (read < run < edit < admin). A token may be limited to some workflows (see Token.workflows). Errors are RFC 9457 problems."
   },
   "servers": [
     {
       "url": "/api/v1"
     }
   ],
-  "components": {
-    "securitySchemes": {
-      "bearerAuth": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "Scoped OnQ token (onq_tk_...) or legacy mcp_token."
-      }
-    },
-    "schemas": {
-      "Problem": {
-        "type": "object",
-        "required": ["type", "title", "status"],
-        "properties": {
-          "type": { "type": "string" },
-          "title": { "type": "string" },
-          "status": { "type": "integer" },
-          "detail": { "type": "string" },
-          "code": { "type": "string" },
-          "errors": {}
-        }
-      },
-      "WorkflowSummary": {
-        "type": "object",
-        "required": ["slug", "file", "name", "enabled", "trigger", "steps", "valid"],
-        "properties": {
-          "slug": { "type": "string" },
-          "file": { "type": "string" },
-          "name": { "type": "string" },
-          "enabled": { "type": "boolean" },
-          "trigger": { "type": "string" },
-          "detail": { "type": "string" },
-          "steps": { "type": "integer" },
-          "valid": { "type": "boolean" },
-          "errors": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "WorkflowDetail": {
-        "type": "object",
-        "required": ["slug", "file", "text", "hash"],
-        "properties": {
-          "slug": { "type": "string" },
-          "file": { "type": "string" },
-          "text": { "type": "string" },
-          "hash": { "type": "string" }
-        }
-      },
-      "RunSummary": {
-        "type": "object",
-        "required": ["id", "workflow", "trigger", "status", "started"],
-        "properties": {
-          "id": { "type": "integer" },
-          "workflow": { "type": "string" },
-          "workflow_hash": { "type": "string" },
-          "trigger": { "type": "string" },
-          "status": { "type": "string" },
-          "started": { "type": "string", "format": "date-time" },
-          "finished": { "type": ["string", "null"], "format": "date-time" },
-          "duration_ms": { "type": ["integer", "null"] },
-          "error": { "type": "string" },
-          "rerun_of": { "type": ["integer", "null"] },
-          "fired_by": { "type": "string" }
-        }
-      },
-      "Event": {
-        "type": "object",
-        "required": ["seq", "type", "created_at"],
-        "properties": {
-          "seq": { "type": "integer" },
-          "type": { "type": "string" },
-          "workflow": { "type": "string" },
-          "run_id": { "type": "integer" },
-          "created_at": { "type": "string", "format": "date-time" },
-          "data": {}
-        }
-      },
-      "DryRunStep": {
-        "type": "object",
-        "required": ["name", "kind", "if_status", "would_run"],
-        "properties": {
-          "name": { "type": "string" },
-          "kind": { "type": "string" },
-          "phase": { "type": "string" },
-          "if": { "type": "string" },
-          "if_status": { "type": "string", "enum": ["none", "true", "false", "unresolved", "error"] },
-          "if_error": { "type": "string" },
-          "would_run": { "type": "string", "enum": ["yes", "no", "maybe"] },
-          "config": {},
-          "config_errors": { "type": "array", "items": { "type": "string" } },
-          "unresolved": { "type": "array", "items": { "type": "string" } },
-          "for_each_count": { "type": "integer" },
-          "for_each_error": { "type": "string" }
-        }
-      },
-      "DryRunResult": {
-        "type": "object",
-        "required": ["workflow", "payload", "steps"],
-        "properties": {
-          "workflow": { "type": "string" },
-          "payload": {},
-          "steps": { "type": "array", "items": { "$ref": "#/components/schemas/DryRunStep" } },
-          "errors": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "Token": {
-        "type": "object",
-        "required": ["id", "name", "scopes", "created_at"],
-        "properties": {
-          "id": { "type": "string" },
-          "name": { "type": "string" },
-          "scopes": { "type": "array", "items": { "type": "string" } },
-          "workflows": { "type": "array", "items": { "type": "string" } },
-          "created_at": { "type": "string", "format": "date-time" },
-          "expires_at": { "type": ["string", "null"], "format": "date-time" },
-          "created_by": { "type": "string" }
-        }
-      }
+  "security": [
+    {
+      "bearerAuth": []
     }
-  },
-  "security": [{ "bearerAuth": [] }],
+  ],
   "paths": {
     "/health": {
       "get": {
+        "operationId": "getHealth",
         "summary": "Instance health and workflow counts",
-        "responses": { "200": { "description": "OK" } }
+        "x-onq-scope": "read",
+        "responses": {
+          "200": {
+            "description": "Health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
       }
     },
     "/openapi.json": {
       "get": {
-        "summary": "OpenAPI 3.1 specification",
+        "operationId": "getOpenAPI",
+        "summary": "This OpenAPI 3.1 document",
+        "x-onq-scope": "",
         "security": [],
-        "responses": { "200": { "description": "OpenAPI document" } }
+        "responses": {
+          "200": {
+            "description": "The document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/skill.md": {
       "get": {
-        "summary": "Dynamic agent handbook for this OnQ instance",
-        "responses": { "200": { "description": "Markdown handbook" } }
+        "operationId": "getSkill",
+        "summary": "The instance handbook for agents: the token's limits, workflows, secret names, MCP servers, agents and the workflow format",
+        "x-onq-scope": "read",
+        "responses": {
+          "200": {
+            "description": "Markdown",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
       }
     },
     "/workflows": {
       "get": {
-        "summary": "List workflows",
-        "responses": { "200": { "description": "Workflow list" } }
-      },
-      "post": {
-        "summary": "Create a workflow",
-        "responses": { "201": { "description": "Created" }, "409": { "description": "Already exists" }, "422": { "description": "Validation failed" } }
-      }
-    },
-    "/workflows/validate": {
-      "post": {
-        "summary": "Validate workflow YAML",
-        "responses": { "200": { "description": "Validation result" } }
-      }
-    },
-    "/workflows/{slug}": {
-      "get": {
-        "summary": "Read a workflow YAML and ETag",
-        "responses": { "200": { "description": "Workflow file" }, "404": { "description": "Not found" } }
-      },
-      "put": {
-        "summary": "Create or replace a workflow (supports If-Match ETag)",
-        "responses": { "200": { "description": "Saved" }, "412": { "description": "Conflict" }, "422": { "description": "Validation failed" } }
-      },
-      "delete": {
-        "summary": "Delete a workflow",
-        "responses": { "200": { "description": "Deleted" }, "404": { "description": "Not found" } }
-      }
-    },
-    "/workflows/{slug}/validate": {
-      "post": {
-        "summary": "Validate a workflow by slug or provided YAML",
-        "responses": { "200": { "description": "Validation result" } }
-      }
-    },
-    "/workflows/{slug}/dry-run": {
-      "post": {
-        "summary": "Preview step conditions and resolved expressions without executing side effects or exposing secret values",
+        "operationId": "listWorkflows",
+        "summary": "List workflows the token may see",
+        "x-onq-scope": "read",
         "responses": {
-          "200": { "description": "Dry-run preview" },
-          "400": { "description": "Invalid payload JSON" },
-          "404": { "description": "Workflow not found" },
-          "422": { "description": "Workflow validation failed" }
+          "200": {
+            "description": "Workflows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
         }
-      }
-    },
-    "/workflows/{slug}/run": {
+      },
       "post": {
-        "summary": "Run a workflow (supports wait, wait_timeout_ms, Idempotency-Key)",
-        "responses": { "200": { "description": "Completed" }, "202": { "description": "Accepted" }, "409": { "description": "Idempotency conflict" } }
-      }
-    },
-    "/workflows/{slug}/pause": {
-      "post": {
-        "summary": "Pause a workflow (enabled: false)",
-        "responses": { "200": { "description": "Paused" } }
-      }
-    },
-    "/workflows/{slug}/resume": {
-      "post": {
-        "summary": "Resume a workflow (enabled: true)",
-        "responses": { "200": { "description": "Resumed" } }
-      }
-    },
-    "/runs": {
-      "get": {
-        "summary": "List and search runs with date-range filters and keyset cursor pagination",
-        "parameters": [
-          { "name": "workflow", "in": "query", "schema": { "type": "string" }, "description": "Filter by workflow slug" },
-          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["queued", "running", "ok", "failed", "skipped"] } },
-          { "name": "fired_by", "in": "query", "schema": { "type": "string" } },
-          { "name": "q", "in": "query", "schema": { "type": "string" }, "description": "Search workflow slug, error text, payload, or step name/kind/error" },
-          { "name": "from", "in": "query", "schema": { "type": "string" }, "description": "Start date/time (YYYY-MM-DD or RFC3339, inclusive)" },
-          { "name": "to", "in": "query", "schema": { "type": "string" }, "description": "End date/time (YYYY-MM-DD inclusive of full day, or RFC3339)" },
-          { "name": "cursor", "in": "query", "schema": { "type": "integer" }, "description": "Keyset cursor (return runs with id < cursor)" },
-          { "name": "before", "in": "query", "schema": { "type": "integer" }, "description": "Alias for cursor" },
-          { "name": "after", "in": "query", "schema": { "type": "integer" }, "description": "Return runs with id > after" },
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20, "maximum": 100 } }
-        ],
-        "responses": { "200": { "description": "Run list" }, "400": { "description": "Invalid filter or date" } }
-      }
-    },
-    "/runs/{id}": {
-      "get": {
-        "summary": "Get run details and step attempts",
-        "responses": { "200": { "description": "Run detail" }, "404": { "description": "Not found" } }
-      }
-    },
-    "/runs/{id}/rerun": {
-      "post": {
-        "summary": "Re-run from the failed step, a named step or the beginning",
-        "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } },
-          { "name": "Idempotency-Key", "in": "header", "schema": { "type": "string" } }
-        ],
+        "operationId": "createWorkflow",
+        "summary": "Create a workflow",
+        "description": "403 also when the slug is outside the token's list, or the file has an on.run trigger that watches a workflow outside it. 422 when the file does not validate or its webhook path is taken.",
+        "x-onq-scope": "edit",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
-                  "from_step": { "type": "string", "description": "First step to execute. Defaults to the failed step when available, otherwise the beginning." },
-                  "all": { "type": "boolean", "description": "Execute every step. Cannot be combined with from_step." },
-                  "payload": { "description": "Replacement trigger JSON. Omit to use the stored redacted payload." },
-                  "wait": { "type": "boolean" },
-                  "wait_timeout_ms": { "type": "integer" }
+                  "slug": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "The workflow YAML."
+                  }
+                },
+                "required": [
+                  "slug",
+                  "text"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowDetail"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "The workflow's SHA-256 hash in quotes: send it back as If-Match.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/workflows/validate": {
+      "post": {
+        "operationId": "validateWorkflowText",
+        "summary": "Validate workflow YAML without saving it",
+        "x-onq-scope": "read",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "slug": {
+                    "type": "string",
+                    "description": "Used in messages; with no text, the saved file is validated."
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "The YAML to check."
+                  },
+                  "online": {
+                    "type": "boolean",
+                    "description": "Also ask the MCP servers for their tools and argument schemas. This starts them, so it needs the run scope."
+                  }
                 }
               }
             }
           }
         },
-        "responses": { "200": { "description": "Completed" }, "202": { "description": "Accepted" } }
+        "responses": {
+          "200": {
+            "description": "The result, valid or not",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Validation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/workflows/{slug}": {
+      "get": {
+        "operationId": "getWorkflow",
+        "summary": "Read a workflow's YAML and hash",
+        "x-onq-scope": "read",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowDetail"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "The workflow's SHA-256 hash in quotes: send it back as If-Match.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putWorkflow",
+        "summary": "Create or replace a workflow",
+        "description": "403 also when the file has an on.run trigger that watches a workflow outside the token's list.",
+        "x-onq-scope": "edit",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Slug"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "description": "The workflow YAML."
+                  },
+                  "expected_hash": {
+                    "type": "string",
+                    "description": "Save only if the file still has this hash (as If-Match)."
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowDetail"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "The workflow's SHA-256 hash in quotes: send it back as If-Match.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteWorkflow",
+        "summary": "Delete a workflow; its runs stay in history",
+        "x-onq-scope": "edit",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/workflows/{slug}/validate": {
+      "post": {
+        "operationId": "validateWorkflow",
+        "summary": "Validate a saved workflow, or YAML for it",
+        "x-onq-scope": "read",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Slug"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "slug": {
+                    "type": "string",
+                    "description": "Used in messages; with no text, the saved file is validated."
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "The YAML to check."
+                  },
+                  "online": {
+                    "type": "boolean",
+                    "description": "Also ask the MCP servers for their tools and argument schemas. This starts them, so it needs the run scope."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Validation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/workflows/{slug}/dry-run": {
+      "post": {
+        "operationId": "dryRunWorkflow",
+        "summary": "Preview a run without running it",
+        "description": "Evaluates if conditions, for_each lists and step settings against the payload. Sends nothing, runs nothing, records nothing; secrets show as redacted placeholders.",
+        "x-onq-scope": "read",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Slug"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "payload": {
+                    "description": "A sample trigger payload (default {})."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DryRunResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/workflows/{slug}/run": {
+      "post": {
+        "operationId": "runWorkflow",
+        "summary": "Run a workflow",
+        "x-onq-scope": "run",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Slug"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "With wait: the run ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started, or still running when the wait ran out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/workflows/{slug}/runs": {
+      "post": {
+        "operationId": "createRun",
+        "summary": "Run a workflow (same as /run)",
+        "x-onq-scope": "run",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Slug"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "With wait: the run ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started, or still running when the wait ran out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/workflows/{slug}/pause": {
+      "post": {
+        "operationId": "pauseWorkflow",
+        "summary": "Pause a workflow (enabled: false)",
+        "x-onq-scope": "edit",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowToggled"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "The workflow's SHA-256 hash in quotes: send it back as If-Match.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/workflows/{slug}/resume": {
+      "post": {
+        "operationId": "resumeWorkflow",
+        "summary": "Resume a workflow (enabled: true)",
+        "x-onq-scope": "edit",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Slug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowToggled"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "The workflow's SHA-256 hash in quotes: send it back as If-Match.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/runs": {
+      "get": {
+        "operationId": "listRuns",
+        "summary": "List and search runs, newest first",
+        "x-onq-scope": "read",
+        "parameters": [
+          {
+            "name": "workflow",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only this workflow's runs (403 when outside the token's list)."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "queued",
+                "running",
+                "ok",
+                "failed",
+                "skipped",
+                "cancelled"
+              ]
+            },
+            "description": "Only runs with this status."
+          },
+          {
+            "name": "fired_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only runs fired by this account or token:<name>."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Search the workflow slug, error, payload and step names, kinds and errors."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "From this date (YYYY-MM-DD) or time (RFC 3339), inclusive."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "To this date (the whole day) or time."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Runs older than this id: next_cursor from the last page."
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "The same as cursor."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Runs newer than this id."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "description": "Page size (default 20, at most 100)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/runs/{id}": {
+      "get": {
+        "operationId": "getRun",
+        "summary": "Read a run and every step attempt",
+        "x-onq-scope": "read",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunID"
+          },
+          {
+            "name": "include_io",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Include the payload and each step's input and output (default true)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/runs/{id}/rerun": {
+      "post": {
+        "operationId": "rerun",
+        "summary": "Re-run a run: by default from the step that failed or was cancelled",
+        "x-onq-scope": "run",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunID"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RerunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "With wait: the rerun ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
       }
     },
     "/runs/{id}/cancel": {
       "post": {
-        "summary": "Cancel a running or queued run",
-        "responses": { "200": { "description": "Cancel result" } }
+        "operationId": "cancelRun",
+        "summary": "Cancel a running or queued run; it ends cancelled, with cancelled_by",
+        "x-onq-scope": "run",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
       }
     },
     "/events": {
       "get": {
-        "summary": "Poll events (?after=<seq>) or stream via SSE (Accept: text/event-stream)",
-        "responses": { "200": { "description": "Events JSON or SSE stream" } }
+        "operationId": "listEvents",
+        "summary": "Read the event log: a page after a cursor, the newest N, or a stream",
+        "description": "Events of workflows outside the token's list are left out; events of no workflow stay.",
+        "x-onq-scope": "read",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Events after this seq (default 0: from the start). Last-Event-ID does the same."
+          },
+          {
+            "name": "tail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "description": "The newest N events the token may see (1 to 500, else 400), oldest first; follow on with after=next_cursor. Combines with workflow; not with after, Last-Event-ID or a stream (400)."
+          },
+          {
+            "name": "workflow",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only this workflow's events (403 when outside the token's list)."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "description": "Page size (default 100, at most 500)."
+          },
+          {
+            "name": "stream",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "true"
+              ]
+            },
+            "description": "Stream with SSE (or send Accept: text/event-stream)."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Resume a stream after this seq."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of events, or with stream an SSE stream (each event's id is its seq)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
       }
     },
     "/secrets": {
       "get": {
-        "summary": "List configured secret names (never values)",
-        "responses": { "200": { "description": "Secret names" } }
+        "operationId": "listSecrets",
+        "summary": "List secret names (never values)",
+        "x-onq-scope": "read",
+        "responses": {
+          "200": {
+            "description": "Names",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "secrets": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "secrets"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
       }
     },
     "/mcp-servers": {
       "get": {
+        "operationId": "listMCPServers",
         "summary": "List configured MCP servers",
-        "responses": { "200": { "description": "MCP servers" } }
+        "x-onq-scope": "read",
+        "responses": {
+          "200": {
+            "description": "Servers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "servers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/MCPServer"
+                      }
+                    }
+                  },
+                  "required": [
+                    "servers"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
       }
     },
     "/mcp-servers/{name}/tools": {
       "get": {
-        "summary": "List tools exposed by an MCP server",
-        "responses": { "200": { "description": "MCP tools" } }
+        "operationId": "listMCPTools",
+        "summary": "List an MCP server's tools; this starts the server, so it needs run",
+        "x-onq-scope": "run",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ServerName"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tools",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "server": {
+                      "type": "string"
+                    },
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/MCPTool"
+                      }
+                    }
+                  },
+                  "required": [
+                    "server",
+                    "tools"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "502": {
+            "description": "The server did not answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
       }
     },
     "/agents": {
       "get": {
+        "operationId": "listAgents",
         "summary": "List configured agents",
-        "responses": { "200": { "description": "Agents" } }
+        "x-onq-scope": "read",
+        "responses": {
+          "200": {
+            "description": "Agents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "agents": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Agent"
+                      }
+                    }
+                  },
+                  "required": [
+                    "agents"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
       }
     },
     "/tokens": {
       "get": {
-        "summary": "List API tokens (admin)",
-        "responses": { "200": { "description": "Tokens" } }
+        "operationId": "listTokens",
+        "summary": "List tokens (never their secrets)",
+        "x-onq-scope": "admin",
+        "responses": {
+          "200": {
+            "description": "Tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tokens": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Token"
+                      }
+                    }
+                  },
+                  "required": [
+                    "tokens"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
       },
       "post": {
-        "summary": "Create a scoped API token (admin)",
-        "responses": { "201": { "description": "Token created with one-time plaintext" } }
+        "operationId": "createToken",
+        "summary": "Create a token; the plaintext is shown once",
+        "x-onq-scope": "admin",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "$ref": "#/components/schemas/Token"
+                    },
+                    "plaintext": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "plaintext"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
       }
     },
     "/tokens/{id}": {
       "delete": {
-        "summary": "Revoke an API token by id or name (admin)",
-        "responses": { "200": { "description": "Revoked" } }
+        "operationId": "revokeToken",
+        "summary": "Revoke a token by id or name",
+        "x-onq-scope": "admin",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TokenID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "revoked": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "revoked"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "A scoped token (onq_tk_...) from `onq tokens create` or /tokens, or the legacy mcp_token."
+      }
+    },
+    "parameters": {
+      "Slug": {
+        "name": "slug",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Workflow slug: the file name without .yaml."
+      },
+      "RunID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "description": "Run id."
+      },
+      "ServerName": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "An MCP server name from config.yaml."
+      },
+      "TokenID": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Token id or name."
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Start at most one run for this key and request, for 24 hours. A retry with the same key and body gets the first answer (header Idempotency-Replayed: true), waiting on the run if wait is set; a different body gets 409. Keys belong to the token that sent them."
+      },
+      "IfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "description": "The ETag from GET (or the hash): save only if the file is still that version, else 412. `*` saves only if the workflow exists. expected_hash in the body does the same."
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "The request is malformed: bad JSON, a bad argument or slug.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "No token, or a wrong, expired or revoked one.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The token lacks the scope, or names a workflow outside its list where the caller chose the name.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "No such workflow, run or thing; a workflow or run outside the token's list answers the same.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Already exists, refused symlink, or an Idempotency-Key used for another request (or still starting its run).",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PreconditionFailed": {
+        "description": "If-Match or expected_hash names a version that is no longer the file's.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Unprocessable": {
+        "description": "The workflow does not validate, or a rerun cannot resume (the detail says why).",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "Too many wrong tokens from this address.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "OnQ is stopping, or the part asked for is not available.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Problem": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string",
+            "description": "What went wrong, in a sentence."
+          },
+          "code": {
+            "type": "string",
+            "description": "A stable code: INVALID_JSON, INVALID_ARGUMENT, INVALID_SLUG, INVALID_PAYLOAD, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, ALREADY_EXISTS, CONFLICT, SYMLINK_REFUSED, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, VALIDATION_FAILED, RATE_LIMITED, STOPPING, UNAVAILABLE, MCP_ERROR, INTERNAL."
+          },
+          "errors": {
+            "description": "For VALIDATION_FAILED: the validator's errors (see ValidationError)."
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status"
+        ],
+        "description": "An RFC 9457 problem (application/problem+json)."
+      },
+      "ValidationError": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "step",
+          "field",
+          "line",
+          "message"
+        ]
+      },
+      "Validation": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "file": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            }
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Each error as `onq validate` prints it."
+          }
+        },
+        "required": [
+          "ok",
+          "file",
+          "errors",
+          "messages"
+        ]
+      },
+      "TriggerHealth": {
+        "type": "object",
+        "properties": {
+          "last_poll": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_poll_error": {
+            "type": "string"
+          },
+          "next_fire": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "WorkflowSummary": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "integer"
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "health": {
+            "$ref": "#/components/schemas/TriggerHealth"
+          }
+        },
+        "required": [
+          "slug",
+          "file",
+          "name",
+          "enabled",
+          "trigger",
+          "detail",
+          "steps",
+          "valid"
+        ]
+      },
+      "WorkflowList": {
+        "type": "object",
+        "properties": {
+          "workflows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowSummary"
+            }
+          }
+        },
+        "required": [
+          "workflows"
+        ]
+      },
+      "GitResult": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "committed, skipped or failed. A skipped or failed commit never undoes the file change.",
+            "enum": [
+              "committed",
+              "skipped",
+              "failed"
+            ]
+          },
+          "hash": {
+            "type": "string",
+            "description": "committed: the short commit hash."
+          },
+          "reason": {
+            "type": "string",
+            "description": "skipped or failed: why, in one line with secret values hidden."
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "description": "What git_commit_on_save did after a write or delete. Answers leave it out when git_commit_on_save is off."
+      },
+      "WorkflowDetail": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "The YAML, with any literal secret value hidden."
+          },
+          "hash": {
+            "type": "string",
+            "description": "SHA-256 of the file: the ETag."
+          },
+          "git": {
+            "$ref": "#/components/schemas/GitResult"
+          }
+        },
+        "required": [
+          "slug",
+          "file",
+          "text",
+          "hash"
+        ]
+      },
+      "WorkflowDeleted": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "git": {
+            "$ref": "#/components/schemas/GitResult"
+          }
+        },
+        "required": [
+          "slug",
+          "deleted"
+        ]
+      },
+      "WorkflowToggled": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "git": {
+            "$ref": "#/components/schemas/GitResult"
+          }
+        },
+        "required": [
+          "slug",
+          "enabled",
+          "hash"
+        ]
+      },
+      "RunSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "workflow": {
+            "type": "string"
+          },
+          "workflow_hash": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string",
+            "description": "schedule, webhook, poll, run, manual, api, mcp or web."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "ok",
+              "failed",
+              "skipped",
+              "cancelled"
+            ]
+          },
+          "started": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "rerun_of": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fired_by": {
+            "type": "string",
+            "description": "Who fired it by hand: an account, or token:<name>."
+          }
+        },
+        "required": [
+          "id",
+          "workflow",
+          "trigger",
+          "status",
+          "started",
+          "finished",
+          "duration_ms",
+          "error",
+          "rerun_of"
+        ]
+      },
+      "StepAttempt": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "ok",
+              "failed",
+              "skipped",
+              "reused",
+              "cancelled"
+            ]
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "stopped": {
+            "type": "boolean"
+          },
+          "started": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "input": {
+            "description": "The step's settings as run, redacted."
+          },
+          "output": {
+            "description": "The step's output, redacted. A `for_each` step's output is `{count, results}`; when it failed or was cancelled, also `failed_index` and `statuses` (each item's `ok`, `failed`, `cancelled` or `not reached`; `results` holds null for an item that did not finish); with `retry`, `attempts` per item."
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "status",
+          "attempt",
+          "attempts",
+          "stopped",
+          "started",
+          "duration_ms",
+          "error"
+        ]
+      },
+      "RunDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RunSummary"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "workflow_yaml": {
+                "type": "string",
+                "description": "The workflow as it was when the run started, redacted."
+              },
+              "cancelled_by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "A cancelled run only: who cancelled it (an account or token:<name>), or null when nobody is known."
+              },
+              "payload": {
+                "description": "The trigger payload, redacted."
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/StepAttempt"
+                }
+              }
+            },
+            "required": [
+              "steps"
+            ]
+          }
+        ]
+      },
+      "RunList": {
+        "type": "object",
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunSummary"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "Pass as cursor for the next (older) page; empty on the last."
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "runs",
+          "next_cursor",
+          "has_more"
+        ]
+      },
+      "RunStarted": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "integer"
+          },
+          "workflow": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "ok",
+              "failed",
+              "skipped",
+              "cancelled"
+            ]
+          },
+          "rerun_of": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string",
+            "description": "With wait: the run's error, redacted."
+          },
+          "completed": {
+            "type": "boolean",
+            "description": "With wait: whether the run ended before the wait did."
+          },
+          "run": {
+            "$ref": "#/components/schemas/RunDetail"
+          }
+        },
+        "required": [
+          "run_id",
+          "workflow",
+          "status"
+        ],
+        "description": "202 when the run was started (or still runs after wait_timeout_ms); 200 with `run` when wait was set and it ended."
+      },
+      "RunRequest": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "description": "The trigger payload (default {})."
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "Wait for the run to end, up to wait_timeout_ms."
+          },
+          "wait_timeout_ms": {
+            "type": "integer",
+            "description": "How long to wait (default 30000, at most 300000)."
+          }
+        }
+      },
+      "RerunRequest": {
+        "type": "object",
+        "properties": {
+          "from_step": {
+            "type": "string",
+            "description": "The step to start at, reusing the stored outputs of the steps before it. Default: the step that failed or was cancelled; for a run that did neither, every step runs."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Run every step. Not with from_step."
+          },
+          "payload": {
+            "description": "A payload to use instead of the stored (redacted) one."
+          },
+          "wait": {
+            "type": "boolean"
+          },
+          "wait_timeout_ms": {
+            "type": "integer"
+          }
+        },
+        "description": "A resume is refused (422) when a step it would reuse changed, or its stored output was redacted or cut; the detail says which and suggests all or from_step."
+      },
+      "CancelResult": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "integer"
+          },
+          "cancelled": {
+            "type": "boolean",
+            "description": "false when the run was not running or queued."
+          }
+        },
+        "required": [
+          "run_id",
+          "cancelled"
+        ]
+      },
+      "DryRunStep": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "if": {
+            "type": "string"
+          },
+          "if_status": {
+            "type": "string",
+            "enum": [
+              "none",
+              "true",
+              "false",
+              "unresolved",
+              "error"
+            ]
+          },
+          "if_error": {
+            "type": "string"
+          },
+          "would_run": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no",
+              "maybe"
+            ]
+          },
+          "config": {},
+          "config_errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unresolved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "for_each_count": {
+            "type": "integer"
+          },
+          "for_each_error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "if_status",
+          "would_run"
+        ]
+      },
+      "DryRunResult": {
+        "type": "object",
+        "properties": {
+          "workflow": {
+            "type": "string"
+          },
+          "payload": {},
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DryRunStep"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "workflow",
+          "payload",
+          "steps"
+        ]
+      },
+      "Event": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          },
+          "workflow": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "data": {}
+        },
+        "required": [
+          "seq",
+          "type",
+          "created_at"
+        ]
+      },
+      "EventPage": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "The last seq returned: pass as after for the next page; it never goes back."
+          },
+          "has_more": {
+            "type": "boolean",
+            "description": "More events after this page; with tail, older events before it."
+          },
+          "tail": {
+            "type": "boolean",
+            "description": "Present and true when the request asked for tail: a server that ignored the parameter leaves it out."
+          }
+        },
+        "required": [
+          "events",
+          "next_cursor",
+          "has_more"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "workflows": {
+            "type": "integer"
+          },
+          "paused": {
+            "type": "integer"
+          },
+          "invalid": {
+            "type": "integer"
+          },
+          "poll_errors": {
+            "type": "integer"
+          },
+          "running": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "version",
+          "workflows",
+          "paused",
+          "invalid",
+          "poll_errors",
+          "running"
+        ]
+      },
+      "MCPServer": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "transport"
+        ]
+      },
+      "MCPTool": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "input_schema": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "name",
+          "description"
+        ]
+      },
+      "Agent": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "url": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind"
+        ]
+      },
+      "Token": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read",
+                "run",
+                "edit",
+                "admin"
+              ]
+            }
+          },
+          "workflows": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "When set, the token reaches only these workflows: any other workflow and its runs answer 404, lists and events leave them out, and it cannot create one outside the list or write an on.run trigger that watches one. An admin token has no list."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "scopes",
+          "created_at"
+        ]
+      },
+      "TokenRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read",
+                "run",
+                "edit",
+                "admin"
+              ]
+            }
+          },
+          "workflows": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Limit the token to these workflows (not with admin)."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "RFC 3339.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "name",
+          "scopes"
+        ]
       }
     }
   }

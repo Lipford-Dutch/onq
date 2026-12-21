@@ -115,7 +115,7 @@ func TestAllToolsInProcess(t *testing.T) {
 	})
 	cs := connectInMemory(t, b)
 
-	// Verify all 18 expected tools are advertised.
+	// Verify all 19 expected tools are advertised.
 	wantTools := map[string]bool{
 		"list_workflows": true, "read_workflow": true, "validate_workflow": true,
 		"write_workflow": true, "delete_workflow": true, "run_workflow": true,
@@ -123,6 +123,7 @@ func TestAllToolsInProcess(t *testing.T) {
 		"pause_workflow": true, "resume_workflow": true, "cancel_run": true,
 		"test_trigger": true, "list_secrets": true, "list_mcp_servers": true,
 		"list_mcp_tools": true, "list_agents": true, "get_health": true,
+		"dry_run_workflow": true,
 	}
 	gotTools := map[string]bool{}
 	for tool, err := range cs.Tools(context.Background(), nil) {
@@ -355,8 +356,12 @@ func TestLegacyWorkflowSlugs(t *testing.T) {
 			data := t.TempDir()
 			wfDir := filepath.Join(data, "workflows")
 			os.MkdirAll(wfDir, 0o755)
+			// Each file has its own webhook path, as a writer requires.
+			own := func(text, slug string) string {
+				return strings.Replace(text, "/hooks/greet", "/hooks/"+strings.ReplaceAll(slug, " ", "-"), 1)
+			}
 			for _, slug := range []string{"My Flow", "v1.2"} {
-				if err := os.WriteFile(filepath.Join(wfDir, slug+".yaml"), []byte(greetYAML), 0o644); err != nil {
+				if err := os.WriteFile(filepath.Join(wfDir, slug+".yaml"), []byte(own(greetYAML, slug)), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -385,11 +390,11 @@ func TestLegacyWorkflowSlugs(t *testing.T) {
 			for _, slug := range []string{"My Flow", "v1.2"} {
 				var r readWorkflowOutput
 				decodeResult(t, callTool(t, cs, "read_workflow", map[string]any{"slug": slug}), &r)
-				if r.Text != greetYAML {
+				if r.Text != own(greetYAML, slug) {
 					t.Fatalf("read %q = %q", slug, r.Text)
 				}
 				var w writeWorkflowOutput
-				decodeResult(t, callTool(t, cs, "write_workflow", map[string]any{"slug": slug, "text": greetYAMLv2, "expected_hash": r.Hash}), &w)
+				decodeResult(t, callTool(t, cs, "write_workflow", map[string]any{"slug": slug, "text": own(greetYAMLv2, slug), "expected_hash": r.Hash}), &w)
 				var runRes RunResult
 				decodeResult(t, callTool(t, cs, "run_workflow", map[string]any{"slug": slug, "payload": map[string]any{"body": map[string]any{"name": "Ada"}}}), &runRes)
 				if mode == "served" {
@@ -704,7 +709,7 @@ func TestNoRedactorReturnsNothing(t *testing.T) {
 	src := strings.ReplaceAll(greetYAML, "Greet", "Greet "+literal)
 	os.WriteFile(filepath.Join(dir, "workflows", "greet.yaml"), []byte(src), 0o644)
 	fb := NewFolderBackend(FolderOptions{DataDir: dir})
-	res, err := fb.RunWorkflow(context.Background(), "greet", map[string]any{"body": map[string]any{"name": literal}}, 0)
+	res, err := fb.RunWorkflow(context.Background(), "greet", map[string]any{"body": map[string]any{"name": literal}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

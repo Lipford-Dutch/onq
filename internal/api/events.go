@@ -29,13 +29,38 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, p tokens.
 		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, wf), nil)
 		return
 	}
+	// tail=N is the newest N events: the page after the cursor that they
+	// follow, in the usual ascending order. has_more then says whether
+	// older events exist.
+	limit := parseLimit(r, 100, store.MaxEventsPage)
+	tail := false
+	if raw := q.Get("tail"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > store.MaxEventsPage {
+			writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid tail", fmt.Sprintf("tail %q must be a number from 1 to %d", raw, store.MaxEventsPage), nil)
+			return
+		}
+		if afterRaw != "" {
+			writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Conflicting options", "choose after (or Last-Event-ID) or tail", nil)
+			return
+		}
+		if wantsSSE(r) {
+			writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Conflicting options", "tail does not apply to a stream; read the tail, then stream with after=<next_cursor>", nil)
+			return
+		}
+		limit, tail = n, true
+		after, err = h.opts.DB.TailCursor(store.EventFilter{Workflow: wf, Workflows: p.WorkflowFilter()}, limit)
+		if err != nil {
+			writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to list events", err.Error(), nil)
+			return
+		}
+	}
 
 	if wantsSSE(r) {
 		h.streamEventsSSE(w, r, p, after, wf)
 		return
 	}
 
-	limit := parseLimit(r, 100, store.MaxEventsPage)
 	events, err := h.opts.DB.ListEvents(store.EventFilter{
 		After:     after,
 		Workflow:  wf,
@@ -64,11 +89,16 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, p tokens.
 	} else if after > 0 {
 		nextCursor = strconv.FormatInt(after, 10)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	answer := map[string]any{
 		"events":      filtered,
 		"next_cursor": nextCursor,
 		"has_more":    hasMore,
-	})
+	}
+	if tail {
+		// Older events exist when the newest N start after some.
+		answer["has_more"], answer["tail"] = after > 0, true
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
 func wantsSSE(r *http.Request) bool {
