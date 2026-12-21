@@ -410,3 +410,42 @@ steps:
 		t.Fatalf("output %#v", o)
 	}
 }
+
+// A resume whose for_each list differs from the failed run's (same length,
+// other items) runs every item: one item's result never stands for another.
+func TestForEachResumeWithOtherItemsRunsAll(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "fe.log")
+	wf := parse(t, `
+name: Charge
+on: {webhook: {path: /hooks/f}}
+steps:
+  - name: charge
+    for_each: ${trigger.body.items}
+    command: {argv: [sh, -c, 'echo $0 >> `+log+`; test $0 != c', "${item}"]}
+`, nil)
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	first := map[string]any{"body": map[string]any{"items": []any{"a", "b", "c"}}}
+	res := engine.Run(context.Background(), wf, first, engine.Options{Recorder: db.Recorder(secrets.NewRedactor(secrets.Map{}), store.Meta{})})
+	if res.Status != out.Failed {
+		t.Fatalf("first run %s", res.Status)
+	}
+	old, err := db.Get(res.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := old.Rerun("", false)
+	other := map[string]any{"body": map[string]any{"items": []any{"d", "e", "f"}}}
+	again := engine.Run(context.Background(), wf, other, engine.Options{FromStep: m.FromStep, Prior: m.Prior})
+	if again.Status != out.OK {
+		t.Fatalf("resume %s %s", again.Status, again.Error)
+	}
+	b, _ := os.ReadFile(log)
+	if got := strings.Join(strings.Fields(string(b)), ""); got != "abcdef" {
+		t.Fatalf("items run %q, want abc then def", got)
+	}
+}
