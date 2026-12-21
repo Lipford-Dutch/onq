@@ -230,7 +230,12 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 				if wf.Trigger.Respond.IsSync() {
 					w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(rec.RunID, 10))
 				}
-				writeJSON(w, http.StatusAccepted, Fired{ID: rec.RunID, Status: rec.Status, Duplicate: true})
+				// The run's status now, not the one it had when it fired.
+				status := rec.Status
+				if run, err := s.opts.DB.Get(rec.RunID); err == nil {
+					status = run.Status
+				}
+				writeJSON(w, http.StatusAccepted, Fired{ID: rec.RunID, Status: status, Duplicate: true})
 				return
 			}
 		}
