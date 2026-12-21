@@ -282,7 +282,7 @@ on `PUT` to get 412 instead of overwriting someone's change (`*`: only over
 an existing workflow). `POST /api/v1/runs/{id}/rerun` takes `from_step`,
 `all` and `payload` as the `rerun` tool does, refusing with a 422 in the same
 words. `POST /api/v1/workflows/{slug}/dry-run` previews a run, and
-`GET /api/v1/events?tail=50` gives the newest 50 events (then
-`?after=<next_cursor>`).
+`GET /api/v1/events?tail=50` gives the newest 50 (1 to 500; `has_more`
+says older ones exist; then `?after=<next_cursor>`).
 
 A token limited to some workflows (`onq tokens create <name> --workflows a,b`) sees only those: `list_runs` and `GET /api/v1/runs` and `/events` list only their runs and events, and a run or workflow outside the list answers "not found", as one that does not exist. It cannot write an `on.run` trigger that watches a workflow outside its list, or every workflow, since that run would read the watched run's error. The list limits a `read` or `run` token; an `edit` token can rewrite its workflows to read any secret, so the list does not keep secrets from it, and an `admin` token cannot have one. A revoked or changed token's open event stream ends.

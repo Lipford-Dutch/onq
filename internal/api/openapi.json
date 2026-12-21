@@ -1099,9 +1099,10 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 500
             },
-            "description": "The newest N events (at most 500), oldest first; follow on with after=next_cursor. Not with after."
+            "description": "The newest N events the token may see (1 to 500, else 400), oldest first; follow on with after=next_cursor. Combines with workflow; not with after, Last-Event-ID or a stream (400)."
           },
           {
             "name": "workflow",
@@ -2324,10 +2325,15 @@
           },
           "next_cursor": {
             "type": "string",
-            "description": "Pass as after for the next page; it never goes back."
+            "description": "The last seq returned: pass as after for the next page; it never goes back."
           },
           "has_more": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "More events after this page; with tail, older events before it."
+          },
+          "tail": {
+            "type": "boolean",
+            "description": "Present and true when the request asked for tail: a server that ignored the parameter leaves it out."
           }
         },
         "required": [

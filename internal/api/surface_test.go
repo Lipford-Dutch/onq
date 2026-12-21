@@ -119,24 +119,43 @@ func TestEventsTail(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var page struct {
+	type tailPage struct {
 		Events     []store.Event `json:"events"`
 		NextCursor string        `json:"next_cursor"`
+		HasMore    bool          `json:"has_more"`
+		Tail       bool          `json:"tail"`
 	}
-	decodeJSON(t, env.do("GET", "/api/v1/events?tail=5", env.readToken, "", nil), &page)
-	if len(page.Events) != 5 || page.Events[0].RunID != 36 || page.Events[4].RunID != 40 || page.NextCursor != fmt.Sprint(page.Events[4].Seq) {
+	get := func(token, q string) tailPage {
+		t.Helper()
+		var page tailPage
+		decodeJSON(t, env.do("GET", "/api/v1/events?"+q, token, "", nil), &page)
+		return page
+	}
+	page := get(env.readToken, "tail=5")
+	if len(page.Events) != 5 || page.Events[0].RunID != 36 || page.Events[4].RunID != 40 || page.NextCursor != fmt.Sprint(page.Events[4].Seq) || !page.HasMore || !page.Tail {
 		t.Fatalf("tail=5: %+v", page)
 	}
-	// The run token sees only echo's events.
-	decodeJSON(t, env.do("GET", "/api/v1/events?tail=3", env.runToken, "", nil), &page)
-	if len(page.Events) != 3 || page.Events[0].RunID != 35 || page.Events[2].RunID != 39 {
+	// The allow-listed run token sees only echo's events, in the SQL.
+	page = get(env.runToken, "tail=3")
+	if len(page.Events) != 3 || page.Events[0].RunID != 35 || page.Events[2].RunID != 39 || !page.HasMore {
 		t.Fatalf("tail=3 for echo only: %+v", page)
 	}
-	decodeJSON(t, env.do("GET", "/api/v1/events?tail=100", env.readToken, "", nil), &page)
-	if len(page.Events) != 40 {
-		t.Fatalf("tail beyond the log: %d events", len(page.Events))
+	page = get(env.runToken, "tail=20")
+	if len(page.Events) != 20 || page.Events[0].RunID != 1 || page.HasMore {
+		t.Fatalf("tail=20 for echo only, all of them: %+v", page)
 	}
-	for _, q := range []string{"tail=0", "tail=x", "tail=5&after=3"} {
+	page = get(env.readToken, "tail=3&workflow=other")
+	if len(page.Events) != 3 || page.Events[2].RunID != 40 || page.Events[0].RunID != 36 {
+		t.Fatalf("tail with workflow: %+v", page)
+	}
+	page = get(env.readToken, "tail=500")
+	if len(page.Events) != 40 || page.HasMore {
+		t.Fatalf("tail beyond the log: %d events, has_more %v", len(page.Events), page.HasMore)
+	}
+	if page = get(env.readToken, "after=0"); page.Tail {
+		t.Fatal("a page without tail says tail")
+	}
+	for _, q := range []string{"tail=0", "tail=x", "tail=501", "tail=5&after=3", "tail=5&stream=1"} {
 		if rr := env.do("GET", "/api/v1/events?"+q, env.readToken, "", nil); rr.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d %s", q, rr.Code, rr.Body)
 		}
