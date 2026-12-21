@@ -107,14 +107,14 @@ func runMCP(c *Context) int {
 	}
 	name := args[1]
 	if _, ok := m.Server(name); !ok {
-		fmt.Fprintf(c.Env.Stderr, "onq: MCP server %q is not in %s\n", name, config.FileName)
+		c.writeCLIError(0, "NOT_FOUND", fmt.Sprintf("MCP server %q is not in %s", name, config.FileName))
 		return exit.NotFound
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	tools, err := m.Tools(ctx, name)
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "ERROR", err.Error())
 		return exit.Error
 	}
 	list := []mcpToolJSON{}

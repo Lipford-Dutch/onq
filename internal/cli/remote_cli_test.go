@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1339,16 +1341,56 @@ func TestR1TargetPrecedenceAndDefaultProfile(t *testing.T) {
 		t.Errorf("ONQ_DATA vs default_profile list: code=%d out=%q err=%q", code, outStr, errStr)
 	}
 
-	// 5. default_profile never blocks local-only commands (init, serve, users).
+	// 5. default_profile never blocks local-only commands: cover EVERY local-only form
+	// without --data (point XDG_DATA_HOME/HOME to a temp dir so nothing real is touched).
+	fakeHome := t.TempDir()
+	localOnlyEnv := map[string]string{
+		"XDG_CONFIG_HOME": cfgHome,
+		"XDG_DATA_HOME":   filepath.Join(fakeHome, "data"),
+		"HOME":            fakeHome,
+		"P_TOK":           tok,
+	}
+	runLocalOnly := func(stdin string, args ...string) (int, string, string) {
+		var o, e bytes.Buffer
+		code := Run(args, Env{
+			Stdin:   strings.NewReader(stdin),
+			Stdout:  &o,
+			Stderr:  &e,
+			Getenv:  func(k string) string { return localOnlyEnv[k] },
+			Version: "test",
+		})
+		return code, o.String(), e.String()
+	}
 	initDir := filepath.Join(t.TempDir(), "fresh")
-	code, _, errStr = runWith(baseEnv, "init", initDir)
-	if code != exit.OK {
+	if code, _, errStr := runLocalOnly("", "init", initDir); code != exit.OK {
 		t.Errorf("init with default_profile: code=%d err=%q, want 0", code, errStr)
 	}
-	// serve on empty dir without workflows/ fails with exit 3 (not found), NOT exit 2 (local-only refusal).
-	code, _, errStr = runWith(baseEnv, "--data", t.TempDir(), "serve")
-	if code != exit.NotFound {
-		t.Errorf("serve --data with default_profile: code=%d err=%q, want 3 (not refused as remote)", code, errStr)
+	// serve without --data: fails with exit 3 (missing workflows dir), NOT exit 2 (remote refusal).
+	if code, _, errStr := runLocalOnly("", "serve"); code != exit.NotFound {
+		t.Errorf("serve (no --data) with default_profile: code=%d err=%q, want 3", code, errStr)
+	}
+	// mcp serve without --data: fails with exit 3 (missing workflows dir), NOT exit 2.
+	if code, _, errStr := runLocalOnly("", "mcp", "serve"); code != exit.NotFound {
+		t.Errorf("mcp serve with default_profile: code=%d err=%q, want 3", code, errStr)
+	}
+	// secrets set & rm without --data: run locally.
+	if code, _, errStr := runLocalOnly("my-secret-val\n", "secrets", "set", "local_k"); code != exit.OK {
+		t.Errorf("secrets set with default_profile: code=%d err=%q, want 0", code, errStr)
+	}
+	if code, _, errStr := runLocalOnly("", "secrets", "rm", "local_k"); code != exit.OK {
+		t.Errorf("secrets rm with default_profile: code=%d err=%q, want 0", code, errStr)
+	}
+	// runs prune without --data: runs locally.
+	if code, _, errStr := runLocalOnly("", "runs", "prune", "--older-than", "1d"); code != exit.OK {
+		t.Errorf("runs prune with default_profile: code=%d err=%q, want 0", code, errStr)
+	}
+	// users add without --data: runs locally.
+	if code, _, errStr := runLocalOnly("longpassword123\n", "users", "add", "alice"); code != exit.OK {
+		t.Errorf("users add with default_profile: code=%d err=%q, want 0", code, errStr)
+	}
+	// rerun --check with only default_profile: must NOT hit the remote server; returns local exit 3 (no run 1).
+	if code, outStr, errStr := runLocalOnly("", "rerun", "1", "--check"); code != exit.NotFound {
+		t.Errorf("rerun --check with default_profile: code=%d out=%q err=%q, want 3 (local not found, never remote)", code, outStr, errStr)
 	}
 
 	// 6. ONQ_URL + --data: local wins (even for local-only commands!).
@@ -1407,8 +1449,8 @@ func TestR1PushPulledUnderOtherName(t *testing.T) {
 	if code != exit.OK {
 		t.Fatalf("push renamed: code=%d err=%s", code, errStr)
 	}
-	if !strings.Contains(outStr, "Pushed workflow hello.") {
-		t.Errorf("push stdout %q should say Pushed workflow hello.", outStr)
+	if !strings.Contains(outStr, "Updated workflow hello.") {
+		t.Errorf("push stdout %q should say Updated workflow hello.", outStr)
 	}
 	// Verify no second workflow "h" was created on the server.
 	if _, err := os.Stat(filepath.Join(wfDir, "h.yaml")); err == nil {
@@ -1678,6 +1720,278 @@ func TestR1HealthcheckSubcommandHelpJSONErrorsAndRedaction(t *testing.T) {
 		}
 		if strings.Contains(e.String(), "TOPSECRET99") {
 			t.Errorf("URL password leaked in error: %q", e.String())
+		}
+	}
+}
+
+type chanWriter struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	ch  chan string
+}
+
+func (w *chanWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.buf.Write(p)
+	s := w.buf.String()
+	w.mu.Unlock()
+	select {
+	case w.ch <- s:
+	default:
+	}
+	return len(p), nil
+}
+
+// TestR2ServeJSONStreamsStderrImmediately verifies Round 2 Finding #2:
+// --json does not buffer stderr; `serve --json` writes its listening line
+// immediately while still running.
+func TestR2ServeJSONStreamsStderrImmediately(t *testing.T) {
+	dataDir := t.TempDir()
+	os.MkdirAll(filepath.Join(dataDir, "workflows"), 0o755)
+
+	cw := &chanWriter{ch: make(chan string, 16)}
+	sigs := make(chan os.Signal, 1)
+	done := make(chan int, 1)
+	go func() {
+		c := &Context{
+			Args:     []string{"--listen", "127.0.0.1:0"},
+			DataFlag: dataDir,
+			JSON:     true,
+			Env: Env{
+				Stdout:  &bytes.Buffer{},
+				Stderr:  cw,
+				Getenv:  func(string) string { return "" },
+				Version: "test",
+			},
+		}
+		done <- c.serve(sigs)
+	}()
+
+	// Also verify through Run() with --json and --stop-on-stdin-eof.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw2 := &chanWriter{ch: make(chan string, 16)}
+	done2 := make(chan int, 1)
+	dataDir2 := t.TempDir()
+	os.MkdirAll(filepath.Join(dataDir2, "workflows"), 0o755)
+	go func() {
+		done2 <- Run([]string{"--data", dataDir2, "--json", "serve", "--listen", "127.0.0.1:0", "--stop-on-stdin-eof"}, Env{
+			Stdin:   pr,
+			Stdout:  &bytes.Buffer{},
+			Stderr:  cw2,
+			Getenv:  func(string) string { return "" },
+			Version: "test",
+		})
+	}()
+
+	deadline := time.After(2 * time.Second)
+	got1, got2 := false, false
+	for !got1 || !got2 {
+		select {
+		case s := <-cw.ch:
+			if strings.Contains(s, "event=listening") {
+				got1 = true
+			}
+		case s := <-cw2.ch:
+			if strings.Contains(s, "event=listening") {
+				got2 = true
+			}
+		case <-deadline:
+			sigs <- os.Interrupt
+			pw.Close()
+			t.Fatalf("timed out waiting for unbuffered event=listening on stderr (direct=%v viaRun=%v)", got1, got2)
+		}
+	}
+	sigs <- os.Interrupt
+	pw.Close()
+	<-done
+	<-done2
+}
+
+// TestR2RemoteLogsTailAndPageCap verifies Round 2 Finding #3:
+//   - Against a server supporting ?tail=<n> (120,000 events), returns the newest
+//     events in 1 request with has_more hint.
+//   - Against a server without ?tail support (120,000 events), hits the page cap
+//     and exits 1 with a sentence naming --after instead of returning stale events.
+func TestR2RemoteLogsTailAndPageCap(t *testing.T) {
+	const total = 120000
+	newStub := func(supportTail bool) (*httptest.Server, *int) {
+		reqs := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqs++
+			q := r.URL.Query()
+			w.Header().Set("Content-Type", "application/json")
+			if supportTail && q.Get("tail") != "" {
+				n, _ := strconv.Atoi(q.Get("tail"))
+				if n <= 0 || n > 500 {
+					n = 50
+				}
+				start := total - n + 1
+				events := make([]store.Event, 0, n)
+				for i := start; i <= total; i++ {
+					events = append(events, store.Event{Seq: int64(i), Type: "run.finished", Workflow: "w", RunID: int64(i), CreatedAt: time.Unix(1700000000, 0).UTC()})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"events": events, "has_more": start > 1, "tail": true})
+				return
+			}
+			after, _ := strconv.Atoi(q.Get("after"))
+			limit, _ := strconv.Atoi(q.Get("limit"))
+			if limit <= 0 {
+				limit = 100
+			}
+			events := make([]store.Event, 0, limit)
+			for i := after + 1; i <= total && len(events) < limit; i++ {
+				events = append(events, store.Event{Seq: int64(i), Type: "run.finished", Workflow: "w", RunID: int64(i), CreatedAt: time.Unix(1700000000, 0).UTC()})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": events, "has_more": after+len(events) < total})
+		}))
+		return srv, &reqs
+	}
+
+	// 1. With ?tail support: 1 request, seq 119998..120000, exit 0.
+	srvTail, reqsTail := newStub(true)
+	defer srvTail.Close()
+	var o, e bytes.Buffer
+	code := Run([]string{"--url", srvTail.URL, "logs", "--limit", "3", "--json"}, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+	if code != exit.OK {
+		t.Fatalf("tail logs: exit %d stderr=%q", code, e.String())
+	}
+	if *reqsTail != 1 {
+		t.Errorf("tail logs made %d requests, want 1", *reqsTail)
+	}
+	var parsed struct {
+		Events []store.Event `json:"events"`
+	}
+	if err := json.Unmarshal(o.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Events) != 3 || parsed.Events[0].Seq != 119998 || parsed.Events[2].Seq != 120000 {
+		t.Errorf("tail logs got %+v, want seq 119998..120000", parsed.Events)
+	}
+	if !strings.Contains(strings.ToLower(e.String()), "older") {
+		t.Errorf("tail logs stderr %q missing older events hint", e.String())
+	}
+
+	// 2. Without ?tail support: hits 100,000-event page cap, exits 1 with --after hint.
+	srvNoTail, _ := newStub(false)
+	defer srvNoTail.Close()
+	o.Reset()
+	e.Reset()
+	code = Run([]string{"--url", srvNoTail.URL, "logs", "--limit", "3"}, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+	if code != exit.Error {
+		t.Errorf("no-tail cap: exit %d, want 1 (stdout=%q stderr=%q)", code, o.String(), e.String())
+	}
+	if o.String() != "" {
+		t.Errorf("no-tail cap printed stale events to stdout: %q", o.String())
+	}
+	if !strings.Contains(e.String(), "--after 100000") {
+		t.Errorf("no-tail cap stderr %q should mention --after 100000", e.String())
+	}
+}
+
+// TestR2PushCreateUpdateAndSidecar verifies Round 2 Finding #4:
+// - 201 prints "Created workflow X (new on the server)." and JSON has created:true.
+// - 200 prints "Updated workflow X." and JSON has created:false.
+// - --slug push does not move the file's sidecar off the original pulled slug.
+func TestR2PushCreateUpdateAndSidecar(t *testing.T) {
+	srvDir := t.TempDir()
+	wfDir := filepath.Join(srvDir, "workflows")
+	os.MkdirAll(wfDir, 0o755)
+	v1 := "name: Orig\non:\n  webhook:\n    path: /hooks/orig\nsteps:\n  - name: s\n    command:\n      argv: [echo, v1]\n"
+	os.WriteFile(filepath.Join(wfDir, "orig.yaml"), []byte(v1), 0o644)
+	baseURL, tok, stop := startTestAPIServer(t, srvDir, secrets.Map{}, nil, nil)
+	defer stop()
+
+	runRemote := func(args ...string) (int, string, string) {
+		var o, e bytes.Buffer
+		code := Run(append([]string{"--url", baseURL}, args...), Env{
+			Stdout: &o, Stderr: &e,
+			Getenv: func(k string) string {
+				if k == "ONQ_TOKEN" {
+					return tok
+				}
+				return ""
+			},
+			Version: "test",
+		})
+		return code, o.String(), e.String()
+	}
+
+	localFile := filepath.Join(t.TempDir(), "orig.yaml")
+	if code, _, errStr := runRemote("pull", "orig", "--out", localFile); code != exit.OK {
+		t.Fatalf("pull: %d %s", code, errStr)
+	}
+
+	// Push to a new slug with --slug copy -> 201 Created, does NOT move sidecar off "orig".
+	copyYAML := strings.ReplaceAll(v1, "/hooks/orig", "/hooks/copy")
+	os.WriteFile(localFile, []byte(copyYAML), 0o644)
+	code, outStr, errStr := runRemote("push", localFile, "--slug", "copy")
+	if code != exit.OK || !strings.Contains(outStr, "Created workflow copy (new on the server).") {
+		t.Fatalf("push create: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+	// JSON create check.
+	newFile := filepath.Join(t.TempDir(), "fresh.yaml")
+	os.WriteFile(newFile, []byte(strings.ReplaceAll(v1, "/hooks/orig", "/hooks/fresh")), 0o644)
+	code, outStr, errStr = runRemote("push", newFile, "--json")
+	if code != exit.OK || !strings.Contains(outStr, `"created":true`) {
+		t.Fatalf("push create --json: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+
+	// Next plain push of localFile must STILL update "orig", NOT "copy"!
+	origV2 := strings.ReplaceAll(v1, "v1", "v2")
+	os.WriteFile(localFile, []byte(origV2), 0o644)
+	code, outStr, errStr = runRemote("push", localFile, "--json")
+	if code != exit.OK || !strings.Contains(outStr, `"slug":"orig"`) || !strings.Contains(outStr, `"created":false`) {
+		t.Fatalf("plain push after --slug: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+}
+
+// TestR2TimeoutJSONLastPolledAndShowBadID verifies Round 2 Findings #5 and #6:
+// - run --timeout --json prints the last polled state (status "running", non-empty started).
+// - show abc exits 2 with USAGE both locally and remotely.
+func TestR2TimeoutJSONLastPolledAndShowBadID(t *testing.T) {
+	// Finding #5: run --timeout --json prints last polled state.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			w.Write([]byte(`{"run_id":329,"workflow":"mid","status":"queued"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"id":329,"workflow":"mid","trigger":"api","status":"running","started":"2026-12-21T15:00:00Z","steps":[]}`))
+	}))
+	defer srv.Close()
+
+	var o, e bytes.Buffer
+	code := Run([]string{"--url", srv.URL, "run", "mid", "--timeout", "150ms", "--json"}, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+	if code != exit.TimedOut {
+		t.Fatalf("timeout --json: exit %d, want 6 (out=%q err=%q)", code, o.String(), e.String())
+	}
+	var got runJSON
+	if err := json.Unmarshal(o.Bytes(), &got); err != nil {
+		t.Fatalf("timeout --json invalid: %q (%v)", o.String(), err)
+	}
+	if got.Status != "running" || got.Started != "2026-12-21T15:00:00Z" {
+		t.Errorf("timeout --json got status=%q started=%q, want running and 2026-12-21T15:00:00Z", got.Status, got.Started)
+	}
+
+	// Finding #6: show abc exits 2 with USAGE both locally and remotely.
+	for name, args := range map[string][]string{
+		"local":  {"--data", t.TempDir(), "show", "abc", "--json"},
+		"remote": {"--url", srv.URL, "show", "abc", "--json"},
+	} {
+		o.Reset()
+		e.Reset()
+		c := Run(args, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+		if c != exit.Usage {
+			t.Errorf("%s show abc: exit %d, want 2 (err=%q)", name, c, e.String())
+		}
+		var errObj cliErrorJSON
+		if err := json.Unmarshal([]byte(strings.TrimSpace(e.String())), &errObj); err != nil || errObj.Code != "USAGE" {
+			t.Errorf("%s show abc stderr = %q, want JSON USAGE error", name, e.String())
 		}
 	}
 }

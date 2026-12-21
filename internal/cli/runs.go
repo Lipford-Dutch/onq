@@ -63,7 +63,7 @@ func triggerText(r store.Run) string {
 func (c *Context) openHistory() (*store.DB, int) {
 	db, err := store.Open(c.DataDir())
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: history: %v\n", err)
+		c.writeCLIError(0, "HISTORY_ERROR", fmt.Sprintf("history: %v", err))
 		return nil, exit.Error
 	}
 	return db, exit.OK
@@ -94,18 +94,18 @@ func runRuns(c *Context) int {
 		switch status {
 		case out.Queued, out.Running, out.OK, out.Failed, out.Skipped, out.Cancelled:
 		default:
-			fmt.Fprintf(c.Env.Stderr, "onq: unknown status %q; use queued, running, ok, failed, skipped or cancelled\n", status)
+			c.writeCLIError(0, "USAGE", fmt.Sprintf("unknown status %q; use queued, running, ok, failed, skipped or cancelled", status))
 			return exit.Usage
 		}
 	}
 	from, err := store.ParseFrom(fromRaw)
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "USAGE", err.Error())
 		return exit.Usage
 	}
 	to, toExclusive, err := store.ParseTo(toRaw)
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "USAGE", err.Error())
 		return exit.Usage
 	}
 	slug := ""
@@ -211,7 +211,7 @@ func runID(s string) (int64, bool) {
 func (c *Context) getRun(arg string) (*store.Run, int) {
 	id, ok := runID(arg)
 	if !ok {
-		fmt.Fprintf(c.Env.Stderr, "onq: %q is not a run id; run ids are numbers, as onq runs lists them\n", arg)
+		c.writeCLIError(0, "USAGE", fmt.Sprintf("%q is not a run id; run ids are numbers, as onq runs lists them", arg))
 		return nil, exit.Usage
 	}
 	db, code := c.openHistory()
@@ -221,11 +221,11 @@ func (c *Context) getRun(arg string) (*store.Run, int) {
 	defer db.Close()
 	run, err := db.Get(id)
 	if errors.Is(err, store.ErrNotFound) {
-		fmt.Fprintf(c.Env.Stderr, "onq: no run %d; onq runs lists the runs there are\n", id)
+		c.writeCLIError(0, "NOT_FOUND", fmt.Sprintf("no run %d; onq runs lists the runs there are", id))
 		return nil, exit.NotFound
 	}
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: history: %v\n", err)
+		c.writeCLIError(0, "HISTORY_ERROR", fmt.Sprintf("history: %v", err))
 		return nil, exit.Error
 	}
 	return run, exit.OK

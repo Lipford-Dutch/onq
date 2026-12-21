@@ -52,8 +52,7 @@ func runRerun(c *Context) int {
 		if code, refused := c.refuseRemote("rerun --check"); refused {
 			return code
 		}
-	}
-	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
+	} else if rc, isRemote, code := c.remoteClient(); code != exit.OK {
 		return code
 	} else if isRemote {
 		return c.remoteRerun(rc, args[0], body, !noWait, timeout)

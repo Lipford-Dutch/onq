@@ -637,7 +637,7 @@ func (c *Context) formatRemoteRunResult(slug string, res apiRunResponse) int {
 	}
 	if c.JSON {
 		c.writeJSON(j)
-	} else if res.Run != nil {
+	} else if res.Completed && res.Run != nil {
 		p := c.Out()
 		lines := make([]stepLine, len(res.Run.Steps))
 		width := 0
@@ -701,7 +701,13 @@ func (c *Context) finishRemoteRun(rc *remoteClient, slug string, startRes apiRun
 		waitCtx, cancel = context.WithTimeout(sigCtx, timeout)
 		defer cancel()
 	}
+	var lastPolled *showJSON
 	onDone := func() int {
+		if lastPolled != nil {
+			startRes.Status = lastPolled.Status
+			startRes.Error = lastPolled.Error
+			startRes.Run = lastPolled
+		}
 		if sigCtx.Err() != nil {
 			if c.JSON {
 				c.writeCLIError(0, "INTERRUPTED", fmt.Sprintf("stopped waiting; run %d continues on the server: onq show %d", startRes.RunID, startRes.RunID))
@@ -775,6 +781,8 @@ func (c *Context) finishRemoteRun(rc *remoteClient, slug string, startRes apiRun
 		if d.Steps == nil {
 			d.Steps = []attemptJSON{}
 		}
+		cp := d
+		lastPolled = &cp
 		startRes.Status = d.Status
 		startRes.Error = d.Error
 		if d.Workflow != "" {
@@ -909,6 +917,10 @@ func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from
 }
 
 func (c *Context) remoteShow(rc *remoteClient, id string) int {
+	if _, ok := runID(id); !ok {
+		c.writeCLIError(0, "USAGE", fmt.Sprintf("%q is not a run id; run ids are numbers, as onq runs lists them", id))
+		return exit.Usage
+	}
 	resp, data, err := rc.do(context.Background(), http.MethodGet, "/api/v1/runs/"+url.PathEscape(id), nil, nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return c.remoteErr(resp, data, err)
@@ -999,6 +1011,10 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 }
 
 func (c *Context) remoteRerun(rc *remoteClient, id string, body map[string]any, wait bool, timeout time.Duration) int {
+	if _, ok := runID(id); !ok {
+		c.writeCLIError(0, "USAGE", fmt.Sprintf("%q is not a run id; run ids are numbers, as onq runs lists them", id))
+		return exit.Usage
+	}
 	body["wait"] = false
 	resp, data, err := rc.do(context.Background(), http.MethodPost, "/api/v1/runs/"+url.PathEscape(id)+"/rerun", body, nil)
 	if err != nil || (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted) {

@@ -110,7 +110,9 @@ the pulled hash beside it in a hidden sidecar (`.<file>.onq-sync`) that
   the slug does not exist on the server, and refuses without `--force` when it
   already exists.
 - `--force` sends no precondition and overwrites; after a successful push, the
-  sidecar is updated.
+  sidecar is updated. Passing `--slug <other>` does not move the file's sidecar
+  off the slug it was pulled from, so the next plain `onq push` still updates
+  the original workflow.
 
 ```text
 onq pull hello --out ./hello.yaml

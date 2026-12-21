@@ -23,10 +23,10 @@ func (c *Context) workflowPath(arg string) (string, int) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(c.Env.Stderr, "onq: no workflow %q (looked for %s)\n", arg, path)
+			c.writeCLIError(0, "NOT_FOUND", fmt.Sprintf("no workflow %q (looked for %s)", arg, path))
 			return "", exit.NotFound
 		}
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "ERROR", err.Error())
 		return "", exit.Error
 	}
 	return path, exit.OK
@@ -37,11 +37,11 @@ func (c *Context) workflowFiles() ([]string, int) {
 	dir := filepath.Join(c.DataDir(), workflowsDir)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(c.Env.Stderr, "onq: no workflows folder at %s; create a data folder with: onq init <dir>\n", dir)
+		c.writeCLIError(0, "NOT_FOUND", fmt.Sprintf("no workflows folder at %s; create a data folder with: onq init <dir>", dir))
 		return nil, exit.NotFound
 	}
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "ERROR", err.Error())
 		return nil, exit.Error
 	}
 	var files []string

@@ -181,25 +181,35 @@ func runPush(c *Context) int {
 		return c.remoteErr(resp, respData, err)
 	}
 	var wf struct {
-		Slug string `json:"slug"`
-		File string `json:"file"`
-		Text string `json:"text"`
-		Hash string `json:"hash"`
+		Slug    string `json:"slug"`
+		File    string `json:"file"`
+		Text    string `json:"text"`
+		Hash    string `json:"hash"`
+		Created bool   `json:"created"`
 	}
 	if err := json.Unmarshal(respData, &wf); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
+	wf.Created = resp.StatusCode == http.StatusCreated
 	newHash := wf.Hash
 	if newHash == "" {
 		newHash = sha256Hex(data)
 	}
-	_ = writeSidecar(srcPath, slug, newHash)
+	// Do not move a sidecar off the slug the file was originally pulled from when
+	// pushing to a different --slug.
+	if !hasSidecar || sc.Slug == slug {
+		_ = writeSidecar(srcPath, slug, newHash)
+	}
 	if c.JSON {
 		c.writeJSON(wf)
 		return exit.OK
 	}
-	fmt.Fprintf(c.Env.Stdout, "Pushed workflow %s.\n", slug)
+	if wf.Created {
+		fmt.Fprintf(c.Env.Stdout, "Created workflow %s (new on the server).\n", slug)
+	} else {
+		fmt.Fprintf(c.Env.Stdout, "Updated workflow %s.\n", slug)
+	}
 	return exit.OK
 }
 
@@ -649,8 +659,38 @@ func fetchNewestLocalEvents(db *store.DB, wf string, limit int) ([]store.Event, 
 }
 
 func (c *Context) fetchNewestRemoteEvents(rc *remoteClient, wf string, limit int) ([]store.Event, bool, int) {
-	// Ask for pages of 200 (below the server's 500 cap) and page until a short
-	// or empty page arrives, without relying on has_more.
+	// Prefer ?tail=<n> (1..500) when the server supports it (answer carries
+	// "tail": true). Fall back to forward paging on older servers or limit > 500.
+	if limit <= 500 {
+		q := url.Values{}
+		q.Set("tail", fmt.Sprint(limit))
+		if wf != "" {
+			q.Set("workflow", wf)
+		}
+		resp, data, err := rc.do(context.Background(), http.MethodGet, "/api/v1/events?"+q.Encode(), nil, nil)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			return nil, false, c.remoteErr(resp, data, err)
+		}
+		var parsed struct {
+			Events  []store.Event `json:"events"`
+			HasMore bool          `json:"has_more"`
+			Tail    bool          `json:"tail"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			c.writeCLIError(0, "DECODE_ERROR", err.Error())
+			return nil, false, exit.Error
+		}
+		if parsed.Tail {
+			if parsed.Events == nil {
+				parsed.Events = []store.Event{}
+			}
+			return parsed.Events, parsed.HasMore, exit.OK
+		}
+	}
+
+	// Fallback: ask for pages of 200 (below the server's 500 cap) and page
+	// until a short or empty page arrives. Refuse if the page cap is hit so we
+	// never present older events as the newest.
 	const pageSize = 200
 	const maxPages = 500
 	var cursor int64
@@ -687,6 +727,10 @@ func (c *Context) fetchNewestRemoteEvents(rc *remoteClient, wf string, limit int
 		}
 		if len(parsed.Events) < pageSize {
 			break
+		}
+		if page == maxPages-1 {
+			c.writeCLIError(0, "LOG_TOO_LONG", fmt.Sprintf("event log is too long to page past %d events; pass --after %d to continue from there", maxPages*pageSize, cursor))
+			return nil, false, exit.Error
 		}
 	}
 	if tail == nil {

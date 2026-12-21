@@ -50,7 +50,7 @@ func runTokens(c *Context) int {
 		}
 		scopes, err := tokens.ParseScopes(scopesRaw)
 		if err != nil {
-			fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+			c.writeCLIError(0, "USAGE", err.Error())
 			return exit.Usage
 		}
 		var wfs []string
@@ -65,7 +65,7 @@ func runTokens(c *Context) int {
 		if strings.TrimSpace(expiresRaw) != "" {
 			t, err := parseTokenExpiry(strings.TrimSpace(expiresRaw), time.Now().UTC())
 			if err != nil {
-				fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+				c.writeCLIError(0, "USAGE", err.Error())
 				return exit.Usage
 			}
 			exp = &t
@@ -187,11 +187,11 @@ func (c *Context) localTokensRevoke(idOrName string) int {
 		return err
 	})
 	if errors.Is(err, tokens.ErrNotFound) {
-		fmt.Fprintf(c.Env.Stderr, "onq: no token %q\n", idOrName)
+		c.writeCLIError(0, "NOT_FOUND", fmt.Sprintf("no token %q", idOrName))
 		return exit.NotFound
 	}
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "ERROR", err.Error())
 		return exit.Error
 	}
 	if c.JSON {

@@ -71,7 +71,7 @@ func runAgents(c *Context) int {
 	}
 	cfg, err := config.Load(c.DataDir())
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "INVALID", err.Error())
 		return exit.Invalid
 	}
 	list := []agentJSON{}

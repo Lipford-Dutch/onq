@@ -3,8 +3,6 @@
 package cli
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -74,7 +72,7 @@ func (c *Context) Secrets() (secrets.Store, int) {
 	}
 	s, warnings, err := secrets.Load(c.secretsPath(), environ)
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "ERROR", err.Error())
 		return nil, exit.Error
 	}
 	for _, w := range warnings {
@@ -91,7 +89,11 @@ func (c *Context) secretsPath() string { return filepath.Join(c.DataDir(), secre
 // positionals may be mixed.
 func (c *Context) Parse(name string, define func(*flag.FlagSet)) ([]string, error) {
 	fs := flag.NewFlagSet("onq "+name, flag.ContinueOnError)
-	fs.SetOutput(c.Env.Stderr)
+	if c.JSON || hasJSONFlag(c.Args) {
+		fs.SetOutput(io.Discard)
+	} else {
+		fs.SetOutput(c.Env.Stderr)
+	}
 	fs.Usage = func() {}
 
 	// Bind global flags to fresh zero-valued vars so flag.PrintDefaults never
@@ -119,6 +121,10 @@ func (c *Context) Parse(name string, define func(*flag.FlagSet)) ([]string, erro
 				fmt.Fprintf(c.Env.Stdout, "Usage of onq %s:\n", name)
 				fs.PrintDefaults()
 				return nil, err
+			}
+			if c.JSON || hasJSONFlag(c.Args) {
+				c.JSON = true
+				c.writeCLIError(0, "USAGE", err.Error())
 			}
 			return nil, err
 		}
@@ -172,26 +178,15 @@ func (c *Context) flagSet(name string) *flag.FlagSet {
 
 // Run dispatches args (without the program name) and returns the exit code.
 func Run(args []string, env Env) int {
-	origStderr := env.Stderr
-	var errBuf bytes.Buffer
-	captureErr := hasJSONFlag(args)
-	if captureErr {
-		env.Stderr = &errBuf
-	}
-	code := runDispatch(args, env)
-	if captureErr {
-		flushJSONStderr(origStderr, errBuf.String(), code)
-	}
-	return code
-}
-
-func runDispatch(args []string, env Env) int {
 	c := &Context{Env: env}
 	fs := c.flagSet("onq")
 	fs.SetOutput(io.Discard)
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return runHelp(c)
+		}
+		if hasJSONFlag(args) {
+			c.JSON = true
 		}
 		c.writeCLIError(0, "USAGE", fmt.Sprintf("%v; run \"onq help\" for usage", err))
 		return exit.Usage
@@ -202,6 +197,9 @@ func runDispatch(args []string, env Env) int {
 	}
 	name := rest[0]
 	c.Args = rest[1:]
+	if hasJSONFlag(c.Args) {
+		c.JSON = true
+	}
 	sp, ok := commandSpec(name)
 	if !ok {
 		c.writeCLIError(0, "USAGE", fmt.Sprintf("unknown command %q; run \"onq help\" for the commands", name))
@@ -235,51 +233,6 @@ func hasJSONFlag(args []string) bool {
 		}
 	}
 	return false
-}
-
-func flushJSONStderr(w io.Writer, raw string, code int) {
-	if w == nil || raw == "" {
-		return
-	}
-	trimmed := strings.TrimSpace(raw)
-	if code == exit.OK {
-		_, _ = io.WriteString(w, raw)
-		return
-	}
-	// If already a single JSON object (e.g. from writeCLIError or remoteErr), pass through.
-	if strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
-		_, _ = io.WriteString(w, trimmed+"\n")
-		return
-	}
-	detail := strings.TrimPrefix(trimmed, "onq: ")
-	b, err := json.Marshal(cliErrorJSON{
-		Code:   exitCodeName(code),
-		Detail: detail,
-	})
-	if err != nil {
-		_, _ = io.WriteString(w, raw)
-		return
-	}
-	_, _ = io.WriteString(w, string(b)+"\n")
-}
-
-func exitCodeName(code int) string {
-	switch code {
-	case exit.Usage:
-		return "USAGE"
-	case exit.NotFound:
-		return "NOT_FOUND"
-	case exit.Invalid:
-		return "INVALID"
-	case exit.RunFailed:
-		return "RUN_FAILED"
-	case exit.TimedOut:
-		return "TIMED_OUT"
-	case exit.Interrupted:
-		return "INTERRUPTED"
-	default:
-		return "ERROR"
-	}
 }
 
 func hasHelpFlag(args []string) bool {
