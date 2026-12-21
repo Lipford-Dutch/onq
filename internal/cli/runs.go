@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,17 +24,18 @@ func utcTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // runSummary is one run in runs --json, and the head of show --json.
 type runSummary struct {
-	ID           int64   `json:"id"`
-	Workflow     string  `json:"workflow"`
-	WorkflowHash string  `json:"workflow_hash,omitempty"`
-	Trigger      string  `json:"trigger"`
-	FiredBy      string  `json:"fired_by"` // the account that fired it in the web UI; "" otherwise
-	Status       string  `json:"status"`
-	Started      string  `json:"started"`
-	Finished     *string `json:"finished"`    // null while running
-	DurationMS   *int64  `json:"duration_ms"` // null while running
-	Error        string  `json:"error"`
-	RerunOf      *int64  `json:"rerun_of"` // null unless a rerun
+	ID           int64           `json:"id"`
+	Workflow     string          `json:"workflow"`
+	WorkflowHash string          `json:"workflow_hash,omitempty"`
+	Trigger      string          `json:"trigger"`
+	FiredBy      string          `json:"fired_by"` // the account that fired it in the web UI; "" otherwise
+	Status       string          `json:"status"`
+	CancelledBy  json.RawMessage `json:"cancelled_by,omitempty"` // a cancelled run only: who, or null when nobody is known; show only
+	Started      string          `json:"started"`
+	Finished     *string         `json:"finished"`    // null while running
+	DurationMS   *int64          `json:"duration_ms"` // null while running
+	Error        string          `json:"error"`
+	RerunOf      *int64          `json:"rerun_of"` // null unless a rerun
 }
 
 func summarize(r store.Run) runSummary {
@@ -82,7 +84,7 @@ func runRuns(c *Context) int {
 		fs.StringVar(&query, "query", "", "search workflow, error, payload, or step summary")
 		fs.StringVar(&fromRaw, "from", "", "start date/time (YYYY-MM-DD or RFC3339, inclusive)")
 		fs.StringVar(&toRaw, "to", "", "end date/time (YYYY-MM-DD inclusive of full day, or RFC3339)")
-		fs.StringVar(&status, "status", "", "filter by status (queued, running, ok, failed, skipped)")
+		fs.StringVar(&status, "status", "", "filter by status (queued, running, ok, failed, skipped, cancelled)")
 		fs.Int64Var(&before, "before", 0, "show runs with id smaller than this")
 	})
 	if err != nil || len(args) > 1 || limit < 1 || before < 0 {
@@ -90,9 +92,9 @@ func runRuns(c *Context) int {
 	}
 	if status != "" {
 		switch status {
-		case out.Queued, out.Running, out.OK, out.Failed, out.Skipped:
+		case out.Queued, out.Running, out.OK, out.Failed, out.Skipped, out.Cancelled:
 		default:
-			fmt.Fprintf(c.Env.Stderr, "onq: unknown status %q; use queued, running, ok, failed or skipped\n", status)
+			fmt.Fprintf(c.Env.Stderr, "onq: unknown status %q; use queued, running, ok, failed, skipped or cancelled\n", status)
 			return exit.Usage
 		}
 	}
@@ -153,12 +155,13 @@ func runRuns(c *Context) int {
 		return exit.OK
 	}
 	p := c.Out()
-	idw, wfw := len("RUN"), len("WORKFLOW")
+	idw, wfw, sw := len("RUN"), len("WORKFLOW"), len(out.Skipped)
 	for _, r := range runs {
 		idw = max(idw, len(strconv.FormatInt(r.ID, 10)))
 		wfw = max(wfw, len(r.Workflow))
+		sw = max(sw, len(r.Status))
 	}
-	head := fmt.Sprintf("%-7s  %*s  %-*s  %-19s  %6s  %s", "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
+	head := fmt.Sprintf("%-*s  %*s  %-*s  %-19s  %6s  %s", sw, "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
 	fmt.Fprintln(p.Writer(), head)
 	for _, r := range runs {
 		took := ""
@@ -169,7 +172,7 @@ func runRuns(c *Context) int {
 		if r.RerunOf != 0 {
 			trigger += fmt.Sprintf(", rerun of %d", r.RerunOf)
 		}
-		pad := strings.Repeat(" ", len("skipped")-len(r.Status))
+		pad := strings.Repeat(" ", sw-len(r.Status))
 		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, r.Workflow, out.Time(r.Started), took, trigger)
 	}
 	return exit.OK
@@ -246,6 +249,9 @@ func runShow(c *Context) int {
 	}
 	if c.JSON {
 		j := showJSON{runSummary: summarize(*run), WorkflowYAML: run.WorkflowYAML, Payload: run.Payload, Steps: []attemptJSON{}}
+		if run.Status == out.Cancelled {
+			j.CancelledBy = cancelledBy(run.CancelledBy)
+		}
 		for _, a := range run.Steps {
 			j.Steps = append(j.Steps, attemptJSON{
 				Name: a.Name, Kind: a.Kind, Status: a.Status, Attempt: a.Attempt, Attempts: a.Attempts, Stopped: a.Stopped,
@@ -257,7 +263,11 @@ func runShow(c *Context) int {
 	}
 	p := c.Out()
 	w := p.Writer()
-	fmt.Fprintf(w, "run %d  %s  %s\n", run.ID, run.Workflow, p.Status(run.Status))
+	by := ""
+	if run.Status == out.Cancelled && run.CancelledBy != "" {
+		by = " by " + run.CancelledBy
+	}
+	fmt.Fprintf(w, "run %d  %s  %s%s\n", run.ID, run.Workflow, p.Status(run.Status), by)
 	trigger := triggerText(*run)
 	if run.RerunOf != 0 {
 		trigger += fmt.Sprintf(", rerun of run %d", run.RerunOf)
@@ -274,32 +284,68 @@ func runShow(c *Context) int {
 	if !run.Finished.IsZero() {
 		fmt.Fprintf(w, "took     %s\n", out.Duration(run.Finished.Sub(run.Started)))
 	}
-	if run.Error != "" {
+	if run.Error != "" && run.Status != out.Cancelled {
 		fmt.Fprintf(w, "error    %s\n", oneLine(run.Error))
 	}
+
 	fmt.Fprintf(w, "payload  %s\n", brief(run.Payload))
 	if len(run.Steps) > 0 {
 		fmt.Fprintln(w)
 	}
 	width := 0
-	for _, a := range run.Steps {
+	lines := make([]stepLine, len(run.Steps))
+	for i, a := range run.Steps {
 		width = max(width, len(a.Name))
-	}
-	indent := strings.Repeat(" ", len("skipped")+2)
-	for _, a := range run.Steps {
-		line := stepLine{a.Name, a.Status, a.Attempt, a.Attempts, a.Duration, a.Error, ""}
+		lines[i] = stepLine{a.Name, a.Status, a.Attempt, a.Attempts, a.Duration, a.Error, ""}
 		if m, ok := a.Output.(map[string]any); ok && a.Stopped {
-			line.stopped = fmt.Sprint(m["reason"])
+			lines[i].stopped = fmt.Sprint(m["reason"])
 		}
-		printSteps(p, []stepLine{line}, nil, width)
+	}
+	sw := statusWidth(lines)
+	indent := strings.Repeat(" ", sw+2)
+	for i, a := range run.Steps {
+		printSteps(p, lines[i:i+1], nil, width, sw)
 		if a.Input != nil {
 			fmt.Fprintf(w, "%sinput   %s\n", indent, brief(a.Input))
 		}
 		if a.Output != nil && !a.Stopped {
 			fmt.Fprintf(w, "%soutput  %s\n", indent, brief(a.Output))
 		}
+		printItems(p, indent, a)
 	}
 	return exit.OK
+}
+
+// printItems prints one line per item of a for_each step that failed or
+// was cancelled: its index, how it ended and, with a retry, its attempts.
+func printItems(p *out.Printer, indent string, a store.Attempt) {
+	o, _ := a.Output.(map[string]any)
+	results, _ := o["results"].([]any)
+	failed, ok := o["failed_index"].(int64)
+	if !ok || results == nil {
+		return
+	}
+	tries, _ := o["attempts"].([]any)
+	statuses, _ := o["statuses"].([]any)
+	iw := len(strconv.Itoa(len(results) - 1))
+	for i, r := range results {
+		word := out.OK
+		switch {
+		case i < len(statuses):
+			word = fmt.Sprint(statuses[i])
+		case int64(i) == failed:
+			word = a.Status
+		case r == nil:
+			word = "not reached"
+		}
+		line := fmt.Sprintf("%sitem %*d  %s", indent, iw, i, p.Status(word))
+		if i < len(tries) {
+			if n, _ := tries[i].(int64); n > 0 {
+				line += strings.Repeat(" ", max(len("not reached")-len(word), 0)) + fmt.Sprintf("  attempt %d", n)
+			}
+		}
+		fmt.Fprintln(p.Writer(), line)
+	}
 }
 
 // brief is v as one line of JSON, cut to fit a terminal line.
@@ -314,4 +360,14 @@ func brief(v any) string {
 		s = string(r[:max]) + "…"
 	}
 	return s
+}
+
+// cancelledBy is a cancelled run's cancelled_by as JSON: the name, or null
+// when nobody is known.
+func cancelledBy(by string) json.RawMessage {
+	if by == "" {
+		return json.RawMessage("null")
+	}
+	b, _ := json.Marshal(by)
+	return b
 }

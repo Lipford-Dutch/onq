@@ -341,7 +341,7 @@ func (c *Context) remoteRun(rc *remoteClient, slug string, payload any, wait boo
 			fmt.Fprintf(c.Env.Stdout, "run %s #%d: %s\n", slug, outRes.RunID, outRes.Status)
 		}
 	}
-	if outRes.Status == "failed" {
+	if outRes.Status == "failed" || outRes.Status == "cancelled" {
 		return exit.RunFailed
 	}
 	return exit.OK
@@ -492,7 +492,7 @@ func (c *Context) remoteRerun(rc *remoteClient, id string, body map[string]any) 
 	if !c.JSON {
 		fmt.Fprintf(c.Env.Stdout, "rerun %s #%d: %s\n", outRes.Workflow, outRes.RunID, outRes.Status)
 	}
-	if outRes.Status == "failed" {
+	if outRes.Status == "failed" || outRes.Status == "cancelled" {
 		return exit.RunFailed
 	}
 	return exit.OK

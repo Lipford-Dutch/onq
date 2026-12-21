@@ -4,7 +4,9 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -70,19 +72,44 @@ type Result struct {
 	Workflow     string
 	WorkflowHash string // SHA-256 hex digest of the workflow YAML at run time
 	WorkflowYAML string // raw workflow YAML template at run time
-	Status       string // out.Running, out.OK, out.Failed or out.Skipped
+	Status       string // out.Running, out.OK, out.Failed, out.Cancelled or out.Skipped
 	Payload      any
 	Started      time.Time
 	Finished     time.Time
 	Steps        []StepResult // the steps that were reached, in order
 	Error        string       // why the run failed, from the step that failed
+	CancelledBy  string       // who cancelled it, when Status is out.Cancelled
+}
+
+// Cancelled is the cause a run's context is cancelled with when a person
+// or a token stops the run: the run ends cancelled, not failed, and runs no
+// on_failure steps. A run stopped any other way (serve shutting down, a
+// signal) is failed.
+type Cancelled struct {
+	By string // keith, token:ci; "" when nobody is known
+}
+
+func (c Cancelled) Error() string {
+	if c.By == "" {
+		return "cancelled"
+	}
+	return "cancelled by " + c.By
+}
+
+// CancelCause is the Cancelled ctx was stopped with, if it was.
+func CancelCause(ctx context.Context) (Cancelled, bool) {
+	var c Cancelled
+	if ctx.Err() == nil {
+		return c, false
+	}
+	return c, errors.As(context.Cause(ctx), &c)
 }
 
 // StepResult is one attempt of one step.
 type StepResult struct {
 	Name     string
 	Kind     string
-	Status   string // out.OK, out.Failed or out.Skipped
+	Status   string // out.OK, out.Failed, out.Cancelled or out.Skipped
 	Attempt  int    // 1 for the first try; 0 when skipped
 	Attempts int    // the most tries the step may have; 0 when skipped
 	Input    any    // the resolved config; nil when skipped or unresolved
@@ -94,9 +121,10 @@ type StepResult struct {
 }
 
 // Run runs wf with payload as trigger and returns the result. A run is
-// failed when a step fails, skipped when no step did any work (every step
-// was skipped by its if, or a stop step ended the run before any other step
-// ran), and ok otherwise.
+// cancelled when ctx was cancelled with a Cancelled cause, failed when a
+// step fails, skipped when no step did any work (every step was skipped by
+// its if, or a stop step ended the run before any other step ran), and ok
+// otherwise.
 func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) *Result {
 	clock := opts.Clock
 	if clock == nil {
@@ -130,6 +158,8 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		switch res.Status {
 		case out.Failed:
 			event.Type = "run.failed"
+		case out.Cancelled:
+			event.Type, event.FailedStep = "run.cancelled", ""
 		case out.OK:
 			event.Type = "run.succeeded"
 		default:
@@ -176,7 +206,11 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 			rec.StepFinished(res, sr)
 			continue
 		}
-		sr := runStep(ctx, st, vars, clock, onStart, func(sr StepResult) {
+		var prev *forEachPrior
+		if st.Name == opts.FromStep && i < len(opts.Prior) {
+			prev = forEachPriorOf(st, opts.Prior[i])
+		}
+		sr := runStep(ctx, st, vars, clock, onStart, prev, func(sr StepResult) {
 			res.Steps = append(res.Steps, sr)
 			rec.StepFinished(res, sr)
 		})
@@ -188,7 +222,7 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		} else {
 			vars.StepRan[st.Name] = false
 		}
-		if sr.Status == out.Failed {
+		if sr.Status == out.Failed || sr.Status == out.Cancelled {
 			failed = true
 			failedStep = sr.Name
 			event.FailedStep = sr.Name
@@ -202,14 +236,20 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 			worked = true
 		}
 	}
-	if failed && len(wf.OnFailure) > 0 {
+	cancel, cancelled := CancelCause(ctx)
+	cancelled = cancelled && failed
+	if cancelled {
+		// A cancel is not a failure: no on_failure, and the run says who.
+		res.Error, res.CancelledBy = cancel.Error(), cancel.By
+	}
+	if failed && !cancelled && len(wf.OnFailure) > 0 {
 		// Run on_failure steps once (never recursively) with a non-cancelled
 		// context so cleanup/notification runs even after cancellation or timeout.
 		vars.RunError = res.Error
 		vars.RunFailedStep = failedStep
 		fctx := context.WithoutCancel(ctx)
 		for _, st := range wf.OnFailure {
-			sr := runStep(fctx, st, vars, clock, onStart, func(sr StepResult) {
+			sr := runStep(fctx, st, vars, clock, onStart, nil, func(sr StepResult) {
 				res.Steps = append(res.Steps, sr)
 				rec.StepFinished(res, sr)
 			})
@@ -227,6 +267,8 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		}
 	}
 	switch {
+	case cancelled:
+		res.Status = out.Cancelled
 	case failed:
 		res.Status = out.Failed
 	case worked:
@@ -278,7 +320,7 @@ func RunOnFailure(ctx context.Context, wf *workflow.Workflow, res *Result, opts 
 		}
 	}
 	for _, st := range wf.OnFailure {
-		sr := runStep(fctx, st, vars, clock, onStart, func(sr StepResult) {
+		sr := runStep(fctx, st, vars, clock, onStart, nil, func(sr StepResult) {
 			res.Steps = append(res.Steps, sr)
 			rec.StepFinished(res, sr)
 		})
@@ -294,13 +336,16 @@ func RunOnFailure(ctx context.Context, wf *workflow.Workflow, res *Result, opts 
 // runStep evaluates the step's if, resolves its config and runs it, again
 // after a wait while it fails and its retry allows. emit is called once per
 // attempt, or once for a skipped step; runStep returns the last attempt.
-func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock Clock, onStart, emit func(StepResult)) StepResult {
+// prev, when not nil, holds a for_each step's items that finished in the
+// run being resumed.
+func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock Clock, onStart func(StepResult), prev *forEachPrior, emit func(StepResult)) StepResult {
 	attempts := 1
 	if st.Retry != nil {
 		attempts = st.Retry.Attempts
 	}
 	sr := StepResult{Name: st.Name, Kind: st.Kind, Started: clock.Now()}
 	finish := func(status string, err error) StepResult {
+		status, err = asCancel(ctx, status, err)
 		sr.Status = status
 		if err != nil {
 			sr.Error = err.Error()
@@ -334,7 +379,7 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 		return finish(out.Failed, fmt.Errorf("unknown step kind %q", st.Kind))
 	}
 	if st.ForEach != nil {
-		return runForEachStep(ctx, st, kind, vars, attempts, clock, sr, onStart, emit)
+		return runForEachStep(ctx, st, kind, vars, attempts, clock, sr, onStart, prev, emit)
 	}
 	in, err := workflow.Resolve(ctx, st.Config, vars)
 	if err != nil {
@@ -375,9 +420,58 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 	}
 }
 
+// forEachPrior is what a for_each step did in the run being resumed: its
+// items and the results of those that finished, null for the rest.
+type forEachPrior struct {
+	items   any
+	results []any
+}
+
+// forEachPriorOf reads a failed or cancelled for_each step's stored output.
+// It returns nil for any other step.
+func forEachPriorOf(st *workflow.Step, p StepResult) *forEachPrior {
+	if st.ForEach == nil || p.Name != st.Name || p.Kind != st.Kind || (p.Status != out.Failed && p.Status != out.Cancelled) {
+		return nil
+	}
+	o, _ := p.Output.(map[string]any)
+	in, _ := p.Input.(map[string]any)
+	results, ok := o["results"].([]any)
+	if _, failed := o["failed_index"]; !ok || !failed || in == nil {
+		return nil
+	}
+	return &forEachPrior{items: in["for_each"], results: results}
+}
+
+// reuse is the results to keep for items, or nil when the items are not
+// the ones the earlier run had.
+func (p *forEachPrior) reuse(items []any) []any {
+	if p == nil || len(p.results) != len(items) {
+		return nil
+	}
+	a, err1 := json.Marshal(p.items)
+	b, err2 := json.Marshal(items)
+	if err1 != nil || err2 != nil || !bytes.Equal(a, b) {
+		return nil
+	}
+	return p.results
+}
+
+// asCancel turns a failure into a cancel when a person or a token
+// stopped the run.
+func asCancel(ctx context.Context, status string, err error) (string, error) {
+	if status == out.Failed {
+		if c, ok := CancelCause(ctx); ok {
+			return out.Cancelled, c
+		}
+	}
+	return status, err
+}
+
 // runForEachStep resolves st.ForEach to a bounded list and runs kind once per
 // item, sequentially or with bounded concurrency (st.MaxParallel), preserving
-// input order in the output's results list.
+// input order in the output's results list. When an item fails, the output
+// keeps the results of the items that finished, null for the others, and
+// failed_index; prev's finished items are not run again.
 func runForEachStep(
 	ctx context.Context,
 	st *workflow.Step,
@@ -386,9 +480,12 @@ func runForEachStep(
 	attempts int,
 	clock Clock,
 	sr StepResult,
-	onStart, emit func(StepResult),
+	onStart func(StepResult),
+	prev *forEachPrior,
+	emit func(StepResult),
 ) StepResult {
 	finish := func(status string, err error) StepResult {
+		status, err = asCancel(ctx, status, err)
 		sr.Status = status
 		if err != nil {
 			sr.Error = err.Error()
@@ -436,21 +533,65 @@ func runForEachStep(
 		return finish(out.OK, nil)
 	}
 	results := make([]any, len(items))
+	done := make([]bool, len(items))
+	for i, r := range prev.reuse(items) {
+		results[i], done[i] = r, r != nil
+	}
+	// tries is how many attempts each item took in this run: 0 for one
+	// reused or not reached. Kept only when the step has a retry.
+	tries := make([]int64, len(items))
+	// statuses is how each item ended, kept when the step fails: ok, failed
+	// (it ran and did not finish), cancelled, or not reached.
+	statuses := make([]string, len(items))
+	for i := range statuses {
+		statuses[i] = "not reached"
+		if done[i] {
+			statuses[i] = out.OK
+		}
+	}
+	output := func(failedIndex int) any {
+		o := map[string]any{"results": results, "count": int64(len(items))}
+		if failedIndex >= 0 {
+			o["failed_index"] = int64(failedIndex)
+			_, byPerson := CancelCause(ctx)
+			st := make([]any, len(statuses))
+			for i, s := range statuses {
+				if s == out.Failed && byPerson {
+					s = out.Cancelled
+				}
+				st[i] = s
+			}
+			o["statuses"] = st
+		}
+		if st.Retry != nil {
+			a := make([]any, len(tries))
+			for i, n := range tries {
+				a[i] = n
+			}
+			o["attempts"] = a
+		}
+		return o
+	}
 	if maxParallel == 1 {
 		for i, item := range items {
+			if done[i] {
+				continue
+			}
 			if err := ctx.Err(); err != nil {
+				statuses[i] = out.Failed
+				sr.Output = output(i)
 				return finish(out.Failed, fmt.Errorf("item %d: the run was stopped: %v", i, err))
 			}
-			outVal, err := runForEachItem(ctx, st, kind, vars, item, i, attempts, timeout, clock)
+			outVal, n, err := runForEachItem(ctx, st, kind, vars, item, i, attempts, timeout, clock)
+			tries[i] = int64(n)
 			if err != nil {
+				statuses[i] = out.Failed
+				sr.Output = output(i)
 				return finish(out.Failed, fmt.Errorf("item %d: %w", i, err))
 			}
-			results[i] = outVal
+			results[i], statuses[i] = outVal, out.OK
 		}
-		sr.Output = map[string]any{
-			"results": results,
-			"count":   int64(len(items)),
-		}
+		sr.Output = output(-1)
 		return finish(out.OK, nil)
 	}
 
@@ -477,8 +618,13 @@ func runForEachStep(
 				if i >= len(items) {
 					return
 				}
-				outVal, err := runForEachItem(gctx, st, kind, vars, items[i], i, attempts, timeout, clock)
+				if done[i] {
+					continue
+				}
+				outVal, n, err := runForEachItem(gctx, st, kind, vars, items[i], i, attempts, timeout, clock)
+				tries[i] = int64(n)
 				if err != nil {
+					statuses[i] = out.Failed
 					errMu.Lock()
 					if firstErr == nil {
 						firstErr = err
@@ -488,24 +634,35 @@ func runForEachStep(
 					cancel()
 					return
 				}
-				results[i] = outVal
+				results[i], statuses[i] = outVal, out.OK
 			}
 		}()
 	}
 	wg.Wait()
 	if firstErr != nil {
+		sr.Output = output(firstErrIdx)
 		return finish(out.Failed, fmt.Errorf("item %d: %w", firstErrIdx, firstErr))
 	}
 	if err := ctx.Err(); err != nil {
+		sr.Output = output(firstNull(results))
 		return finish(out.Failed, fmt.Errorf("the run was stopped: %v", err))
 	}
-	sr.Output = map[string]any{
-		"results": results,
-		"count":   int64(len(items)),
-	}
+	sr.Output = output(-1)
 	return finish(out.OK, nil)
 }
 
+// firstNull is the index of the first item without a result.
+func firstNull(results []any) int {
+	for i, r := range results {
+		if r == nil {
+			return i
+		}
+	}
+	return 0
+}
+
+// runForEachItem runs one item, again while it fails and the retry allows,
+// and returns its output and how many attempts it took.
 func runForEachItem(
 	ctx context.Context,
 	st *workflow.Step,
@@ -516,30 +673,30 @@ func runForEachItem(
 	attempts int,
 	timeout time.Duration,
 	clock Clock,
-) (any, error) {
+) (any, int, error) {
 	itemVars := vars
 	itemVars.Item = item
 	itemVars.Index = int64(index)
 	in, err := workflow.Resolve(ctx, st.Config, itemVars)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for n := 1; ; n++ {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("the run was stopped: %v", err)
+			return nil, n - 1, fmt.Errorf("the run was stopped: %v", err)
 		}
 		output, err := runAttempt(ctx, kind, in, timeout)
 		if errors.Is(err, steps.ErrStop) {
-			return nil, errors.New("stop is not allowed inside for_each")
+			return nil, n, errors.New("stop is not allowed inside for_each")
 		}
 		if err == nil {
-			return output, nil
+			return output, n, nil
 		}
 		if n >= attempts || ctx.Err() != nil {
-			return nil, err
+			return nil, n, err
 		}
 		if err := clock.Sleep(ctx, st.Retry.Wait(n)); err != nil {
-			return nil, err
+			return nil, n, err
 		}
 	}
 }

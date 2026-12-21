@@ -135,9 +135,13 @@ see Secrets below and `examples/forward-webhook.yaml`.
 ### Outbound connections
 
 By default, workflows can call local services, including Ollama on loopback
-and hosts on a private LAN or Tailscale. OnQ blocks four cloud service
-addresses by default even on those networks: `169.254.169.254`, `fd00:ec2::254`,
-`100.100.100.200` and `168.63.129.16`.
+and hosts on a private LAN or Tailscale. OnQ blocks cloud metadata and
+credential services by default even on those networks: all of link-local
+(`169.254.0.0/16`, which holds `169.254.169.254` and the ECS credentials
+address `169.254.170.2`, and `fe80::/10`), `fd00:ec2::254`,
+`100.100.100.200` and `168.63.129.16`. An IPv6 address that carries an IPv4
+one, NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`), must pass every rule for
+the IPv4 address too, as if that were dialed.
 
 To restrict private access, add this to `config.yaml` and restart `onq serve`.
 This example permits the LAN except for its gateway.
@@ -151,8 +155,10 @@ network:
   deny_cidrs: [192.168.1.1/32]
 ```
 
-- `block_metadata` defaults to `true` and takes priority over every exception.
-  Setting it to `false` leaves the other rules in effect.
+- `block_metadata` defaults to `true` and takes priority over every exception,
+  `allow_cidrs` included. Setting it to `false` leaves the other rules in
+  effect; to reach a link-local device, set it to `false` and list the
+  metadata addresses in `deny_cidrs`.
 - `deny_cidrs` blocks matching addresses even if `allow_cidrs` includes them.
   Both lists accept IPv4 and IPv6 prefixes. An invalid prefix stops config loading.
 - `allow_private` defaults to `true`. With `false`, only public unicast
@@ -178,7 +184,7 @@ Like the REST API, an open loopback server also accepts direct local requests
 without a token. The Prometheus text response contains aggregate values only.
 
 - `onq_runs_total` counts runs completed by this server since startup by
-  status (`ok`, `failed`, `skipped`). Pruning history leaves these counts intact.
+  status (`ok`, `failed`, `cancelled`, `skipped`). Pruning history leaves these counts intact.
 - `onq_runs_in_progress`, `onq_workflows_loaded`, `onq_workflows_invalid`
   and `onq_poll_errors` show current counts. A workflow with an invalid edit
   can still run its last valid version and count toward both workflow gauges.
@@ -256,9 +262,11 @@ by its base64 key material. Add targets to `config.yaml` and restart serve.
     notifications:
       - url: https://example.org/onq
         secret_ref: lifecycle_key
-        events: [run.failed, run.succeeded, run.started]
+        events: [run.failed, run.succeeded, run.started, run.cancelled]
 
-Omit `events` for failures only. Each JSON POST includes `type`, `workflow`,
+Omit `events` for failures only. A run a person or a token cancels sends
+`run.cancelled`, never `run.failed`, so it pages nobody unless a target
+lists `run.cancelled`; its error says who, like `cancelled by keith`. Each JSON POST includes `type`, `workflow`,
 `run_id`, `status` and `started`. Completed runs include `finished`. Failures
 include a redacted error summary and the failed step when known. Trigger
 payloads and step inputs and outputs stay out of the message.
@@ -335,9 +343,15 @@ time=... event=listening addr=127.0.0.1:8377 version=0.1.0 workflows=2 invalid=0
 `mcp_token` is read at start, like `web_password` (restart `onq serve` after
 changing it). Without `mcp_token`, `/mcp` returns `404` and the log says
 `mcp=off`. Like `/hooks/`, `/mcp` is outside the web UI login and form
-checks; wrong tokens are slowed by client address with the same policy as
-`web_password` (honoring `trust_proxy`), and runs it starts are recorded with
-the trigger `mcp`. If you expose `/mcp` behind a reverse proxy or tunnel, set
+checks; wrong tokens are slowed by client address (honoring `trust_proxy`):
+after 5 wrong tokens from one address, each try from it waits a second, then
+longer, up to 5 minutes. A right token does not clear that count, so one
+client's valid token cannot wipe the wrong ones another sent. A right
+scoped token (`onq_tk_...`, see Tokens below) is never slowed: it is random
+and long, so there is nothing to guess. The legacy `mcp_token`, which you
+chose, goes through the count even when right, so a client using it can be
+slowed by wrong tokens sent from its own address. Runs `/mcp` starts are
+recorded with the trigger `mcp`. If you expose `/mcp` behind a reverse proxy or tunnel, set
 `trust_proxy: true` in `config.yaml`: without it, requests arriving on
 `127.0.0.1` with a non-localhost `Host` header are refused with `403` (invalid
 Host).
@@ -362,6 +376,41 @@ bearer_token_env_var = "ONQ_MCP_TOKEN"
 ```
 
 See [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the tool list.
+
+### Tokens
+
+Scoped tokens let a script, a CI job or an agent use `/api/v1` and `/mcp`
+without the one `mcp_token`. They live in `tokens.yaml` in the data folder,
+each stored only as a hash; `onq serve` notices a change at once. Make one on
+the machine, or as an admin on the web UI's Tokens page or with
+`POST /api/v1/tokens`:
+
+```text
+$ onq tokens create ci --scopes read,run --workflows deploy,build --expires 30d
+```
+
+The token is shown once. Send it as `Authorization: Bearer <token>`.
+
+- **Scopes.** `read` sees workflows, runs and events. `run` also starts runs,
+  re-runs and cancels them. `edit` also writes, pauses and deletes
+  workflows. `admin` can do everything, including making and revoking
+  tokens.
+- **`--workflows`** limits what a `read` or `run` token sees and starts to
+  the workflows named: other workflows and their runs and events are not
+  listed, and asking for one by name or run id is answered as if it did not
+  exist. It is not a secrecy boundary for an `edit` token: an `edit` token
+  can change its workflows to read any secret by name and run any command,
+  so treat it like an editor's account. An `admin` token cannot be limited
+  (it can make an unlimited token), so `--workflows` with `admin` is
+  refused. A `tokens.yaml` from before this rule that gives an admin token a
+  list still loads; the token is listed as allowed `all` workflows and
+  `serve` logs `event=token-workflows-ignored` naming it at start.
+- **Revoking** (`onq tokens revoke <name>`) takes effect at once, also for an
+  event stream (`GET /api/v1/events` as `text/event-stream`) the token has
+  open: the stream ends. So does a change to the token's scopes or
+  workflows, or its expiry.
+- Wrong tokens are slowed as on `/mcp` (above); a right scoped token is
+  never slowed.
 
 ## Connect an agent
 
@@ -502,9 +551,14 @@ $ onq serve --listen 0.0.0.0:8377
 time=... event=listening addr=[::]:8377 version=0.3.0 workflows=2 invalid=0 web=accounts
 ```
 
-A login lasts 30 days, until Log out, or until `serve` restarts. After 5
-wrong passwords from one address, each try waits a second, then longer, up
-to 5 minutes. Only four passwords are checked at a time, so a flood of
+A login lasts 30 days, until Log out, or until `serve` restarts. Wrong
+passwords are counted for each name from each address: after 5 wrong
+passwords for one name, the next try for that name waits a second, then
+longer, up to 5 minutes. After 20 wrong passwords from one address for any
+names, every try from it waits the same way. A right password clears only
+its own name's count from that address, never another name's and never the
+address's, which empties an hour after its last wrong password. An IPv6
+address counts by its /64, the block one client usually holds. Only four passwords are checked at a time, so a flood of
 logins cannot slow the workflows down; a login that finds them all busy
 for 5 seconds is asked to try again.
 

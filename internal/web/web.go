@@ -68,7 +68,7 @@ type Runner interface {
 // Canceller is an optional interface a Runner may implement to cancel a
 // running or queued run by id.
 type Canceller interface {
-	Cancel(runID int64) bool
+	Cancel(runID int64, by string) bool
 }
 
 // Accounts are the logins in users.yaml. *users.Live satisfies it.

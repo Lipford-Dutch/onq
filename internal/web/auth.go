@@ -327,9 +327,15 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr := s.clientAddr(r)
+	// Wrong passwords count per account name from this address, and for
+	// the address as a whole; with no accounts the name is "".
+	name := ""
+	if s.accounts().Len() > 0 {
+		name = r.PostFormValue("name")
+	}
 	// An address already told to wait takes no slot from the others.
 	done := func() {}
-	if s.accounts().Len() > 0 && s.lockout.Wait(addr, s.Now()) == 0 {
+	if s.accounts().Len() > 0 && s.lockout.WaitFor(addr, name, s.Now()) == 0 {
 		done = s.startCheck(r.Context())
 		if done == nil {
 			w.Header().Set("Retry-After", "5")
@@ -339,7 +345,7 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 		defer done()
 	}
 	now := s.Now()
-	wait, finish := s.lockout.Reserve(addr, now)
+	wait, finish := s.lockout.ReserveFor(addr, name, now)
 	if wait > 0 {
 		done()
 		secs := int(wait.Round(time.Second) / time.Second)
@@ -349,7 +355,7 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 	}
 	var account, st string
 	if set := s.accounts(); set.Len() > 0 {
-		a, ok := set.Verify(r.PostFormValue("name"), r.PostFormValue("password"))
+		a, ok := set.Verify(name, r.PostFormValue("password"))
 		done() // before the answer, which a slow browser may take its time to read
 		if !ok {
 			finish(false)
@@ -394,10 +400,36 @@ func (s *server) logOut(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-// localPath keeps a redirect target on this site: a path, never //host.
+// localPath keeps a redirect target on this site: a path that starts with
+// one "/", with no scheme or host, and no backslash or control byte, also
+// once percent-decoded (a browser drops a tab or a newline, so "/<TAB>/host"
+// would leave the site). Anything else is "/".
 func localPath(p string) string {
-	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, `/\`) {
+	if !isLocalPath(p) {
 		return "/"
 	}
 	return p
+}
+
+func isLocalPath(p string) bool {
+	u, err := url.Parse(p)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" {
+		return false
+	}
+	for range 3 {
+		if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.IndexFunc(p, func(c rune) bool {
+			return c < 0x20 || c == 0x7f || c == '\\'
+		}) >= 0 {
+			return false
+		}
+		d, err := url.PathUnescape(p)
+		if err != nil {
+			return false
+		}
+		if d == p {
+			return true
+		}
+		p = d
+	}
+	return false
 }

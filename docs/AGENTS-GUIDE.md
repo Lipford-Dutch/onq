@@ -44,11 +44,11 @@ a data folder (`onq init <dir>`, then `export ONQ_DATA=<dir>`). Add
 | 1 | error (a file or the data folder cannot be read or written) | stderr |
 | 2 | usage (wrong flag or arguments) | stderr |
 | 3 | not found (workflow, run or MCP server) | stderr |
-| 4 | validation failed | `errors` in `validate --json` |
-| 5 | the run failed | `status` and `error` in the run |
+| 4 | validation failed, or a rerun refused (`rerun --check` too) | `errors` in `validate --json`; stderr |
+| 5 | the run failed or was cancelled | `status` and `error` in the run |
 
-A run that ends `skipped` exits 0. A failed `run --json` still prints the
-run on standard output.
+A run that ends `skipped` exits 0. A failed or cancelled `run --json` still
+prints the run on standard output.
 
 ## What you will read
 
@@ -63,8 +63,16 @@ no one line. A message often names the fix: `unknown key "jsn" (did you
 mean "json"?)`. With `--online` it also asks MCP servers.
 
 `onq run <slug> --json` and `onq show <id> --json`: a run with its steps.
-Times are UTC; `duration_ms` is a number. Statuses are `running`, `ok`,
-`failed` and `skipped`.
+Times are UTC; `duration_ms` is a number. Statuses are `queued` (waiting
+for its turn), `running`, `ok`, `failed`, `cancelled` (a person or a token
+stopped it; `show --json` adds `cancelled_by`, like `"keith"` or
+`"token:ci"`, or `null` when nobody is known) and `skipped`. A failed or
+cancelled `for_each` step's `output` is
+`{count, results, failed_index, statuses}`, `null` in `results` for each
+item that did not finish and each item's end in `statuses` (`ok`,
+`failed`, `cancelled`, `not reached`); a rerun runs only the `null` ones. Before a rerun,
+`onq rerun <id> --check` says what it would reuse, or why it would be
+refused.
 
 ```json
 {"id":10,"rerun_of":null,"workflow":"f","status":"failed","error":"step \"boom\": exit code 3: oops","started":"2026-11-30T11:57:51Z","duration_ms":23,"payload":{},
@@ -213,3 +221,5 @@ args = ["--data", "/path/to/onq-data", "mcp", "serve"]
 ```
 
 Tools: `list_workflows`, `read_workflow`, `validate_workflow`, `write_workflow`, `delete_workflow`, `run_workflow`, `list_runs`, `read_run`, `rerun` (redacted JSON; fixable mistakes return tool errors). `write_workflow` validates before atomically replacing `<slug>.yaml` (optional `expected_hash` prevents clobbering); `delete_workflow` keeps history. On `serve`, both reload before returning, runs record trigger `mcp`, and `/mcp` behind a proxy or tunnel needs `trust_proxy: true` (else 403 invalid Host).
+
+A token limited to some workflows (`onq tokens create <name> --workflows a,b`) sees only those: `list_runs` and `GET /api/v1/runs` and `/events` list only their runs and events, and a run or workflow outside the list answers "not found", as one that does not exist. The list limits a `read` or `run` token; an `edit` token can rewrite its workflows to read any secret, so the list does not keep secrets from it, and an `admin` token cannot have one. A revoked or changed token's open event stream ends.

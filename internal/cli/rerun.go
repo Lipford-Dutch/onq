@@ -4,10 +4,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/steps"
+	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -16,14 +20,15 @@ func init() { Register("rerun", runRerun) }
 // runRerun uses the stored, redacted payload unless a replacement is supplied.
 func runRerun(c *Context) int {
 	var from, file string
-	var all bool
+	var all, check bool
 	args, err := c.Parse("rerun", func(fs *flag.FlagSet) {
 		fs.StringVar(&from, "from", "", "first step to execute")
 		fs.StringVar(&file, "payload", "", "replacement JSON payload file")
 		fs.BoolVar(&all, "all", false, "execute all steps")
+		fs.BoolVar(&check, "check", false, "print what the rerun would reuse and where it starts; start nothing")
 	})
 	if err != nil || len(args) != 1 || (from != "" && all) {
-		return usage(c, "rerun <run-id> [--from <step> | --all] [--payload <file>] [--json]")
+		return usage(c, "rerun <run-id> [--from <step> | --all] [--payload <file>] [--check] [--json]")
 	}
 	body := map[string]any{"from_step": from, "all": all}
 	if file != "" {
@@ -42,6 +47,10 @@ func runRerun(c *Context) int {
 	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
 		return code
 	} else if isRemote {
+		if check {
+			fmt.Fprintln(c.Env.Stderr, "onq: rerun --check reads the local history; it does not work with --url, ONQ_URL or --profile")
+			return exit.Usage
+		}
 		return c.remoteRerun(rc, args[0], body)
 	}
 	old, code := c.getRun(args[0])
@@ -65,8 +74,12 @@ func runRerun(c *Context) int {
 	}
 	meta := old.Rerun(from, all)
 	meta.Trigger = "manual"
-	if err := engine.ValidateResume(wf, meta.FromStep, meta.Prior); err != nil {
-		fmt.Fprintln(c.Env.Stderr, err)
+	err = engine.ValidateResume(wf, meta.FromStep, meta.Prior)
+	if check {
+		return printPlan(c, old.ID, wf, meta, err)
+	}
+	if err != nil {
+		fmt.Fprintln(c.Env.Stderr, engine.ForRun(err.Error(), old.ID))
 		return exit.Invalid
 	}
 	if file != "" {
@@ -75,4 +88,69 @@ func runRerun(c *Context) int {
 		fmt.Fprintf(c.Env.Stdout, "rerun of run %d with its stored payload; secret values in it were stored redacted and stay so\n", old.ID)
 	}
 	return c.fire(wf, old.Payload, sec, meta)
+}
+
+// planJSON is rerun --check --json.
+type planJSON struct {
+	RunID       int64    `json:"run_id"`
+	FromStep    string   `json:"from_step"`    // "" when every step runs
+	Reused      []string `json:"reused"`       // steps whose stored output is passed on
+	ReusedItems []int    `json:"reused_items"` // items of from_step (a for_each) not run again
+	Refused     string   `json:"refused"`      // why the rerun would not start; "" when it would
+}
+
+// printPlan prints what a rerun would do and starts nothing: exit 0 when
+// it would start, 4 when it would be refused.
+func printPlan(c *Context, id int64, wf *workflow.Workflow, meta store.Meta, refused error) int {
+	plan := planJSON{RunID: id, FromStep: meta.FromStep, Reused: []string{}, ReusedItems: []int{}}
+	if refused != nil {
+		plan.Refused = engine.ForRun(refused.Error(), id)
+	}
+	for _, p := range meta.Prior {
+		if p.Name == meta.FromStep {
+			o, _ := p.Output.(map[string]any)
+			results, _ := o["results"].([]any)
+			for i, r := range results {
+				if r != nil {
+					plan.ReusedItems = append(plan.ReusedItems, i)
+				}
+			}
+			break
+		}
+		if p.Status != out.Skipped {
+			plan.Reused = append(plan.Reused, p.Name)
+		}
+	}
+	if meta.FromStep == "" {
+		plan.Reused = []string{}
+	}
+	code := exit.OK
+	if refused != nil {
+		code = exit.Invalid
+	}
+	if c.JSON {
+		c.writeJSON(plan)
+		return code
+	}
+	w := c.Env.Stdout
+	switch {
+	case meta.FromStep == "":
+		fmt.Fprintf(w, "rerun of run %d runs every step of %s\n", id, wf.Slug)
+	default:
+		fmt.Fprintf(w, "rerun of run %d starts at step %s\n", id, meta.FromStep)
+		if len(plan.Reused) > 0 {
+			fmt.Fprintf(w, "reuses the stored output of %s\n", strings.Join(plan.Reused, ", "))
+		}
+		if len(plan.ReusedItems) > 0 {
+			idx := make([]string, len(plan.ReusedItems))
+			for i, n := range plan.ReusedItems {
+				idx[i] = strconv.Itoa(n)
+			}
+			fmt.Fprintf(w, "keeps items %s of %s and runs the others\n", strings.Join(idx, ", "), meta.FromStep)
+		}
+	}
+	if refused != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: %s\n", plan.Refused)
+	}
+	return code
 }

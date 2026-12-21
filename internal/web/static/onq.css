@@ -261,6 +261,7 @@ code { font-size: 12px; line-height: 16px; }
 .status--ok { color: var(--ok); background: var(--ok-surface); border-color: var(--ok-border); text-transform: uppercase; }
 .status--failed { color: var(--failed); background: var(--failed-surface); border-color: var(--failed-border); }
 .status--skipped { color: var(--skipped); background: var(--skipped-surface); border-color: var(--skipped-border); }
+.status--cancelled { color: var(--skipped); background: var(--skipped-surface); border-color: var(--skipped-border); }
 .status--reused, .status--paused { color: var(--ink-muted); background: var(--surface-200); border-color: var(--line-strong); }
 
 /* Tables of workflows and runs. */
@@ -294,12 +295,14 @@ code { font-size: 12px; line-height: 16px; }
 .chain__step--ok .chain__marker { border-color: var(--ok); background: var(--ok); color: var(--surface-100); }
 .chain__step--failed .chain__marker { border-color: var(--failed); background: var(--failed); color: var(--surface-100); }
 .chain__step--skipped .chain__marker { border-style: dashed; color: var(--ink-muted); }
+.chain__step--cancelled .chain__marker { border-color: var(--ink-muted); background: var(--skipped-surface); color: var(--ink-muted); border-radius: 0; }
 .chain--small .chain__marker { width: 12px; height: 12px; border-radius: var(--radius-sm); }
 .chain--small .chain__marker .icon { display: none; }
 .chain--small .chain__step--ok .chain__marker { border-radius: 50%; }
 .chain--small .chain__step--failed .chain__marker { border-radius: 1px; transform: rotate(45deg) scale(0.82); }
 .chain--small .chain__step--running .chain__marker { border-radius: 50%; border-style: double; border-width: 3px; }
 .chain--small .chain__step--queued .chain__marker { border-radius: 50%; border-style: dotted; }
+.chain--small .chain__step--cancelled .chain__marker { border-radius: 0; background: var(--ink-muted); }
 .chain--small .chain__step + .chain__step::before { width: var(--space-2); }
 
 /* A run's steps, one under the other, each with what went in and out. */

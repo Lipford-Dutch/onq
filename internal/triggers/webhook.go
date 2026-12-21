@@ -111,6 +111,13 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	wf := s.hooks[r.URL.Path]
 	s.mu.RUnlock()
+	if wf == nil && s.ctx.Err() != nil {
+		// serve is stopping and has let go of its webhook paths: a sender
+		// should try again, not drop the delivery.
+		w.Header().Set("Retry-After", retryAfter)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "onq is stopping; try again later"})
+		return
+	}
 	if wf == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no workflow listens on " + r.URL.Path})
 		return
@@ -221,6 +228,7 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, ErrStopping) {
+			w.Header().Set("Retry-After", retryAfter)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 			return
 		}
@@ -243,6 +251,7 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, ErrStopping) {
+		w.Header().Set("Retry-After", retryAfter)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
@@ -274,7 +283,7 @@ func (s *Service) hook(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 		w.Header().Set("X-OnQ-Run-Id", strconv.FormatInt(fired.ID, 10))
-		if res.Status == out.Failed {
+		if res.Status == out.Failed || res.Status == out.Cancelled {
 			body := map[string]any{
 				"run_id": fired.ID,
 				"status": res.Status,

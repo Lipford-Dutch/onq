@@ -181,8 +181,9 @@ func mustEnv(opts ...cel.EnvOption) *cel.Env {
 					if len(s) > maxJSONBytes {
 						return types.NewErr("parse_json: input exceeds %d bytes", maxJSONBytes)
 					}
-					var out any
-					if err := json.Unmarshal([]byte(s), &out); err != nil {
+					// Whole numbers stay int64, as in trigger.body, so a large id is exact.
+					out, err := steps.DecodeJSON(strings.NewReader(string(s)))
+					if err != nil {
 						return types.NewErr("parse_json: %v", err)
 					}
 					return types.DefaultTypeAdapter.NativeToValue(out)

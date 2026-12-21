@@ -5,7 +5,7 @@ use std::path::Path;
 use url::Url;
 
 pub const LOCAL_PROFILE_ID: &str = "local";
-pub const LOCAL_PROFILE_NAME: &str = "Local Workspace";
+pub const LOCAL_PROFILE_NAME: &str = "Local workspace";
 const STORE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,8 @@ pub struct ProfileStore {
     pub active_profile_id: String,
     #[serde(default)]
     pub remote_profiles: Vec<RemoteProfileRecord>,
+    #[serde(default)]
+    pub tray_notice_shown: bool,
 }
 
 fn default_version() -> u32 {
@@ -65,6 +67,7 @@ impl Default for ProfileStore {
             version: STORE_VERSION,
             active_profile_id: LOCAL_PROFILE_ID.to_string(),
             remote_profiles: Vec::new(),
+            tray_notice_shown: false,
         }
     }
 }
@@ -371,7 +374,7 @@ impl ProfileStore {
         raw_url: &str,
     ) -> Result<ServerProfile, String> {
         if id == LOCAL_PROFILE_ID {
-            return Err("The built-in Local Workspace profile cannot be edited.".to_string());
+            return Err("The built-in local workspace profile cannot be edited.".to_string());
         }
         let canonical_url = validate_and_normalize_origin(raw_url)?;
         if self
@@ -400,7 +403,7 @@ impl ProfileStore {
     /// (in which case `active_profile_id` falls back to `local`).
     pub fn remove_remote(&mut self, id: &str) -> Result<bool, String> {
         if id == LOCAL_PROFILE_ID {
-            return Err("The built-in Local Workspace profile cannot be removed.".to_string());
+            return Err("The built-in local workspace profile cannot be removed.".to_string());
         }
         let before = self.remote_profiles.len();
         self.remote_profiles.retain(|p| p.id != id);
@@ -607,10 +610,7 @@ mod tests {
             .update_remote(&added.id, "Ops Staging", "https://onq.example.org:8443")
             .unwrap();
         assert_eq!(updated.name, "Ops Staging");
-        assert_eq!(
-            updated.url.as_deref(),
-            Some("https://onq.example.org:8443")
-        );
+        assert_eq!(updated.url.as_deref(), Some("https://onq.example.org:8443"));
 
         // Built-in local profile cannot be edited or removed.
         assert!(reloaded
@@ -767,5 +767,22 @@ mod tests {
             plan_switch(&on_remote, &local, false).unwrap(),
             SwitchPlan::StartLocal
         );
+    }
+
+    #[test]
+    fn tray_notice_flag_defaults_false_and_persists() {
+        let path = temp_config_path("tray-notice");
+        let mut store = ProfileStore::load(&path);
+        assert!(!store.tray_notice_shown);
+
+        store.tray_notice_shown = true;
+        store.save(&path).unwrap();
+
+        let reloaded = ProfileStore::load(&path);
+        assert!(reloaded.tray_notice_shown);
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
     }
 }

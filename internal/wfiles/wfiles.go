@@ -110,7 +110,32 @@ type Store struct {
 	mcpServers  func() (map[string]config.MCPServer, error)
 	linkContext func(context.Context, secrets.Store) (context.Context, error)
 
+	// webhookConflict, when set, names a webhook path another workflow
+	// already listens on: serve's own check (SetWebhookConflict).
+	webhookConflict func(file string, wf *workflow.Workflow) string
+
 	mu sync.Mutex
+}
+
+// SetWebhookConflict makes Create and Save refuse a workflow whose webhook
+// path another workflow already listens on, with conflict's sentence. It is
+// called at startup, before sharing the store with writers.
+func (s *Store) SetWebhookConflict(conflict func(file string, wf *workflow.Workflow) string) {
+	s.webhookConflict = conflict
+}
+
+// checkConflicts adds the webhook path check to a validation that passed.
+func (s *Store) checkConflicts(v Validation) error {
+	if !v.OK {
+		return &InvalidError{Errors: v.Errors}
+	}
+	if s.webhookConflict == nil || v.Workflow == nil {
+		return nil
+	}
+	if msg := s.webhookConflict(v.File, v.Workflow); msg != "" {
+		return &InvalidError{Errors: []workflow.Error{{File: v.File, Message: strings.TrimPrefix(msg, v.File+": ")}}}
+	}
+	return nil
 }
 
 // New returns a Store for opts.Dir.
@@ -357,8 +382,8 @@ func (s *Store) Create(ctx context.Context, slug, text string) (File, error) {
 	if err != nil {
 		return File{}, err
 	}
-	if !v.OK {
-		return File{}, &InvalidError{Errors: v.Errors}
+	if err := s.checkConflicts(v); err != nil {
+		return File{}, err
 	}
 	if err := writeAtomic(s.dir, path, []byte(text)); err != nil {
 		return File{}, err
@@ -406,8 +431,8 @@ func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File
 	if err != nil {
 		return File{}, err
 	}
-	if !v.OK {
-		return File{}, &InvalidError{Errors: v.Errors}
+	if err := s.checkConflicts(v); err != nil {
+		return File{}, err
 	}
 	if err := writeAtomic(s.dir, path, []byte(text)); err != nil {
 		return File{}, err

@@ -63,7 +63,7 @@ func (s *Served) Start(slug string, payload any, meta store.Meta) (int64, error)
 			return 0, &InvalidError{Errors: l.Invalid}
 		}
 		if err := engine.ValidateResume(l.Workflow, meta.FromStep, meta.Prior); err != nil {
-			return 0, &InvalidError{Errors: []string{err.Error()}}
+			return 0, &InvalidError{Errors: []string{engine.ForRun(err.Error(), meta.RerunOf)}}
 		}
 		f, err := s.Service.Runner().FireMeta(l.Workflow, meta, payload)
 		if errors.Is(err, triggers.ErrStopping) {
@@ -75,8 +75,8 @@ func (s *Served) Start(slug string, payload any, meta store.Meta) (int64, error)
 }
 
 // Cancel stops a running or queued run in serve's runner.
-func (s *Served) Cancel(runID int64) bool {
-	return s.Service.Runner().Cancel(runID)
+func (s *Served) Cancel(runID int64, by string) bool {
+	return s.Service.Runner().Cancel(runID, by)
 }
 
 // redactor follows the secrets serve uses, which change when the file does.

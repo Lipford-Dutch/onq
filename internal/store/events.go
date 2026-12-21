@@ -107,7 +107,14 @@ type EventFilter struct {
 	After    int64
 	Workflow string
 	Limit    int
+	// Workflows, when not nil, keeps to events of these workflows and
+	// events of no workflow: a token's allow-list.
+	Workflows []string
 }
+
+// MaxEventsPage is the most events a page may ask for. ListEvents returns
+// one more, so a caller can tell whether there are more.
+const MaxEventsPage = 500
 
 // ListEvents returns events with seq > f.After in ascending seq order.
 func (d *DB) ListEvents(f EventFilter) ([]Event, error) {
@@ -117,12 +124,18 @@ func (d *DB) ListEvents(f EventFilter) ([]Event, error) {
 		q += ` AND workflow = ?`
 		args = append(args, f.Workflow)
 	}
+	if f.Workflows != nil {
+		q += ` AND (workflow = '' OR workflow IN (` + placeholders(len(f.Workflows)) + `))`
+		for _, w := range f.Workflows {
+			args = append(args, w)
+		}
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > 500 {
-		limit = 500
+	if limit > MaxEventsPage+1 {
+		limit = MaxEventsPage + 1
 	}
 	q += ` ORDER BY seq ASC LIMIT ?`
 	args = append(args, limit)

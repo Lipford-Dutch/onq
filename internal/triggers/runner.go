@@ -52,7 +52,7 @@ type Runner struct {
 	completed map[string]uint64
 	sec       secrets.Store
 	busy      map[string]*busy // by workflow slug
-	cancels   map[int64]context.CancelFunc
+	cancels   map[int64]context.CancelCauseFunc
 	onFinish  func(wf *workflow.Workflow, kind string, res *engine.Result)
 	stopping  bool
 }
@@ -103,7 +103,7 @@ func NewRunner(base context.Context, db *store.DB, m *mcp.Manager, sec secrets.S
 	}
 	ctx, cancel := context.WithCancel(mcp.WithManager(base, m))
 	return &Runner{completed: make(map[string]uint64), db: db, mcp: m, log: log, clock: clock, slots: make(chan struct{}, maxRuns), queue: maxQueue,
-		ctx: ctx, cancel: cancel, sec: sec, busy: map[string]*busy{}, cancels: map[int64]context.CancelFunc{}}
+		ctx: ctx, cancel: cancel, sec: sec, busy: map[string]*busy{}, cancels: map[int64]context.CancelCauseFunc{}}
 }
 
 // SetOnFinish sets a callback invoked whenever a run finishes (or is abandoned).
@@ -217,14 +217,16 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 	return Fired{ID: id, Status: out.Running}, nil
 }
 
-// Cancel stops a running or queued run by id. It returns true if the run was
-// found and cancelled (active process groups are killed via context cancel;
-// queued runs are removed from the queue and marked failed).
-func (r *Runner) Cancel(runID int64) bool {
+// Cancel stops a running or queued run by id for by: an account, or
+// token:<name>. It returns true if the run was found and cancelled (active
+// process groups are killed via context cancel; queued runs are removed
+// from the queue). Either way the run ends cancelled, not failed, and runs
+// no on_failure steps.
+func (r *Runner) Cancel(runID int64, by string) bool {
 	r.mu.Lock()
 	if cancel, ok := r.cancels[runID]; ok {
 		r.mu.Unlock()
-		cancel()
+		cancel(engine.Cancelled{By: by})
 		return true
 	}
 	var removed *firing
@@ -244,7 +246,7 @@ func (r *Runner) Cancel(runID int64) bool {
 	}
 	r.mu.Unlock()
 	if removed != nil {
-		r.abandonWithReason(removed, sec, "cancelled by user")
+		r.cancelQueued(removed, sec, by)
 		return true
 	}
 	return false
@@ -264,7 +266,7 @@ func (r *Runner) start(f *firing) {
 
 // execute waits for a free slot, then runs f through the engine.
 func (r *Runner) execute(f *firing, sec secrets.Store) {
-	runCtx, runCancel := context.WithCancel(r.ctx)
+	runCtx, runCancel := context.WithCancelCause(r.ctx)
 	r.mu.Lock()
 	r.cancels[f.id] = runCancel
 	r.mu.Unlock()
@@ -272,17 +274,17 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 		r.mu.Lock()
 		delete(r.cancels, f.id)
 		r.mu.Unlock()
-		runCancel()
+		runCancel(nil)
 	}()
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
 	case <-runCtx.Done():
-		reason := "onq stopped before the run started"
-		if r.ctx.Err() == nil {
-			reason = "cancelled by user"
+		if c, ok := engine.CancelCause(runCtx); ok && r.ctx.Err() == nil {
+			r.cancelQueued(f, sec, c.By)
+			return
 		}
-		r.abandonWithReason(f, sec, reason)
+		r.abandonWithReason(f, sec, "onq stopped before the run started")
 		return
 	}
 	execCtx := runCtx
@@ -364,6 +366,32 @@ func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) 
 		f.responder.Finish(res)
 	}
 	r.log.Log("finished", "workflow", f.wf.Slug, "run", f.id, "status", out.Failed, "error", reason)
+	r.notifyFinished(f.wf, f.kind, res)
+}
+
+// cancelQueued records a firing that never started as cancelled by who.
+// It runs no on_failure steps.
+func (r *Runner) cancelQueued(f *firing, sec secrets.Store, by string) {
+	now := r.now()
+	reason := engine.Cancelled{By: by}.Error()
+	res := &engine.Result{
+		ID:          f.id,
+		Workflow:    f.wf.Slug,
+		Status:      out.Cancelled,
+		Payload:     f.payload,
+		Started:     now,
+		Finished:    now,
+		Error:       reason,
+		CancelledBy: by,
+	}
+	notify.Publish(r.ctx, sec, notify.Event{Type: "run.cancelled", Workflow: f.wf.Slug, RunID: f.id, Status: out.Cancelled, Error: reason, Started: now, Finished: &now})
+	if err := f.rec.Cancel(now, by); err != nil {
+		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
+	}
+	if f.responder != nil {
+		f.responder.Finish(res)
+	}
+	r.log.Log("finished", "workflow", f.wf.Slug, "run", f.id, "status", out.Cancelled, "error", reason)
 	r.notifyFinished(f.wf, f.kind, res)
 }
 
