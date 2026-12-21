@@ -239,10 +239,14 @@ func (p *parser) trigger(on *steps.Node) {
 				p.add("", field+".path", n.Map["path"].Line, "%q must start with /hooks/ and use only letters, digits, . _ ~ - and /", path)
 			}
 		}
-		if s := p.literal(field+".secret", n.Map["secret"]); s != "" {
-			t.Secret = s
-			if _, ok := p.store.Get(s); !ok {
-				p.add("", field+".secret", n.Map["secret"].Line, "secret %q is not defined", s)
+		if secNode := n.Map["secret"]; secNode != nil && secNode.Kind == steps.ScalarNode {
+			if raw, ok := secNode.Value.(string); ok && strings.Contains(strings.ReplaceAll(raw, "$${", ""), "${") {
+				p.add("", field+".secret", secNode.Line, "write the secret's name, like `hook_token`, not `${secrets.hook_token}`")
+			} else if s := p.literal(field+".secret", secNode); s != "" {
+				t.Secret = s
+				if _, ok := p.store.Get(s); !ok {
+					p.add("", field+".secret", secNode.Line, "secret %q is not defined", s)
+				}
 			}
 		}
 		if sig, ok := n.Map["signature"]; ok {

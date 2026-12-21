@@ -14,18 +14,22 @@
     <input type="hidden" name="status" value="{{.Status}}">
     {{- end}}
     <label class="visually-hidden" for="workflow">Workflow</label>
-    <select id="workflow" name="workflow">
+    <select id="workflow" class="filters__workflow" name="workflow">
       <option value="">All workflows</option>
       {{- range .Slugs}}
       <option value="{{.}}"{{if eq . $.Workflow}} selected{{end}}>{{.}}</option>
       {{- end}}
     </select>
     <label class="visually-hidden" for="q">Search</label>
-    <input id="q" type="search" name="q" value="{{.Query}}" placeholder="Search workflow, error, payload…">
-    <label class="visually-hidden" for="from">From date</label>
-    <input id="from" type="date" name="from" value="{{.From}}" aria-label="From date">
-    <label class="visually-hidden" for="to">To date</label>
-    <input id="to" type="date" name="to" value="{{.To}}" aria-label="To date">
+    <input id="q" class="filters__search" type="search" name="q" value="{{.Query}}" placeholder="Search workflow, error, payload">
+    <span class="filters__field">
+      <label for="from">From</label>
+      <input id="from" type="date" name="from" value="{{.From}}">
+    </span>
+    <span class="filters__field">
+      <label for="to">To</label>
+      <input id="to" type="date" name="to" value="{{.To}}">
+    </span>
     <button class="button" type="submit">{{icon "search"}}Filter</button>
   </form>
   {{- if .ClearHref}}
@@ -37,9 +41,12 @@
 {{else}}
 <div class="table-wrap"><p class="empty">{{if or .Status .Workflow .Query .From .To}}No runs match.{{else}}No runs yet. Start one from a workflow's page, or with <code>onq run &lt;workflow&gt;</code>.{{end}}</p></div>
 {{end}}
-{{if or .Newest .Older}}
+{{if or .Newest .Newer .Older}}
 <nav class="pager" aria-label="Pages">
-  {{if .Newest}}<a href="{{.Newest}}">Newest runs</a>{{else}}<span></span>{{end}}
+  <span class="pager__start">
+    {{- if .Newest}}<a href="{{.Newest}}">Newest runs</a>{{end}}
+    {{- if .Newer}}<a href="{{.Newer}}">Newer runs</a>{{end}}
+  </span>
   {{if .Older}}<a href="{{.Older}}">Older runs</a>{{end}}
 </nav>
 {{end}}

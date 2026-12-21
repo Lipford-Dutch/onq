@@ -31,7 +31,15 @@
   </div>
 </div>
 
-{{if not .WF.Valid}}{{template "problem" .WF}}{{end}}
+{{if .WF.Paused}}
+<p class="hint">This workflow is paused: schedules and polls do not fire, webhooks answer 503, and manual runs still work.</p>
+{{end}}
+{{if not .WF.Valid}}
+{{template "problem" .WF}}
+{{- if and .MissingSecret .IsAdmin}}
+<p class="hint">One or more secrets are missing. Add them in <a href="/settings#secrets">Settings</a>.</p>
+{{- end}}
+{{end}}
 {{if .WF.LastPollErr}}
 <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>Last poll failed ({{.WF.LastPoll}}): {{.WF.LastPollErr}}</p></div></div>
 {{end}}
@@ -49,7 +57,7 @@
         {{- range .DryRun.Steps}}
         <li class="step">
           <div class="step__head">
-            <span class="status status--{{.BadgeClass}}">{{icon (statusIcon .BadgeClass)}}{{.BadgeLabel}}</span>
+            <span class="status status--{{.BadgeClass}} status--literal">{{icon (statusIcon .BadgeClass)}}{{.BadgeLabel}}</span>
             <span class="step__name">{{.Name}}</span>
             <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
             {{- if .Phase}}<span class="step__cond data">{{.Phase}}</span>{{end}}
@@ -79,6 +87,8 @@
             <span class="step__name">{{.Name}}</span>
             <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
             {{- if .If}}<span class="step__cond data" title="Runs when {{.If}}">if {{.If}}</span>{{end}}
+            {{- if .Timeout}}<span class="step__cond data">{{.Timeout}}</span>{{end}}
+            {{- if .Retry}}<span class="step__cond data">{{.Retry}}</span>{{end}}
           </div>
           {{- if .Summary}}
           <div class="step__summary data">{{.Summary}}</div>
@@ -99,6 +109,8 @@
             <span class="step__name">{{.Name}}</span>
             <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
             {{- if .If}}<span class="step__cond data" title="Runs when {{.If}}">if {{.If}}</span>{{end}}
+            {{- if .Timeout}}<span class="step__cond data">{{.Timeout}}</span>{{end}}
+            {{- if .Retry}}<span class="step__cond data">{{.Retry}}</span>{{end}}
           </div>
           {{- if .Summary}}
           <div class="step__summary data">{{.Summary}}</div>
@@ -133,7 +145,7 @@
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <div class="field">
           <label for="payload">Trigger payload (JSON)</label>
-          <textarea id="payload" name="payload" spellcheck="false"{{if .PayloadError}} aria-invalid="true" aria-describedby="payload-error"{{end}}>{{.Payload}}</textarea>
+          <textarea id="payload" name="payload" rows="8" spellcheck="false"{{if .PayloadError}} aria-invalid="true" aria-describedby="payload-error"{{end}}>{{.Payload}}</textarea>
           {{- if .PayloadError}}
           <p id="payload-error" class="field-error">{{.PayloadError}}</p>
           {{- else}}

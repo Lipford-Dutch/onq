@@ -1,12 +1,17 @@
 package web
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/lockout"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
@@ -23,23 +28,157 @@ type agentRow struct {
 	Model  string // model name for url agents; empty for command agents
 }
 
+type secretRow struct {
+	Name      string
+	Source    string
+	InFile    bool
+	InEnv     bool
+	Workflows []string
+}
+
+type missingSecretRow struct {
+	Name      string
+	Workflows []string
+}
+
+type notificationRow struct {
+	Target    string // scheme://host only; path/query secrets are never shown
+	SecretRef string
+	Events    string
+}
+
+type secretDeletePage struct {
+	base
+	Name        string
+	SecretsFile string
+	InEnv       bool
+	EnvName     string
+}
+
 type settingsPage struct {
 	CanWriteSecrets bool
 	base
-	Version       string
-	DataDir       string
-	ConfigFile    string
-	SecretsFile   string
-	Listen        string
-	MaxRuns       int
-	MaxQueue      int
-	ShutdownGrace string
-	TrustProxy    bool
-	Access        string
-	DocsURL       string
-	MCPServers    []mcpServerRow
-	Agents        []agentRow
-	SecretNames   []string
+	Notice          string
+	Version         string
+	DataDir         string
+	ConfigFile      string
+	SecretsFile     string
+	Listen          string
+	MaxRuns         int
+	MaxQueue        int
+	ShutdownGrace   string
+	TrustProxy      bool
+	Access          string
+	DocsURL         string
+	Retention       string
+	Network         string
+	GitCommitOnSave bool
+	Lockout         string
+	Notifications   []notificationRow
+	MCPServers      []mcpServerRow
+	Agents          []agentRow
+	SecretNames     []string
+	Secrets         []secretRow
+	MissingSecrets  []missingSecretRow
+}
+
+var secretRefRE = regexp.MustCompile(`\$\{secrets\.([a-z][a-z0-9_]*)\}`)
+
+func formatRetention(r config.Retention) string {
+	var parts []string
+	if r.MaxAge != "" {
+		parts = append(parts, "max_age "+r.MaxAge)
+	}
+	if r.MaxRuns > 0 {
+		parts = append(parts, fmt.Sprintf("max_runs_per_workflow %d", r.MaxRuns))
+	}
+	if len(parts) == 0 {
+		return "keep all runs"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatNetwork(n config.Network) string {
+	allowPrivate := n.AllowPrivate == nil || *n.AllowPrivate
+	blockMeta := n.BlockMetadata == nil || *n.BlockMetadata
+	var parts []string
+	if allowPrivate {
+		parts = append(parts, "allow private addresses")
+	} else {
+		parts = append(parts, "block private addresses")
+	}
+	if blockMeta {
+		parts = append(parts, "block metadata")
+	} else {
+		parts = append(parts, "allow metadata")
+	}
+	if len(n.AllowCIDRs) > 0 {
+		cidrs := make([]string, len(n.AllowCIDRs))
+		for i, c := range n.AllowCIDRs {
+			cidrs[i] = c.String()
+		}
+		parts = append(parts, "allow "+strings.Join(cidrs, ", "))
+	}
+	if len(n.DenyCIDRs) > 0 {
+		cidrs := make([]string, len(n.DenyCIDRs))
+		for i, c := range n.DenyCIDRs {
+			cidrs[i] = c.String()
+		}
+		parts = append(parts, "deny "+strings.Join(cidrs, ", "))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func notificationTarget(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return "(invalid URL)"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func (s *server) secretWorkflowRefs() map[string][]string {
+	refs := map[string]map[string]bool{}
+	addRef := func(secret, slug string) {
+		if secret == "" || slug == "" {
+			return
+		}
+		if refs[secret] == nil {
+			refs[secret] = map[string]bool{}
+		}
+		refs[secret][slug] = true
+	}
+	files, err := s.Workflows.Workflows()
+	if err != nil {
+		return nil
+	}
+	for _, f := range files {
+		slug := ""
+		if f.Workflow != nil {
+			slug = s.clean(f.Workflow.Slug)
+			if f.Workflow.Trigger.Secret != "" {
+				addRef(f.Workflow.Trigger.Secret, slug)
+			}
+		}
+		for _, m := range secretRefRE.FindAllStringSubmatch(string(f.Source), -1) {
+			addRef(m[1], slug)
+		}
+		for _, e := range f.Errors {
+			if m := missingSecretRE.FindStringSubmatch(e); m != nil {
+				addRef(m[1], slug)
+			}
+		}
+	}
+	out := make(map[string][]string, len(refs))
+	for sec, slugs := range refs {
+		list := make([]string, 0, len(slugs))
+		for sl := range slugs {
+			list = append(list, sl)
+		}
+		sort.Strings(list)
+		out[sec] = list
+	}
+	return out
 }
 
 // settings is GET /settings: server, MCP, and secret-name facts.
@@ -78,6 +217,26 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			access = "open on loopback only"
 		}
+	}
+
+	var cfg config.Config
+	if st.DataDir != "" {
+		if loaded, err := config.Load(st.DataDir); err == nil {
+			cfg = loaded
+		}
+	}
+
+	var notifications []notificationRow
+	for _, n := range cfg.Notifications {
+		ev := "all run events"
+		if len(n.Events) > 0 {
+			ev = strings.Join(n.Events, ", ")
+		}
+		notifications = append(notifications, notificationRow{
+			Target:    s.clean(notificationTarget(n.URL)),
+			SecretRef: s.clean(n.SecretRef),
+			Events:    s.clean(ev),
+		})
 	}
 
 	names := make([]string, 0, len(st.MCPServers))
@@ -119,19 +278,88 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	fileSet := map[string]bool{}
+	envSet := map[string]bool{}
+	if st.SecretPath != "" {
+		if sf, err := secrets.OpenFile(st.SecretPath); err == nil {
+			for _, n := range sf.Names() {
+				fileSet[n] = true
+			}
+		}
+		for _, n := range secrets.FromEnv(os.Environ()).Names() {
+			envSet[n] = true
+		}
+	}
+	definedSet := map[string]bool{}
 	var secretNames []string
 	if st.SecretNames != nil {
 		raw := st.SecretNames()
 		secretNames = make([]string, len(raw))
 		for i, n := range raw {
 			secretNames[i] = s.clean(n)
+			definedSet[n] = true
 		}
 		sort.Strings(secretNames)
+	}
+	for n := range fileSet {
+		if !definedSet[n] {
+			definedSet[n] = true
+			secretNames = append(secretNames, s.clean(n))
+		}
+	}
+	for n := range envSet {
+		if !definedSet[n] {
+			definedSet[n] = true
+			secretNames = append(secretNames, s.clean(n))
+		}
+	}
+	sort.Strings(secretNames)
+
+	wfRefs := s.secretWorkflowRefs()
+	var secretRows []secretRow
+	for _, n := range secretNames {
+		inFile, inEnv := fileSet[n], envSet[n]
+		src := "configured"
+		switch {
+		case inFile && inEnv:
+			src = "file and environment (environment wins)"
+		case inEnv:
+			src = "environment"
+		case inFile:
+			src = "file"
+		}
+		secretRows = append(secretRows, secretRow{
+			Name:      n,
+			Source:    src,
+			InFile:    inFile,
+			InEnv:     inEnv,
+			Workflows: wfRefs[n],
+		})
+	}
+	var missing []missingSecretRow
+	for name, slugs := range wfRefs {
+		if !definedSet[name] {
+			missing = append(missing, missingSecretRow{Name: s.clean(name), Workflows: slugs})
+		}
+	}
+	sort.Slice(missing, func(i, j int) bool { return missing[i].Name < missing[j].Name })
+
+	var notice string
+	switch r.URL.Query().Get("secret") {
+	case "added":
+		notice = "Secret saved to the secrets file."
+	case "replaced":
+		notice = "Secret replaced in the secrets file."
+	case "replaced_env":
+		notice = "Secret saved to the secrets file, but an ONQ_SECRET_* environment variable overrides the file value."
+	case "deleted":
+		notice = "Secret removed from the secrets file."
 	}
 
 	p := settingsPage{
 		CanWriteSecrets: st.SecretPath != "",
 		base:            s.base(w, r, "settings"),
+		Notice:          notice,
 		Version:         version,
 		DataDir:         dataDir,
 		ConfigFile:      s.clean(filepath.Join(dataDir, config.FileName)),
@@ -143,11 +371,36 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		TrustProxy:      st.TrustProxy || s.TrustProxy,
 		Access:          access,
 		DocsURL:         s.docsURL(),
+		Retention:       formatRetention(cfg.Retention),
+		Network:         formatNetwork(cfg.Network),
+		GitCommitOnSave: cfg.GitCommitOnSave,
+		Lockout:         fmt.Sprintf("%d tries per account per address, %d per address (%s to %s backoff)", lockout.FreeTries, lockout.AddressTries, lockout.FirstWait, lockout.LongestWait),
+		Notifications:   notifications,
 		MCPServers:      servers,
 		Agents:          agents,
 		SecretNames:     secretNames,
+		Secrets:         secretRows,
+		MissingSecrets:  missing,
 	}
 	s.page(w, http.StatusOK, "settings", p)
+}
+
+// deleteSecretAsk is GET /settings/secrets/{name}/delete: ask before removing a file entry.
+func (s *server) deleteSecretAsk(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !secrets.ValidName(name) || s.Settings.SecretPath == "" {
+		s.notFound(w, r)
+		return
+	}
+	_, inEnv := secrets.FromEnv(os.Environ()).Get(name)
+	p := secretDeletePage{
+		base:        s.base(w, r, "settings"),
+		Name:        name,
+		SecretsFile: s.clean(filepath.Join(s.dataDir(), secrets.FileName)),
+		InEnv:       inEnv,
+		EnvName:     secrets.EnvName(name),
+	}
+	s.page(w, http.StatusOK, "secret-delete", p)
 }
 
 // changeSecret only accepts form body fields. Never reflect submitted text or file errors.
@@ -163,10 +416,19 @@ func (s *server) changeSecret(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Secret changes unavailable.", http.StatusServiceUnavailable)
 		return
 	}
+	outcome := "deleted"
 	file, err := secrets.OpenFile(s.Settings.SecretPath)
 	if err == nil {
 		if action == "set" {
+			_, existed := file.Get(name)
 			err = file.Set(name, value)
+			if _, inEnv := secrets.FromEnv(os.Environ()).Get(name); inEnv {
+				outcome = "replaced_env"
+			} else if existed {
+				outcome = "replaced"
+			} else {
+				outcome = "added"
+			}
 		} else {
 			_, err = file.Remove(name)
 		}
@@ -178,5 +440,5 @@ func (s *server) changeSecret(w http.ResponseWriter, r *http.Request) {
 	if reload := s.Settings.AfterSecretChange; reload != nil {
 		reload()
 	}
-	http.Redirect(w, r, "/settings", http.StatusSeeOther)
+	http.Redirect(w, r, "/settings?secret="+outcome+"#secrets", http.StatusSeeOther)
 }

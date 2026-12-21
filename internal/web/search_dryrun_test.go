@@ -125,7 +125,7 @@ steps:
 		t.Fatalf("dry-run without CSRF: got %d, want 403", badResp.StatusCode)
 	}
 
-	// POST with valid CSRF token returns inline preview with zero side effects and zero secret leak
+	// POST with valid CSRF token redirects (PRG) to a GET preview URL with zero side effects and zero secret leak
 	okResp, err := s.client.PostForm(s.URL+"/workflows/web-dry/dry-run", url.Values{
 		"csrf":    {csrf},
 		"payload": {`{"user":"ada"}`},
@@ -133,11 +133,19 @@ steps:
 	if err != nil {
 		t.Fatal(err)
 	}
-	previewBytes, _ := io.ReadAll(okResp.Body)
 	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("dry-run POST: got %d, want 303", okResp.StatusCode)
+	}
+	getResp, err := s.client.Get(s.URL + okResp.Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewBytes, _ := io.ReadAll(getResp.Body)
+	getResp.Body.Close()
 	preview := string(previewBytes)
-	if okResp.StatusCode != http.StatusOK {
-		t.Fatalf("dry-run POST: got %d", okResp.StatusCode)
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("dry-run GET: got %d", getResp.StatusCode)
 	}
 	if strings.Contains(preview, secretVal) {
 		t.Fatalf("dry-run HTML leaked raw secret value!")

@@ -1,0 +1,428 @@
+package web
+
+import (
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/workflow"
+)
+
+func TestRunPageOnFailureRerunElapsedForEachAndSnapshot(t *testing.T) {
+	wfYAML := `name: Nightly backup
+on:
+  webhook:
+    path: /hooks/backup
+steps:
+  - name: dump
+    command: {argv: [echo, dump]}
+  - name: upload
+    command: {argv: [echo, upload]}
+  - name: verify
+    command: {argv: [echo, verify]}
+  - name: announce
+    command: {argv: [echo, announce]}
+on_failure:
+  - name: page
+    command: {argv: [echo, page]}
+`
+	wf, errs := workflow.Parse("backup.yaml", []byte(wfYAML), secrets.Map{})
+	if len(errs) > 0 {
+		t.Fatalf("parse: %v", errs)
+	}
+	runs := []store.Run{
+		{
+			ID: 1, Workflow: "backup", Trigger: "webhook", Status: out.Failed,
+			Started: t0, Finished: t0.Add(3 * time.Second),
+			WorkflowHash: "abcdef1234567890abcdef", WorkflowYAML: wfYAML,
+			Payload: map[string]any{"headers": map[string]any{"x-api-key": "•••• (not stored)"}},
+			Error:   `step "upload": exit code 7`,
+			Steps: []store.Attempt{
+				{Name: "dump", Kind: "command", Status: out.OK, Attempt: 1, Attempts: 1, Started: t0, Duration: time.Second, Output: map[string]any{"stdout": "ok"}},
+				{Name: "upload", Kind: "command", Status: out.Failed, Attempt: 1, Attempts: 1, Started: t0.Add(time.Second), Duration: time.Second, Error: "exit code 7"},
+				{Name: "page", Kind: "command", Status: out.OK, Attempt: 1, Attempts: 1, Started: t0.Add(2 * time.Second), Duration: time.Second, Output: map[string]any{"stdout": "paged"}},
+			},
+		},
+		{
+			ID: 2, Workflow: "slow", Trigger: "manual", Status: out.Running,
+			Started: t0,
+			Payload: map[string]any{},
+			Steps: []store.Attempt{
+				{Name: "gather", Kind: "command", Status: out.Running, Attempt: 1, Attempts: 1, Started: t0.Add(time.Second), Duration: 0},
+			},
+		},
+		{
+			ID: 3, Workflow: "fan", Trigger: "manual", Status: out.Failed,
+			Started: t0, Finished: t0.Add(2 * time.Second),
+			Payload: map[string]any{},
+			Error:   `step "notify": item 1: boom`,
+			Steps: []store.Attempt{
+				{
+					Name: "notify", Kind: "http", Status: out.Failed, Attempt: 1, Attempts: 1, Started: t0, Duration: 2 * time.Second,
+					Error: "item 1: boom",
+					Output: map[string]any{
+						"count":        float64(3),
+						"failed_index": float64(1),
+						"results":      []any{map[string]any{"status": float64(200)}, nil, nil},
+						"statuses":     []any{"ok", "failed", "not reached"},
+						"attempts":     []any{float64(1), float64(2), float64(0)},
+					},
+				},
+			},
+		},
+	}
+	files := []File{
+		{Path: "/data/workflows/backup.yaml", Workflow: wf, Active: true, Source: []byte(wfYAML)},
+	}
+	// Now is t0 + 4s (from fakeSite), so running step started at t0+1s has elapsed 3.00s.
+	srv := fakeSite(t, secrets.Map{}, runs, files)
+
+	// U2, U3, U15, ended time, PR #81 redacted header on /runs/1
+	_, body := fetch(t, srv.URL+"/runs/1")
+	for _, want := range []string{
+		`id="step-verify"`,
+		`id="step-announce"`,
+		"not reached",
+		"on_failure",
+		"Re-run from upload",
+		"Re-run all steps",
+		"Edit trigger payload before re-running",
+		"workflow file at run time",
+		`href="#workflow-snapshot"`,
+		`id="workflow-snapshot"`,
+		"Ended",
+		out.Time(t0.Add(3 * time.Second)),
+		`<span class="redacted">•••• (not stored)</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/runs/1 missing %q", want)
+		}
+	}
+	// verify and announce must appear before page in the step list
+	if strings.Index(body, `id="step-verify"`) > strings.Index(body, `id="step-page"`) {
+		t.Errorf("/runs/1: expected not-reached step verify before on_failure step page")
+	}
+
+	// U4: running step shows elapsed time (3.00s), not 0.00s
+	_, body2 := fetch(t, srv.URL+"/runs/2")
+	if !strings.Contains(body2, "3.00s") {
+		t.Errorf("/runs/2 running step should show elapsed 3.00s")
+	}
+	if strings.Contains(body2, "0.00s") {
+		t.Errorf("/runs/2 running step still shows 0.00s")
+	}
+
+	// Enhancement 13: for_each per-item table on /runs/3
+	_, body3 := fetch(t, srv.URL+"/runs/3")
+	for _, want := range []string{
+		`class="table foreach-table"`,
+		"not reached",
+		"item 1: boom",
+		"200",
+	} {
+		if !strings.Contains(body3, want) {
+			t.Errorf("/runs/3 for_each missing %q", want)
+		}
+	}
+
+	// U15: small chain on /runs shows not-reached markers for backup run 1
+	_, runsBody := fetch(t, srv.URL+"/runs")
+	if !strings.Contains(runsBody, `aria-label="verify: not reached"`) {
+		t.Errorf("/runs small chain missing not-reached marker for verify")
+	}
+}
+
+func TestWorkflowsTableDropFileAndSortByName(t *testing.T) {
+	files := []File{
+		{Path: "/data/workflows/nightly.yaml", Workflow: &workflow.Workflow{Slug: "nightly", Name: "Nightly backup"}, Active: true},
+		{Path: "/data/workflows/paused-sync.yaml", Workflow: &workflow.Workflow{Slug: "paused-sync", Name: "CRM sync"}, Active: true},
+		{Path: "/data/workflows/zeta.yaml", Workflow: &workflow.Workflow{Slug: "zeta", Name: "alpha job"}, Active: true},
+	}
+	srv := fakeSite(t, secrets.Map{}, nil, files)
+	_, body := fetch(t, srv.URL+"/")
+	if strings.Contains(body, "col-file") || strings.Contains(body, ">File<") {
+		t.Error("Workflows table still has File column")
+	}
+	iAlpha := strings.Index(body, "alpha job")
+	iCRM := strings.Index(body, "CRM sync")
+	iNightly := strings.Index(body, "Nightly backup")
+	if !(iAlpha > 0 && iCRM > iAlpha && iNightly > iCRM) {
+		t.Errorf("Workflows not sorted case-insensitively by display name: alpha=%d crm=%d nightly=%d", iAlpha, iCRM, iNightly)
+	}
+}
+
+func TestWorkflowPageRetryTimeoutPausedAndMissingSecret(t *testing.T) {
+	wfYAML := `name: Paused job
+enabled: false
+on:
+  webhook:
+    path: /hooks/paused
+steps:
+  - name: fetch
+    timeout: 30s
+    retry: {attempts: 3, delay: 1s}
+    command: {argv: [echo, hi]}
+`
+	wf, errs := workflow.Parse("paused.yaml", []byte(wfYAML), secrets.Map{})
+	if len(errs) > 0 {
+		t.Fatalf("parse: %v", errs)
+	}
+	badWF := &workflow.Workflow{Slug: "bad", Name: "Bad"}
+	files := []File{
+		{Path: "/data/workflows/paused.yaml", Workflow: wf, Active: true, Source: []byte(wfYAML)},
+		{Path: "/data/workflows/bad.yaml", Workflow: badWF, Active: false, Errors: []string{`bad.yaml: step "alert": http.url: secret "ntfy_topic" is not defined (line 5)`}},
+	}
+	srv := fakeSite(t, secrets.Map{}, nil, files)
+
+	_, body := fetch(t, srv.URL+"/workflows/paused")
+	for _, want := range []string{
+		"timeout 30s",
+		"retry 3",
+		`rows="8"`,
+		"webhooks answer 503",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/workflows/paused missing %q", want)
+		}
+	}
+
+	_, badBody := fetch(t, srv.URL+"/workflows/bad")
+	if !strings.Contains(badBody, `href="/settings#secrets"`) {
+		t.Errorf("/workflows/bad invalid missing-secret workflow should link to /settings#secrets for admin")
+	}
+}
+
+func TestDryRunOnFailureSentenceCaseAndRedirect(t *testing.T) {
+	wfYAML := `name: Backup
+on:
+  webhook:
+    path: /hooks/b
+steps:
+  - name: dump
+    command: {argv: [echo, hi]}
+  - name: skipme
+    if: ${false}
+    command: {argv: [echo, no]}
+  - name: maybe
+    if: ${steps.dump.stdout != ""}
+    command: {argv: [echo, maybe]}
+on_failure:
+  - name: page
+    command: {argv: [echo, page]}
+`
+	s := newSite(t, fixtureSecrets, map[string]string{"backup.yaml": wfYAML})
+	c := newClient(s.URL)
+	_, wfPage := c.do(t, "GET", "/workflows/backup", nil, nil)
+	tok := tokenRE.FindStringSubmatch(wfPage)[1]
+
+	// POST /dry-run redirects to GET with payload carried
+	resp, _ := c.do(t, "POST", "/workflows/backup/dry-run", map[string][]string{"csrf": {tok}, "payload": {`{"a":1}`}}, nil)
+	if resp.StatusCode != 303 {
+		t.Fatalf("POST /dry-run status = %d, want 303 See Other", resp.StatusCode)
+	}
+	loc := resp.Header.Get("Location")
+	if !strings.Contains(loc, "/workflows/backup?") || !strings.Contains(loc, "dry_run=1") {
+		t.Fatalf("POST /dry-run Location = %q", loc)
+	}
+
+	// GET the redirected address shows the preview with sentence-case pills and on_failure text
+	_, body := c.do(t, "GET", loc, nil, nil)
+	for _, want := range []string{
+		"Would run",
+		"Would skip",
+		"Maybe",
+		"Runs only if a step fails",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET %s missing %q", loc, want)
+		}
+	}
+}
+
+func TestRunsFilterLabelsAndNewerPaging(t *testing.T) {
+	var runs []store.Run
+	for i := 1; i <= 120; i++ {
+		runs = append(runs, store.Run{ID: int64(i), Workflow: "w", Trigger: "manual", Status: out.OK, Started: t0, Finished: t0, Payload: map[string]any{}})
+	}
+	srv := fakeSite(t, secrets.Map{}, runs, nil)
+
+	_, p1 := fetch(t, srv.URL+"/runs")
+	for _, want := range []string{
+		`<label for="from">From</label>`,
+		`<label for="to">To</label>`,
+		`placeholder="Search workflow, error, payload"`,
+	} {
+		if !strings.Contains(p1, want) {
+			t.Errorf("/runs missing %q", want)
+		}
+	}
+	if strings.Contains(p1, "Newer runs") {
+		t.Error("page 1 should not show Newer runs")
+	}
+
+	// Walk to page 2 then page 3 via Older runs
+	olderRE := func(body string) string {
+		const prefix = `<a href="`
+		const suffix = `">Older runs</a>`
+		idx := strings.Index(body, suffix)
+		if idx < 0 {
+			return ""
+		}
+		start := strings.LastIndex(body[:idx], prefix)
+		if start < 0 {
+			return ""
+		}
+		return strings.ReplaceAll(body[start+len(prefix):idx], "&amp;", "&")
+	}
+	newerRE := func(body string) string {
+		const prefix = `<a href="`
+		const suffix = `">Newer runs</a>`
+		idx := strings.Index(body, suffix)
+		if idx < 0 {
+			return ""
+		}
+		start := strings.LastIndex(body[:idx], prefix)
+		if start < 0 {
+			return ""
+		}
+		return strings.ReplaceAll(body[start+len(prefix):idx], "&amp;", "&")
+	}
+
+	p2URL := olderRE(p1)
+	if p2URL == "" {
+		t.Fatal("page 1 missing Older runs link")
+	}
+	_, p2 := fetch(t, srv.URL+p2URL)
+	if !strings.Contains(p2, "Newest runs") || !strings.Contains(p2, "Newer runs") || !strings.Contains(p2, "Older runs") {
+		t.Errorf("page 2 should have Newest, Newer, and Older runs")
+	}
+
+	p3URL := olderRE(p2)
+	if p3URL == "" {
+		t.Fatal("page 2 missing Older runs link")
+	}
+	_, p3 := fetch(t, srv.URL+p3URL)
+	if !strings.Contains(p3, "Newest runs") || !strings.Contains(p3, "Newer runs") {
+		t.Errorf("page 3 should have Newest and Newer runs")
+	}
+	backURL := newerRE(p3)
+	if backURL == "" || backURL == "/runs" {
+		t.Fatalf("page 3 Newer runs link = %q, want page 2 URL", backURL)
+	}
+	_, backToP2 := fetch(t, srv.URL+backURL)
+	if !strings.Contains(backToP2, `href="/runs/70"`) || strings.Contains(backToP2, `href="/runs/120"`) {
+		t.Errorf("Newer runs from page 3 did not land on page 2")
+	}
+}
+
+func TestSettingsConfigAndSecretsU10U13(t *testing.T) {
+	dir := t.TempDir()
+	secretPath := dir + "/secrets"
+	sf, err := secrets.OpenFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sf.Set("both_tok", "file-secret-value-1111"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sf.Set("file_only", "file-secret-value-2222"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ONQ_SECRET_BOTH_TOK", "env-secret-value-3333")
+	t.Setenv("ONQ_SECRET_ENV_ONLY", "env-secret-value-4444")
+
+	cfgYAML := `git_commit_on_save: true
+retention:
+  max_age: 30d
+  max_runs_per_workflow: 200
+network:
+  allow_private: false
+  block_metadata: true
+notifications:
+  - url: https://hooks.example.com/secret-path-do-not-show?token=xyz
+    secret_ref: hook_sig
+    events: [run.failed]
+`
+	if err := os.WriteFile(dir+"/config.yaml", []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	files := []File{
+		{
+			Path:     dir + "/workflows/alert.yaml",
+			Workflow: &workflow.Workflow{Slug: "alert", Name: "Alert"},
+			Source:   []byte("url: https://example.com/${secrets.missing_key}\n"),
+			Errors:   []string{`alert.yaml: step "s": http.url: secret "missing_key" is not defined`},
+		},
+	}
+	srv := httptest.NewServer(New(Options{
+		History:   &fakeHistory{},
+		Workflows: fakeWorkflows{files: files},
+		Runner:    noRunner{},
+		Redactor:  secrets.NewRedactor(secrets.Map{"both_tok": "env-secret-value-3333", "file_only": "file-secret-value-2222", "env_only": "env-secret-value-4444"}),
+		Settings: Settings{
+			DataDir:     dir,
+			SecretPath:  secretPath,
+			SecretNames: func() []string { return []string{"both_tok", "env_only", "file_only"} },
+		},
+	}))
+	defer srv.Close()
+
+	_, body := fetch(t, srv.URL+"/settings")
+	for _, want := range []string{
+		"30d",
+		"200",
+		"git_commit_on_save",
+		"hooks.example.com",
+		"hook_sig",
+		"5 tries per account per address",
+		"20 per address",
+		"environment wins",
+		"missing_key",
+		"alert",
+		`href="/settings/secrets/file_only/delete"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/settings missing %q", want)
+		}
+	}
+	// Must never show URL path/query secret from notification URL or any secret value
+	for _, forbidden := range []string{"secret-path-do-not-show", "token=xyz", "file-secret-value-1111", "env-secret-value-3333"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("/settings leaked %q", forbidden)
+		}
+	}
+	// Ask-first delete page exists
+	resp, delBody := fetch(t, srv.URL+"/settings/secrets/file_only/delete")
+	if resp.StatusCode != 200 || !strings.Contains(delBody, "Delete file_only") {
+		t.Errorf("GET /settings/secrets/file_only/delete: status=%d", resp.StatusCode)
+	}
+}
+
+func TestEditorGutterNamesAndSampleU14(t *testing.T) {
+	s := newSite(t, secrets.Map{"api_key": "super-secret-value-9999"}, nil)
+	_, body := fetch(t, s.URL+"/new")
+	for _, want := range []string{
+		`class="editor-wrap"`,
+		`class="editor-gutter"`,
+		`rows="30"`,
+		"Names you can use",
+		"api_key",
+		"onq run &lt;name&gt;",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET /new missing %q", want)
+		}
+	}
+	if strings.Contains(body, "super-secret-value-9999") {
+		t.Error("GET /new leaked secret value")
+	}
+	if strings.Contains(body, "onq run hello") {
+		t.Error("GET /new sample still hardcodes 'onq run hello'")
+	}
+}

@@ -16,30 +16,29 @@
 </div>
 {{if .Workflows}}
 <div class="table-wrap">
-<table class="table">
+<table class="table table--workflows">
   <thead>
     <tr>
       <th scope="col">Workflow</th>
       <th scope="col">Trigger</th>
       <th scope="col">Last run</th>
-      <th scope="col" class="col-file">File</th>
     </tr>
   </thead>
   <tbody>
   {{- range .Workflows}}
     <tr>
-      <td>
+      <td class="table__wrap wf-cell-name">
         <a class="table__name" href="/workflows/{{.Slug}}">{{if .Name}}{{.Name}}{{else}}{{.Slug}}{{end}}</a>
         {{- if .Paused}} <span class="status status--paused">Paused</span>{{end}}
         <span class="table__slug data">{{.Slug}}</span>
       </td>
       {{- if .Active}}
-      <td{{if not .Valid}} class="table__wrap"{{end}}>
+      <td class="table__wrap wf-cell-trigger">
         <span class="trigger" title="{{.Trigger}}">{{icon (triggerIcon .Kind)}}<span class="trigger__kind">{{.TriggerKind}}</span>{{if .TriggerDetail}} <span class="trigger__detail data">{{.TriggerDetail}}</span>{{end}}</span>
         {{- if .NextFire}}<span class="table__slug muted">next {{.NextFire}}</span>{{end}}
         {{- if not .Valid}}{{template "problem" .}}{{end}}
       </td>
-      <td>
+      <td class="wf-cell-run">
         {{- if .LastPollErr}}
         <div class="cell-run">
           <span class="status status--failed">{{icon "circle-x"}}poll error</span>
@@ -58,9 +57,8 @@
         {{- end}}
       </td>
       {{- else}}
-      <td colspan="2" class="table__wrap">{{template "problem" .}}</td>
+      <td colspan="2" class="table__wrap wf-cell-invalid">{{template "problem" .}}</td>
       {{- end}}
-      <td class="col-file"><span class="data muted" title="{{.Path}}">{{.File}}</span></td>
     </tr>
   {{- end}}
   </tbody>

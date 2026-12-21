@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ func parsePages() map[string]*template.Template {
 		}
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"workflows", "workflow", "editor", "delete", "runs", "run", "settings", "error", "login", "profile", "users", "user-remove", "tokens"} {
+	for _, name := range []string{"workflows", "workflow", "editor", "delete", "runs", "run", "settings", "secret-delete", "error", "login", "profile", "users", "user-remove", "tokens"} {
 		files := []string{"templates/layout.html", "templates/" + name + ".html"}
 		for _, f := range files {
 			b, err := templateFiles.ReadFile(f)
@@ -72,21 +73,24 @@ var statuses = []string{out.Queued, out.Running, out.OK, out.Failed, out.Cancell
 
 // runRow is one run as a table row or a run's header shows it.
 type runRow struct {
-	ID         int64
-	Workflow   string
-	Trigger    string
-	RerunOf    int64
-	FiredBy    string // the account that fired it by hand; "" otherwise
-	Status     string
-	Started    string // local time, as the CLI shows it
-	StartedISO string
-	Took       string      // how long it took, or has taken while running
-	Chain      []chainStep // the small chain of a table row; nil elsewhere
+	ID          int64
+	Workflow    string
+	Trigger     string
+	RerunOf     int64
+	FiredBy     string // the account that fired it by hand; "" otherwise
+	Status      string
+	Started     string // local time, as the CLI shows it
+	StartedISO  string
+	Finished    string // local time when ended; "" while running/queued
+	FinishedISO string
+	Took        string      // how long it took, or has taken while running
+	Chain       []chainStep // the small chain of a table row; nil elsewhere
 }
 
 // chainStep is one marker in a step chain.
 type chainStep struct {
 	Name, Kind, Status string // Status "" for a step not reached
+	OnFailure          bool
 }
 
 func (s *server) runRow(r store.Run) runRow {
@@ -94,26 +98,66 @@ func (s *server) runRow(r store.Run) runRow {
 	if end.IsZero() {
 		end = s.Now()
 	}
-	return runRow{
+	row := runRow{
 		ID: r.ID, Workflow: s.clean(r.Workflow), Trigger: s.clean(r.Trigger), RerunOf: r.RerunOf, FiredBy: s.clean(r.FiredBy),
 		Status: status(r.Status), Started: out.Time(r.Started), StartedISO: r.Started.UTC().Format(time.RFC3339),
 		Took: out.Duration(max(end.Sub(r.Started), 0)),
 	}
+	if !r.Finished.IsZero() {
+		row.Finished = out.Time(r.Finished)
+		row.FinishedISO = r.Finished.UTC().Format(time.RFC3339)
+	}
+	return row
 }
 
 // tableRow is a run as a table row shows it, with the small chain of its
-// steps; a run that cannot be read shows without one.
-func (s *server) tableRow(r store.Run) runRow {
+// steps; a run that cannot be read shows without one. When wf is non-nil,
+// not-reached main steps are appended as outlined markers.
+func (s *server) tableRow(r store.Run, wf *workflow.Workflow) runRow {
 	row := s.runRow(r)
-	if chain, err := s.History.Chain(r.ID); err == nil {
-		for _, st := range chain {
-			stStatus := status(st.Status)
-			if st.Kind == "stop" && stStatus == out.OK {
-				stStatus = out.Skipped
+	chain, err := s.History.Chain(r.ID)
+	if err != nil {
+		return row
+	}
+	var reached []chainStep
+	stopped := false
+	for _, st := range chain {
+		stStatus := status(st.Status)
+		if st.Kind == "stop" && stStatus == out.OK {
+			stStatus = out.Skipped
+			stopped = true
+		}
+		reached = append(reached, chainStep{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Status: stStatus})
+	}
+	if wf != nil && len(wf.Steps) > 0 && (row.Status == out.Failed || row.Status == out.Cancelled || row.Status == out.Running || row.Status == out.Queued || stopped) {
+		mainCount := 0
+		for mainCount < len(reached) && mainCount < len(wf.Steps) && s.clean(wf.Steps[mainCount].Name) == reached[mainCount].Name {
+			mainCount++
+		}
+		failNames := map[string]bool{}
+		for _, st := range wf.OnFailure {
+			failNames[s.clean(st.Name)] = true
+		}
+		restAreOnFailure := true
+		for _, cs := range reached[mainCount:] {
+			if !failNames[cs.Name] {
+				restAreOnFailure = false
+				break
 			}
-			row.Chain = append(row.Chain, chainStep{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Status: stStatus})
+		}
+		if restAreOnFailure {
+			row.Chain = append(row.Chain, reached[:mainCount]...)
+			for _, st := range wf.Steps[mainCount:] {
+				row.Chain = append(row.Chain, chainStep{Name: s.clean(st.Name), Kind: st.Kind})
+			}
+			for _, cs := range reached[mainCount:] {
+				cs.OnFailure = true
+				row.Chain = append(row.Chain, cs)
+			}
+			return row
 		}
 	}
+	row.Chain = reached
 	return row
 }
 
@@ -196,7 +240,7 @@ var (
 	jsonNumberRE = regexp.MustCompile(`^(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(,?)$`)
 	jsonBoolRE   = regexp.MustCompile(`^(true|false|null)(,?)$`)
 	jsonItemRE   = regexp.MustCompile(`^(\s*)("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)(,?)$`)
-	redactedRE   = regexp.MustCompile(`•••• \$\{secrets\.[a-z0-9_]+\}`)
+	redactedRE   = regexp.MustCompile(`•••• (?:\$\{secrets\.[a-z0-9_]+\}|\(not stored\))`)
 )
 
 // appendRedacted splits text on redaction marks, giving non-redacted spans cls.
@@ -318,7 +362,11 @@ func (s *server) workflows(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(last) == 1 {
-			lr := s.tableRow(last[0])
+			var wf *workflow.Workflow
+			if f.Active {
+				wf = f.Workflow
+			}
+			lr := s.tableRow(last[0], wf)
 			row.Last = &lr
 			if lr.Status == out.Failed {
 				failing++
@@ -326,6 +374,21 @@ func (s *server) workflows(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Workflows = append(p.Workflows, row)
 	}
+	sort.Slice(p.Workflows, func(i, j int) bool {
+		ni := p.Workflows[i].Name
+		if ni == "" {
+			ni = p.Workflows[i].Slug
+		}
+		nj := p.Workflows[j].Name
+		if nj == "" {
+			nj = p.Workflows[j].Slug
+		}
+		li, lj := strings.ToLower(ni), strings.ToLower(nj)
+		if li != lj {
+			return li < lj
+		}
+		return p.Workflows[i].Slug < p.Workflows[j].Slug
+	})
 	if n := len(p.Workflows); n > 0 {
 		label := "workflows"
 		if n == 1 {
@@ -353,6 +416,8 @@ type stepRow struct {
 	Kind    string
 	Summary string
 	If      string
+	Timeout string
+	Retry   string
 }
 
 func (s *server) stepSummary(st *workflow.Step) (summary, cond string) {
@@ -493,19 +558,22 @@ func (s *server) secretNames() []string {
 
 type workflowPage struct {
 	base
-	WF           wfRow
-	CanEdit      bool
-	Steps        []stepRow
-	OnFailure    []stepRow
-	Source       []seg
-	Runs         []runRow
-	RunsTable    runsTable
-	Payload      string
-	PayloadError string
-	WebhookURL   string
-	WebhookCurl  string
-	DryRun       *dryRunView
+	WF            wfRow
+	CanEdit       bool
+	MissingSecret bool
+	Steps         []stepRow
+	OnFailure     []stepRow
+	Source        []seg
+	Runs          []runRow
+	RunsTable     runsTable
+	Payload       string
+	PayloadError  string
+	WebhookURL    string
+	WebhookCurl   string
+	DryRun        *dryRunView
 }
+
+var missingSecretRE = regexp.MustCompile(`secret "([a-z][a-z0-9_]*)" is not defined`)
 
 // findWorkflow returns the file with this slug, or false.
 func (s *server) findWorkflow(slug string) (File, bool, error) {
@@ -521,8 +589,44 @@ func (s *server) findWorkflow(slug string) (File, bool, error) {
 	return File{}, false, nil
 }
 
-// workflow is GET /workflows/<slug>.
+// workflow is GET /workflows/<slug>. When ?dry_run=1 is set by an editor or
+// admin, it evaluates the dry-run preview from ?payload= (default {}).
 func (s *server) workflow(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("dry_run") == "1" && s.who(r).level() >= editor {
+		slug := r.PathValue("slug")
+		text := strings.TrimSpace(r.URL.Query().Get("payload"))
+		var payload any = map[string]any{}
+		if text != "" {
+			v, err := steps.DecodeJSON(strings.NewReader(text))
+			if err != nil {
+				s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error(), nil)
+				return
+			}
+			payload = v
+		} else {
+			text = "{}"
+		}
+		f, ok, err := s.findWorkflow(slug)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		if !ok {
+			s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+			return
+		}
+		if !f.Active || f.Workflow == nil {
+			var errs []string
+			for _, e := range f.Errors {
+				errs = append(errs, s.clean(e))
+			}
+			s.fail(w, r, http.StatusConflict, "Not previewed", fmt.Sprintf("The workflow %s does not validate, so it could not be previewed. Fix the file and try again:", slug), errs)
+			return
+		}
+		view := s.buildDryRun(r, f.Workflow, payload)
+		s.workflowPage(w, r, http.StatusOK, text, "", view)
+		return
+	}
 	s.workflowPage(w, r, http.StatusOK, "", "", nil)
 }
 
@@ -591,20 +695,28 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 		base: s.base(w, r, "workflows"), WF: s.wfRow(f), CanEdit: s.mayEdit(r), Source: segments(s.clean(string(f.Source))),
 		Payload: s.clean(payload), PayloadError: s.clean(payloadErr), DryRun: preview,
 	}
+	for _, e := range f.Errors {
+		if missingSecretRE.MatchString(e) {
+			p.MissingSecret = true
+			break
+		}
+	}
 	if f.Active && f.Workflow.Trigger.Kind == workflow.Webhook && f.Workflow.Trigger.Path != "" {
 		p.WebhookURL = s.clean(s.webhookURL(r, f.Workflow.Trigger.Path))
 		p.WebhookCurl = s.clean(s.webhookCurl(p.WebhookURL, f.Workflow.Trigger))
 	}
 	for _, st := range f.Workflow.Steps {
-		sum, cond := s.stepSummary(st)
-		p.Steps = append(p.Steps, stepRow{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Summary: sum, If: cond})
+		p.Steps = append(p.Steps, s.buildStepRow(st))
 	}
 	for _, st := range f.Workflow.OnFailure {
-		sum, cond := s.stepSummary(st)
-		p.OnFailure = append(p.OnFailure, stepRow{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Summary: sum, If: cond})
+		p.OnFailure = append(p.OnFailure, s.buildStepRow(st))
+	}
+	var activeWF *workflow.Workflow
+	if f.Active {
+		activeWF = f.Workflow
 	}
 	for _, run := range runs {
-		p.Runs = append(p.Runs, s.tableRow(run))
+		p.Runs = append(p.Runs, s.tableRow(run, activeWF))
 	}
 	p.RunsTable = runsTable{Runs: p.Runs, HideWorkflow: true}
 	s.page(w, code, "workflow", p)
@@ -625,38 +737,23 @@ func (s *server) fire(w http.ResponseWriter, r *http.Request) {
 	s.start(w, r, r.PathValue("slug"), payload, store.Meta{})
 }
 
-// dryRun is POST /workflows/<slug>/dry-run: preview expressions and step
-// conditions inline without executing any step or recording a run.
-func (s *server) dryRun(w http.ResponseWriter, r *http.Request) {
-	slug := r.PathValue("slug")
-	text := strings.TrimSpace(r.PostFormValue("payload"))
-	var payload any = map[string]any{}
-	if text != "" {
-		v, err := steps.DecodeJSON(strings.NewReader(text))
-		if err != nil {
-			s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error(), nil)
-			return
+func (s *server) buildStepRow(st *workflow.Step) stepRow {
+	sum, cond := s.stepSummary(st)
+	row := stepRow{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Summary: sum, If: cond}
+	if st.Timeout > 0 {
+		row.Timeout = "timeout " + st.Timeout.String()
+	}
+	if st.Retry != nil && st.Retry.Attempts > 1 {
+		row.Retry = fmt.Sprintf("retry %d", st.Retry.Attempts)
+		if st.Retry.Delay > 0 {
+			row.Retry += ", delay " + st.Retry.Delay.String()
 		}
-		payload = v
 	}
-	f, ok, err := s.findWorkflow(slug)
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	if !ok {
-		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
-		return
-	}
-	if !f.Active || f.Workflow == nil {
-		var errs []string
-		for _, e := range f.Errors {
-			errs = append(errs, s.clean(e))
-		}
-		s.fail(w, r, http.StatusConflict, "Not previewed", fmt.Sprintf("The workflow %s does not validate, so it could not be previewed. Fix the file and try again:", slug), errs)
-		return
-	}
-	res := engine.DryRun(r.Context(), f.Workflow, payload, engine.DryRunOptions{
+	return row
+}
+
+func (s *server) buildDryRun(r *http.Request, wf *workflow.Workflow, payload any) *dryRunView {
+	res := engine.DryRun(r.Context(), wf, payload, engine.DryRunOptions{
 		SecretNames: s.secretNames(),
 		Redactor:    s.Redactor,
 	})
@@ -677,20 +774,23 @@ func (s *server) dryRun(w http.ResponseWriter, r *http.Request) {
 			IfError:      s.clean(st.IfError),
 			WouldRun:     st.WouldRun,
 			BadgeClass:   out.OK,
-			BadgeLabel:   "would run",
+			BadgeLabel:   "Would run",
 			ForEachCount: st.ForEachCount,
 			ForEachError: s.clean(st.ForEachError),
 		}
 		switch {
 		case st.IfStatus == engine.IfError || st.ForEachError != "" || len(st.ConfigErrors) > 0:
 			sv.BadgeClass = out.Failed
-			sv.BadgeLabel = "error"
+			sv.BadgeLabel = "Error"
+		case st.Phase == "on_failure":
+			sv.BadgeClass = out.Skipped
+			sv.BadgeLabel = "Runs only if a step fails"
 		case st.WouldRun == "no":
 			sv.BadgeClass = out.Skipped
-			sv.BadgeLabel = "skipped"
+			sv.BadgeLabel = "Would skip"
 		case st.WouldRun == "maybe":
 			sv.BadgeClass = out.Queued
-			sv.BadgeLabel = "maybe"
+			sv.BadgeLabel = "Maybe"
 		}
 		if st.Config != nil {
 			sv.HasConfig = true
@@ -704,10 +804,42 @@ func (s *server) dryRun(w http.ResponseWriter, r *http.Request) {
 		}
 		view.Steps = append(view.Steps, sv)
 	}
-	if text == "" {
-		text = "{}"
+	return view
+}
+
+// dryRun is POST /workflows/<slug>/dry-run: validate payload and redirect to a
+// GET preview URL so reloading the result never re-submits the form.
+func (s *server) dryRun(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	text := strings.TrimSpace(r.PostFormValue("payload"))
+	if text != "" {
+		if _, err := steps.DecodeJSON(strings.NewReader(text)); err != nil {
+			s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error(), nil)
+			return
+		}
 	}
-	s.workflowPage(w, r, http.StatusOK, text, "", view)
+	f, ok, err := s.findWorkflow(slug)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if !ok {
+		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		return
+	}
+	if !f.Active || f.Workflow == nil {
+		var errs []string
+		for _, e := range f.Errors {
+			errs = append(errs, s.clean(e))
+		}
+		s.fail(w, r, http.StatusConflict, "Not previewed", fmt.Sprintf("The workflow %s does not validate, so it could not be previewed. Fix the file and try again:", slug), errs)
+		return
+	}
+	v := url.Values{"dry_run": {"1"}}
+	if text != "" && text != "{}" {
+		v.Set("payload", text)
+	}
+	http.Redirect(w, r, "/workflows/"+url.PathEscape(slug)+"?"+v.Encode()+"#dry-run-preview", http.StatusSeeOther)
 }
 
 // start starts a run and sends the browser to it.
@@ -745,9 +877,9 @@ type runsPage struct {
 	Status, Workflow string
 	Query, From, To  string
 	ClearHref        string
-	Runs             []runRow
-	RunsTable        runsTable
-	Newest, Older    string // links; empty when there is no such page
+	Runs                []runRow
+	RunsTable           runsTable
+	Newest, Newer, Older string // links; empty when there is no such page
 }
 
 var statusLabels = map[string]string{
@@ -796,6 +928,17 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Before = n
 	}
+	var prev []int64
+	if rawPrev := q.Get("prev"); rawPrev != "" {
+		for _, part := range strings.Split(rawPrev, ",") {
+			if n, err := strconv.ParseInt(part, 10, 64); err == nil && n > 0 {
+				prev = append(prev, n)
+			}
+		}
+		if len(prev) > 32 {
+			prev = prev[len(prev)-32:]
+		}
+	}
 	runs, err := s.History.List(f)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -816,8 +959,12 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		To:       s.clean(toRaw),
 	}
 	known := false
+	wfBySlug := make(map[string]*workflow.Workflow, len(files))
 	for _, file := range files {
 		p.Slugs = append(p.Slugs, s.clean(file.Workflow.Slug))
+		if file.Active && file.Workflow != nil {
+			wfBySlug[file.Workflow.Slug] = file.Workflow
+		}
 		known = known || file.Workflow.Slug == f.Workflow
 	}
 	if f.Workflow != "" && !known {
@@ -842,10 +989,17 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 		}
 		return v
 	}
-	link := func(before int64) string {
+	link := func(before int64, stack []int64) string {
 		v := baseValues(f.Status)
 		if before > 0 {
 			v.Set("before", strconv.FormatInt(before, 10))
+		}
+		if len(stack) > 0 {
+			parts := make([]string, len(stack))
+			for i, id := range stack {
+				parts[i] = strconv.FormatInt(id, 10)
+			}
+			v.Set("prev", strings.Join(parts, ","))
 		}
 		if len(v) == 0 {
 			return "/runs"
@@ -868,16 +1022,38 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(runs) > runsPerPage {
 		runs = runs[:runsPerPage]
-		p.Older = link(runs[len(runs)-1].ID)
+		nextStack := append([]int64(nil), prev...)
+		if f.Before > 0 {
+			nextStack = append(nextStack, f.Before)
+			if len(nextStack) > 32 {
+				nextStack = nextStack[len(nextStack)-32:]
+			}
+		}
+		p.Older = link(runs[len(runs)-1].ID, nextStack)
 	}
 	if f.Before > 0 {
-		p.Newest = link(0)
+		p.Newest = link(0, nil)
+		if len(prev) > 0 {
+			p.Newer = link(prev[len(prev)-1], prev[:len(prev)-1])
+		} else {
+			p.Newer = link(0, nil)
+		}
 	}
 	for _, run := range runs {
-		p.Runs = append(p.Runs, s.tableRow(run))
+		p.Runs = append(p.Runs, s.tableRow(run, wfBySlug[run.Workflow]))
 	}
 	p.RunsTable = runsTable{Runs: p.Runs, HideWorkflow: false}
 	s.page(w, http.StatusOK, "runs", p)
+}
+
+// forEachItemView is one item row of a for_each step.
+type forEachItemView struct {
+	Index     int
+	Status    string // ok, failed, cancelled, or "" for not reached
+	Attempt   string
+	Error     string
+	Output    []seg
+	HasOutput bool
 }
 
 // attemptView is one attempt of a step.
@@ -886,12 +1062,15 @@ type attemptView struct {
 	Input, Output         []seg
 	Error                 string
 	HasInput, HasOutput   bool
+	ForEachItems          []forEachItemView
+	ForEachAttempts       bool
 }
 
 // stepView is one step of a run: its last attempt, and the ones before.
 type stepView struct {
 	Name, Kind, Status, Took, Attempt string
 	Stopped                           string // the reason a stop step gave
+	OnFailure                         bool
 	Last                              attemptView
 	Earlier                           []attemptView
 }
@@ -911,6 +1090,7 @@ type runPage struct {
 	HasSnapshot    bool
 	Steps          []stepView
 	NotReached     []chainStep
+	OnFailure      []stepView
 	Waiting        bool   // the run is running/queued: steps not reached yet are waiting
 	IsActive       bool   // run is currently running or queued
 	CanCancel      bool   // runner supports Cancel and user can run
@@ -928,9 +1108,83 @@ func isEmptyPayload(v any) bool {
 	return false
 }
 
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	}
+	return 0, false
+}
+
+func (s *server) parseForEach(output any, stepStatus, stepErr string) ([]forEachItemView, bool) {
+	m, ok := output.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	results, ok := m["results"].([]any)
+	if !ok {
+		return nil, false
+	}
+	if _, hasCount := m["count"]; !hasCount || len(results) == 0 {
+		return nil, false
+	}
+	statuses, _ := m["statuses"].([]any)
+	attempts, _ := m["attempts"].([]any)
+	failedIdx := -1
+	if fi, ok := asInt(m["failed_index"]); ok {
+		failedIdx = fi
+	}
+	items := make([]forEachItemView, 0, len(results))
+	hasAttempts := false
+	for i, res := range results {
+		st := ""
+		if i < len(statuses) {
+			if raw, ok := statuses[i].(string); ok {
+				if raw != "not reached" {
+					st = status(raw)
+				}
+			}
+		} else if res != nil || stepStatus == out.OK {
+			st = out.OK
+		}
+		att := ""
+		if i < len(attempts) {
+			if n, ok := asInt(attempts[i]); ok && n > 0 {
+				att = strconv.Itoa(n)
+				hasAttempts = true
+			}
+		}
+		errStr := ""
+		if i == failedIdx && stepErr != "" {
+			errStr = s.clean(stepErr)
+		}
+		iv := forEachItemView{
+			Index:     i,
+			Status:    st,
+			Attempt:   att,
+			Error:     errStr,
+			HasOutput: res != nil,
+		}
+		if res != nil {
+			iv.Output = s.pretty(res)
+		}
+		items = append(items, iv)
+	}
+	return items, hasAttempts
+}
+
 func (s *server) attempt(a store.Attempt) attemptView {
 	v := attemptView{Status: status(a.Status), Error: s.clean(a.Error), HasInput: a.Input != nil, HasOutput: a.Output != nil}
-	if a.Status != out.Skipped && a.Status != out.Reused {
+	if a.Status == out.Running && a.Duration == 0 && !a.Started.IsZero() {
+		v.Took = out.Duration(max(s.Now().Sub(a.Started), 0))
+	} else if a.Status != out.Skipped && a.Status != out.Reused {
 		v.Took = out.Duration(a.Duration)
 	}
 	if a.Attempts > 1 {
@@ -941,6 +1195,7 @@ func (s *server) attempt(a store.Attempt) attemptView {
 	}
 	if v.HasOutput {
 		v.Output = s.pretty(a.Output)
+		v.ForEachItems, v.ForEachAttempts = s.parseForEach(a.Output, v.Status, a.Error)
 	}
 	return v
 }
@@ -966,38 +1221,51 @@ func (s *server) stepViews(attempts []store.Attempt) []stepView {
 	return views
 }
 
-// notReached names the steps of the workflow that come after the ones the
-// run reached. It prefers the workflow YAML snapshot stored with the run so
-// audits stay accurate after edits or deletion, falling back to the live
-// workflow file for older runs without a snapshot.
-func (s *server) notReached(run *store.Run, reached []stepView) []chainStep {
-	var wfSteps []*workflow.Step
+// workflowForRun returns the workflow definition for run, preferring the
+// stored YAML snapshot and falling back to the live workflow file.
+func (s *server) workflowForRun(run *store.Run) *workflow.Workflow {
 	if run.WorkflowYAML != "" {
 		wf, _ := workflow.Parse(run.Workflow+".yaml", []byte(run.WorkflowYAML), nil)
 		if wf != nil && len(wf.Steps) > 0 {
-			wfSteps = wf.Steps
+			return wf
 		}
 	}
-	if wfSteps == nil {
-		f, ok, err := s.findWorkflow(run.Workflow)
-		if err != nil || !ok || !f.Active {
-			return nil
-		}
-		wfSteps = f.Workflow.Steps
-	}
-	if len(wfSteps) < len(reached) {
+	f, ok, err := s.findWorkflow(run.Workflow)
+	if err != nil || !ok || !f.Active {
 		return nil
 	}
-	for i, v := range reached {
-		if s.clean(wfSteps[i].Name) != v.Name {
-			return nil
+	return f.Workflow
+}
+
+// splitSteps separates reached main steps from on_failure steps and computes
+// the main steps that were not reached by comparing against wf.Steps only.
+func (s *server) splitSteps(run *store.Run, reached []stepView) (mainSteps, onFailure []stepView, notReached []chainStep) {
+	wf := s.workflowForRun(run)
+	if wf == nil || len(wf.Steps) == 0 {
+		return reached, nil, nil
+	}
+	mainCount := 0
+	for mainCount < len(reached) && mainCount < len(wf.Steps) && s.clean(wf.Steps[mainCount].Name) == reached[mainCount].Name {
+		mainCount++
+	}
+	failNames := map[string]bool{}
+	for _, st := range wf.OnFailure {
+		failNames[s.clean(st.Name)] = true
+	}
+	for _, v := range reached[mainCount:] {
+		if !failNames[v.Name] {
+			return reached, nil, nil
 		}
 	}
-	var rest []chainStep
-	for _, st := range wfSteps[len(reached):] {
-		rest = append(rest, chainStep{Name: s.clean(st.Name), Kind: st.Kind})
+	mainSteps = reached[:mainCount]
+	for _, v := range reached[mainCount:] {
+		v.OnFailure = true
+		onFailure = append(onFailure, v)
 	}
-	return rest
+	for _, st := range wf.Steps[mainCount:] {
+		notReached = append(notReached, chainStep{Name: s.clean(st.Name), Kind: st.Kind})
+	}
+	return mainSteps, onFailure, notReached
 }
 
 // runID reads the {id} in the path; false for anything but a positive number.
@@ -1060,11 +1328,14 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		p.HasSnapshot = true
 		p.Snapshot = segments(s.clean(strings.TrimRight(run.WorkflowYAML, "\n")))
 	}
-	p.Steps = s.stepViews(run.Steps)
+	allSteps := s.stepViews(run.Steps)
+	mainSteps, onFailure, notReached := s.splitSteps(run, allSteps)
+	p.Steps = mainSteps
+	p.OnFailure = onFailure
 	stopped := len(p.Steps) > 0 && p.Steps[len(p.Steps)-1].Stopped != ""
 	p.IsActive = p.Run.Status == out.Running || p.Run.Status == out.Queued
-	if p.IsActive || p.Run.Status == out.Failed || p.Run.Status == out.Cancelled || stopped {
-		p.NotReached = s.notReached(run, p.Steps)
+	if p.IsActive || p.Run.Status == out.Failed || p.Run.Status == out.Cancelled || stopped || len(p.OnFailure) > 0 {
+		p.NotReached = notReached
 	}
 	if p.IsActive {
 		p.Waiting = true

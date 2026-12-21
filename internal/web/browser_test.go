@@ -4,14 +4,21 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -30,13 +37,33 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 		}
 	}
 
-	// Build a site with runs, a normal workflow, and a long-slug workflow (as in
-	// the /runs workflow filter <select> and /workflows/<slug> recent runs table).
+	// Build a site with runs, a normal workflow, a long-slug workflow, an invalid
+	// workflow, a 12-step pipeline with a 12-step last run, and a failed run with on_failure.
 	runs := everyStatus()
 	runs[0].FiredBy = "keith"
 	runs[0].Workflow = "a"
 	longSlug := "very-long-workflow-slug-that-must-not-push-the-viewport-past-360px-wide"
 	runs[1].Workflow = longSlug
+
+	var twelveSteps []*workflow.Step
+	var twelveAttempts []store.Attempt
+	for i := 1; i <= 12; i++ {
+		name := fmt.Sprintf("step_%02d", i)
+		twelveSteps = append(twelveSteps, &workflow.Step{Name: name, Kind: "command"})
+		twelveAttempts = append(twelveAttempts, store.Attempt{Name: name, Kind: "command", Status: out.OK, Attempt: 1, Attempts: 1, Started: t0, Duration: 10 * time.Millisecond})
+	}
+	runs = append(runs,
+		store.Run{ID: 10, Workflow: "long-pipeline", Trigger: "webhook", Status: out.OK, Started: t0, Finished: t0.Add(time.Second), Payload: map[string]any{}, Steps: twelveAttempts},
+		store.Run{
+			ID: 11, Workflow: "backup", Trigger: "manual", Status: out.Failed, Started: t0, Finished: t0.Add(2 * time.Second),
+			Payload: map[string]any{"target": "prod"}, Error: `step "upload": exit code 7`,
+			Steps: []store.Attempt{
+				{Name: "dump", Kind: "command", Status: out.OK, Attempt: 1, Attempts: 1, Started: t0, Duration: time.Second},
+				{Name: "upload", Kind: "command", Status: out.Failed, Attempt: 1, Attempts: 1, Started: t0.Add(time.Second), Duration: time.Second, Error: "exit code 7"},
+				{Name: "page", Kind: "command", Status: out.OK, Attempt: 1, Attempts: 1, Started: t0.Add(2 * time.Second), Duration: 10 * time.Millisecond},
+			},
+		},
+	)
 	wfA := &workflow.Workflow{
 		Slug:    "a",
 		Name:    "Alpha",
@@ -45,15 +72,47 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 	}
 	wfLong := &workflow.Workflow{
 		Slug:    longSlug,
-		Name:    "Long",
+		Name:    "Quarterly revenue report for the finance team and the two outside accountants",
 		Trigger: workflow.Trigger{Kind: workflow.Webhook, Path: "/hooks/long"},
 		Steps:   []*workflow.Step{{Name: "fetch", Kind: "http"}},
 	}
+	wfTwelve := &workflow.Workflow{
+		Slug:    "long-pipeline",
+		Name:    "Long pipeline",
+		Trigger: workflow.Trigger{Kind: workflow.Webhook, Path: "/hooks/pipeline"},
+		Steps:   twelveSteps,
+	}
+	wfBackup := &workflow.Workflow{
+		Slug:    "backup",
+		Name:    "Nightly backup",
+		Trigger: workflow.Trigger{Kind: workflow.Schedule, Cron: "30 2 * * *"},
+		Steps: []*workflow.Step{
+			{Name: "dump", Kind: "command"},
+			{Name: "upload", Kind: "command"},
+			{Name: "verify", Kind: "command"},
+			{Name: "announce", Kind: "command"},
+		},
+		OnFailure: []*workflow.Step{{Name: "page", Kind: "command"}},
+	}
+	wfBad := &workflow.Workflow{Slug: "disk-alert", Name: "Disk alert"}
 	files := []File{
 		{Path: "/data/workflows/a.yaml", Workflow: wfA, Active: true, Source: []byte("name: Alpha\n")},
 		{Path: "/data/workflows/" + longSlug + ".yaml", Workflow: wfLong, Active: true, Source: []byte("name: Long\n")},
+		{Path: "/data/workflows/long-pipeline.yaml", Workflow: wfTwelve, Active: true, Source: []byte("name: Long pipeline\n")},
+		{Path: "/data/workflows/backup.yaml", Workflow: wfBackup, Active: true, Source: []byte("name: Nightly backup\n")},
+		{Path: "/data/workflows/disk-alert.yaml", Workflow: wfBad, Active: false, Errors: []string{`disk-alert.yaml: step "alert": http.json.topic: secret "ntfy_topic" is not defined (line 24)`}},
 	}
-	openSrv := fakeSite(t, secrets.Map{}, runs, files)
+	tokDir := t.TempDir()
+	tokLive, err := tokens.OpenLive(filepath.Join(tokDir, tokens.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	openSrv := httptest.NewServer(New(Options{
+		History: &fakeHistory{runs: runs}, Workflows: fakeWorkflows{files}, Runner: noRunner{},
+		Redactor: secrets.NewRedactor(secrets.Map{}), Now: func() time.Time { return t0.Add(4 * time.Second) },
+		Tokens: tokLive,
+	}))
+	t.Cleanup(openSrv.Close)
 
 	// Start chromedriver on a free port.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -171,11 +230,140 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 		}
 	}
 
-	for _, p := range []string{"/", "/runs", "/workflows/a", "/runs/1", "/settings"} {
+	for _, p := range []string{"/", "/runs", "/workflows/a", "/runs/1", "/runs/11", "/settings", "/tokens"} {
 		checkPage(p, openSrv.URL+p)
 	}
 
-	// Also check /users and /profile on an accounts site.
+	// Create a token in the browser and verify the reveal page has no overflow at 360px.
+	wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": openSrv.URL + "/tokens"})
+	wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
+		"script": `
+			document.getElementById('tok-name').value = 'phone-agent';
+			document.querySelector('form[action="/tokens"]').submit();
+		`,
+		"args": []any{},
+	})
+	time.Sleep(300 * time.Millisecond)
+	resTok := wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
+		"script": `return {cw: document.documentElement.clientWidth, sw: document.documentElement.scrollWidth, hasTok: document.body.innerText.includes('onq_tk_')};`,
+		"args":   []any{},
+	})
+	vt, _ := resTok["value"].(map[string]any)
+	if hasTok, _ := vt["hasTok"].(bool); !hasTok {
+		t.Errorf("POST /tokens did not reveal created token")
+	}
+	if sw, cw := vt["sw"].(float64), vt["cw"].(float64); sw > cw {
+		t.Errorf("POST /tokens reveal overflows at 360px: scrollWidth=%.0f > clientWidth=%.0f", sw, cw)
+	}
+
+	// Check 1280px desktop width: no page overflow and no table wider than its frame.
+	wdCall("POST", "/session/"+sid+"/window/rect", map[string]any{"width": 1280, "height": 900})
+	for _, p := range []string{"/", "/runs", "/runs/11", "/tokens"} {
+		wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": openSrv.URL + p})
+		res := wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
+			"script": `
+				const cw = document.documentElement.clientWidth;
+				const sw = document.documentElement.scrollWidth;
+				const wide = [];
+				for (const w of document.querySelectorAll('.table-wrap')) {
+					const tbl = w.querySelector('table');
+					if (tbl && tbl.scrollWidth > w.clientWidth + 1) {
+						wide.push(tbl.className + ' ' + tbl.scrollWidth + '>' + w.clientWidth);
+					}
+				}
+				return {cw, sw, wide};
+			`,
+			"args": []any{},
+		})
+		v, _ := res["value"].(map[string]any)
+		if sw, cw := v["sw"].(float64), v["cw"].(float64); sw > cw {
+			t.Errorf("%s overflows at 1280px: scrollWidth=%.0f > clientWidth=%.0f", p, sw, cw)
+		}
+		if wide, _ := v["wide"].([]any); len(wide) > 0 {
+			t.Errorf("%s has table wider than its frame at 1280px: %v", p, wide)
+		}
+	}
+
+	// Editor line-number alignment test: verify line N of the gutter sits beside
+	// line N of the textarea at both 1280px and 360px for 1, 30, and 300 lines.
+	makeYAML := func(lines int) string {
+		if lines <= 1 {
+			return "name: One"
+		}
+		var b strings.Builder
+		b.WriteString("name: Lines\n")
+		for i := 2; i <= lines; i++ {
+			fmt.Fprintf(&b, "# line %d\n", i)
+		}
+		return strings.TrimSuffix(b.String(), "\n")
+	}
+	edSite := newSite(t, secrets.Map{}, map[string]string{
+		"lines1.yaml":   makeYAML(1),
+		"lines30.yaml":  makeYAML(30),
+		"lines300.yaml": makeYAML(300),
+	})
+	for _, width := range []int{1280, 360} {
+		wdCall("POST", "/session/"+sid+"/window/rect", map[string]any{"width": width, "height": 900})
+		for _, tc := range []struct {
+			slug  string
+			check []int
+		}{
+			{"lines1", []int{1}},
+			{"lines30", []int{1, 15, 30}},
+			{"lines300", []int{1, 30, 150, 300}},
+		} {
+			wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": edSite.URL + "/workflows/" + tc.slug + "/edit"})
+			res := wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
+				"script": `
+					const checks = arguments[0];
+					const ta = document.getElementById('text');
+					const lines = document.querySelectorAll('.editor-gutter__line');
+					const taStyle = getComputedStyle(ta);
+					const taRect = ta.getBoundingClientRect();
+					const padTop = parseFloat(taStyle.paddingTop);
+					const lh = parseFloat(taStyle.lineHeight);
+					const diffs = [];
+					for (const n of checks) {
+						const el = lines[n - 1];
+						if (!el) { diffs.push({n, err: 'missing gutter line'}); continue; }
+						const gTop = el.getBoundingClientRect().top;
+						const tTop = taRect.top + padTop + (n - 1) * lh;
+						diffs.push({n, diff: gTop - tTop, gTop, tTop});
+					}
+					return {
+						cw: document.documentElement.clientWidth,
+						sw: document.documentElement.scrollWidth,
+						taScrollTop: ta.scrollTop,
+						taScrollH: ta.scrollHeight,
+						taClientH: ta.clientHeight,
+						diffs,
+					};
+				`,
+				"args": []any{tc.check},
+			})
+			v, _ := res["value"].(map[string]any)
+			if sw, cw := v["sw"].(float64), v["cw"].(float64); sw > cw {
+				t.Errorf("%s editor overflows at %dpx: scrollWidth=%.0f > clientWidth=%.0f", tc.slug, width, sw, cw)
+			}
+			if sh, ch := v["taScrollH"].(float64), v["taClientH"].(float64); sh > ch+2 {
+				t.Errorf("%s editor textarea scrolls vertically at %dpx: scrollHeight=%.0f > clientHeight=%.0f", tc.slug, width, sh, ch)
+			}
+			diffs, _ := v["diffs"].([]any)
+			for _, raw := range diffs {
+				d, _ := raw.(map[string]any)
+				if errStr, ok := d["err"].(string); ok && errStr != "" {
+					t.Errorf("%s at %dpx: %s", tc.slug, width, errStr)
+					continue
+				}
+				if diff, _ := d["diff"].(float64); math.Abs(diff) > 1.5 {
+					t.Errorf("%s at %dpx line %.0f misaligned by %.2fpx (gutter=%.1f, text=%.1f)", tc.slug, width, d["n"].(float64), diff, d["gTop"].(float64), d["tTop"].(float64))
+				}
+			}
+		}
+	}
+
+	// Also check /users and /profile on an accounts site at 360px.
+	wdCall("POST", "/session/"+sid+"/window/rect", map[string]any{"width": 360, "height": 800})
 	accSrv := newAccountSite(t, accountSiteOpts{accounts: true})
 
 	// Log in on accSrv in the browser.

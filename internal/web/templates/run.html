@@ -11,10 +11,13 @@
         {{- if .Cancelled}}
         <span>{{icon "circle-stop"}}{{.Cancelled}}</span>
         {{- end}}
-        <span class="data">{{icon "clock"}}<span class="visually-hidden">Started </span><time datetime="{{.Run.StartedISO}}">{{.Run.Started}}</time></span>
+        <span class="data">{{icon "clock"}}<span>Started </span><time datetime="{{.Run.StartedISO}}">{{.Run.Started}}</time></span>
+        {{- if .Run.Finished}}
+        <span class="data"><span>Ended </span><time datetime="{{.Run.FinishedISO}}">{{.Run.Finished}}</time></span>
+        {{- end}}
         <span class="data">{{icon "timer"}}{{if eq .Run.Status "queued"}}queued for {{else if eq .Run.Status "running"}}running for {{else}}took {{end}}{{.Run.Took}}</span>
         {{- if .ShortHash}}
-        <span class="data" title="Workflow SHA-256: {{.WorkflowHash}}">{{icon "file-text"}}{{.ShortHash}}</span>
+        <span class="data" title="Workflow SHA-256: {{.WorkflowHash}}">{{icon "file-text"}}workflow file at run time: {{if .HasSnapshot}}<a href="#workflow-snapshot">{{.ShortHash}}</a>{{else}}{{.ShortHash}}{{end}}</span>
         {{- end}}
         {{- if .IsActive}}
         <span><a href="{{.LiveToggleHref}}">{{if .LivePaused}}Resume auto-refresh{{else}}Pause auto-refresh{{end}}</a></span>
@@ -23,6 +26,7 @@
     </div>
     {{- if .CanRun}}
     <div class="page-heading__action">
+      {{- if .IsActive}}
       <div class="page-heading__actions">
         {{- if .CanCancel}}
         <form method="post" action="/runs/{{.Run.ID}}/cancel">
@@ -33,28 +37,47 @@
         <form method="post" action="/runs/{{.Run.ID}}/rerun">
           <input type="hidden" name="all" value="true">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <button class="button{{if and (not .IsActive) (not .FailedStep)}} button--primary{{end}}" type="submit">{{icon "rotate-cw"}}Re-run{{if .FailedStep}} all steps{{end}}</button>
+          <button class="button" type="submit">{{icon "rotate-cw"}}Re-run</button>
         </form>
       </div>
       <p class="hint">Uses stored payload (secrets stay redacted).</p>
+      {{- else if and .FailedStep (not .ResumeRefused)}}
+      <form class="rerun-form" method="post" action="/runs/{{.Run.ID}}/rerun">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="page-heading__actions">
+          <button class="button button--primary" type="submit" name="from_step" value="{{.FailedStep}}">{{icon "rotate-cw"}}Re-run from {{.FailedStep}}</button>
+          <button class="button" type="submit" name="all" value="true">{{icon "rotate-cw"}}Re-run all steps</button>
+        </div>
+        <details class="rerun-payload">
+          <summary>{{icon "chevron-right"}}Edit trigger payload before re-running</summary>
+          <textarea name="payload" aria-label="Trigger payload" spellcheck="false" rows="6">{{.EditPayload}}</textarea>
+        </details>
+        <p class="hint">Re-run from {{.FailedStep}} reuses earlier stored outputs. Uses stored payload (secrets stay redacted).</p>
+      </form>
+      {{- else if and .FailedStep .ResumeRefused}}
+      <form method="post" action="/runs/{{.Run.ID}}/rerun">
+        <input type="hidden" name="all" value="true">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="page-heading__actions">
+          <button class="button button--primary" type="submit">{{icon "rotate-cw"}}Re-run all steps</button>
+        </div>
+      </form>
+      <p class="hint">Cannot re-run from {{.FailedStep}}: {{.ResumeRefused}}</p>
+      <p class="hint">Uses stored payload (secrets stay redacted).</p>
+      {{- else}}
+      <form method="post" action="/runs/{{.Run.ID}}/rerun">
+        <input type="hidden" name="all" value="true">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <div class="page-heading__actions">
+          <button class="button button--primary" type="submit">{{icon "rotate-cw"}}Re-run</button>
+        </div>
+      </form>
+      <p class="hint">Uses stored payload (secrets stay redacted).</p>
+      {{- end}}
     </div>
     {{- end}}
   </div>
 </div>
-
-{{- if and .CanRun .FailedStep .ResumeRefused}}
-<p class="hint">Cannot re-run from {{.FailedStep}}: {{.ResumeRefused}}</p>
-{{- else if and .CanRun .FailedStep}}
-<form method="post" action="/runs/{{.Run.ID}}/rerun">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="hidden" name="from_step" value="{{.FailedStep}}">
-  <details><summary>Edit trigger payload</summary>
-    <textarea name="payload" aria-label="Trigger payload" spellcheck="false">{{.EditPayload}}</textarea>
-  </details>
-  <button class="button button--primary" type="submit">{{icon "rotate-cw"}}Re-run from {{if eq .Run.Status "cancelled"}}cancelled{{else}}failed{{end}} step</button>
-  <span class="hint">Starts at {{.FailedStep}} and reuses earlier stored outputs.</span>
-</form>
-{{- end}}
 
 {{- if .Error}}
 <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body step__error">{{.Error}}</div></div>
@@ -69,21 +92,72 @@
   {{- range .NotReached}}
   <li class="chain__step"><a class="chain__node" href="#step-{{.Name}}" aria-label="{{.Name}}: {{if $.Waiting}}waiting{{else}}not reached{{end}}"><span class="chain__marker">{{icon (kindIcon .Kind)}}</span><span class="chain__label">{{.Name}}</span></a></li>
   {{- end}}
+  {{- range .OnFailure}}
+  <li class="chain__step chain__step--{{if .Stopped}}skipped{{else}}{{.Status}}{{end}} chain__step--on-failure"><a class="chain__node" href="#step-{{.Name}}" aria-label="{{.Name}} (on_failure): {{.Status}}"><span class="chain__marker">{{icon (kindIcon .Kind)}}</span><span class="chain__label">{{.Name}}</span></a></li>
+  {{- end}}
 </ol>
 </div>
 
 <section class="section">
   <h2>Steps</h2>
-  {{- if not (or .Steps .NotReached)}}
+  {{- if not (or .Steps .NotReached .OnFailure)}}
   <div class="table-wrap"><p class="empty">{{if .Waiting}}No step has run yet: the run is waiting for its turn or has just started.{{else}}No step ran.{{end}}</p></div>
   {{- else}}
   <ol class="steps">
     {{- range .Steps}}
+    {{template "run-step" .}}
+    {{- end}}
+    {{- range .NotReached}}
+    <li class="step step--pending" id="step-{{.Name}}">
+      <div class="step__head">
+        <span class="step__name">{{.Name}}</span>
+        <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
+        <span class="muted">{{if $.Waiting}}waiting{{else}}not reached{{end}}</span>
+      </div>
+    </li>
+    {{- end}}
+  </ol>
+  {{- end}}
+</section>
+
+{{- if .OnFailure}}
+<section class="section">
+  <h2>On failure</h2>
+  <ol class="steps">
+    {{- range .OnFailure}}
+    {{template "run-step" .}}
+    {{- end}}
+  </ol>
+</section>
+{{- end}}
+
+{{- if .EmptyPayload}}
+<details class="payload-disclosure">
+  <summary>{{icon "chevron-right"}}Trigger payload (empty)</summary>
+  <div class="payload"><div class="payload__label"><span>{{icon (triggerIcon .Run.Trigger)}} {{.Run.Trigger}} payload</span></div>{{template "payload" .Payload}}</div>
+</details>
+{{- else}}
+<section class="section">
+  <h2>Trigger</h2>
+  <div class="payload"><div class="payload__label"><span>{{icon (triggerIcon .Run.Trigger)}} {{.Run.Trigger}} payload</span></div>{{template "payload" .Payload}}</div>
+</section>
+{{- end}}
+
+{{- if .HasSnapshot}}
+<details class="payload-disclosure" id="workflow-snapshot">
+  <summary>{{icon "chevron-right"}}Workflow YAML at run time{{if .ShortHash}} ({{.ShortHash}}){{end}}</summary>
+  <div class="payload"><div class="payload__label"><span>{{icon "file-text"}} {{.Run.Workflow}}.yaml{{if .ShortHash}} — {{.ShortHash}}{{end}}</span></div>{{template "payload" .Snapshot}}</div>
+</details>
+{{- end}}
+{{end}}
+
+{{define "run-step"}}
     {{- $stepName := .Name}}
     <li class="step" id="step-{{.Name}}">
       <div class="step__head">
         <span class="step__name">{{.Name}}</span>
         <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
+        {{- if .OnFailure}}<span class="step__cond data">on_failure</span>{{end}}
         {{template "status" .Status}}
         <span class="step__facts data">{{if .Took}}<span>{{.Took}}</span>{{end}}{{if .Attempt}}<span>{{.Attempt}}</span>{{end}}</span>
       </div>
@@ -98,7 +172,47 @@
           <div class="payload"><div class="payload__label">Input — {{$stepName}}</div>{{template "payload" .Input}}</div>
         </details>
         {{- end}}
+        {{- if .ForEachItems}}
+        <div class="table-wrap">
+          <table class="table foreach-table">
+            <thead>
+              <tr>
+                <th scope="col" class="table__end">#</th>
+                <th scope="col">Status</th>
+                {{- if .ForEachAttempts}}<th scope="col" class="table__end">Attempts</th>{{end}}
+                <th scope="col">Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+            {{- $showAtt := .ForEachAttempts}}
+            {{- range .ForEachItems}}
+              <tr>
+                <td class="table__end data">{{.Index}}</td>
+                <td>{{if .Status}}{{template "status" .Status}}{{else}}<span class="muted">not reached</span>{{end}}</td>
+                {{- if $showAtt}}<td class="table__end data">{{if .Attempt}}{{.Attempt}}{{else}}<span class="muted">—</span>{{end}}</td>{{end}}
+                <td class="table__wrap">
+                  {{- if .Error}}<p class="step__error">{{.Error}}</p>{{end}}
+                  {{- if .HasOutput}}
+                  <details>
+                    <summary>{{icon "chevron-right"}}Output <span class="visually-hidden">for {{$stepName}} item {{.Index}}</span></summary>
+                    <div class="payload"><div class="payload__label">{{$stepName}}[{{.Index}}]</div>{{template "payload" .Output}}</div>
+                  </details>
+                  {{- else if not .Error}}
+                  <span class="muted">—</span>
+                  {{- end}}
+                </td>
+              </tr>
+            {{- end}}
+            </tbody>
+          </table>
+        </div>
         {{- if .HasOutput}}
+        <details>
+          <summary>{{icon "chevron-right"}}Raw output <span class="visually-hidden">for {{$stepName}}</span></summary>
+          <div class="payload"><div class="payload__label">Output — {{$stepName}}</div>{{template "payload" .Output}}</div>
+        </details>
+        {{- end}}
+        {{- else if .HasOutput}}
         <details{{if eq .Status "failed"}} open{{end}}>
           <summary>{{icon "chevron-right"}}Output <span class="visually-hidden">for {{$stepName}}</span></summary>
           <div class="payload"><div class="payload__label">Output — {{$stepName}}</div>{{template "payload" .Output}}</div>
@@ -124,36 +238,4 @@
       </div>
       {{- end}}
     </li>
-    {{- end}}
-    {{- range .NotReached}}
-    <li class="step step--pending" id="step-{{.Name}}">
-      <div class="step__head">
-        <span class="step__name">{{.Name}}</span>
-        <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
-        <span class="muted">{{if $.Waiting}}waiting{{else}}not reached{{end}}</span>
-      </div>
-    </li>
-    {{- end}}
-  </ol>
-  {{- end}}
-</section>
-
-{{- if .EmptyPayload}}
-<details class="payload-disclosure">
-  <summary>{{icon "chevron-right"}}Trigger payload (empty)</summary>
-  <div class="payload"><div class="payload__label"><span>{{icon (triggerIcon .Run.Trigger)}} {{.Run.Trigger}} payload</span></div>{{template "payload" .Payload}}</div>
-</details>
-{{- else}}
-<section class="section">
-  <h2>Trigger</h2>
-  <div class="payload"><div class="payload__label"><span>{{icon (triggerIcon .Run.Trigger)}} {{.Run.Trigger}} payload</span></div>{{template "payload" .Payload}}</div>
-</section>
-{{- end}}
-
-{{- if .HasSnapshot}}
-<details class="payload-disclosure">
-  <summary>{{icon "chevron-right"}}Workflow YAML at run time{{if .ShortHash}} ({{.ShortHash}}){{end}}</summary>
-  <div class="payload"><div class="payload__label"><span>{{icon "file-text"}} {{.Run.Workflow}}.yaml{{if .ShortHash}} — {{.ShortHash}}{{end}}</span></div>{{template "payload" .Snapshot}}</div>
-</details>
-{{- end}}
 {{end}}
