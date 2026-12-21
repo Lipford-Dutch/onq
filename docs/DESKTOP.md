@@ -11,13 +11,23 @@ self-hosted remote OnQ server (for example, `https://onq.example.org`).
 On first launch, OnQ starts in **Local workspace** mode with zero setup:
 
 - Initializes your local data folder (`config.yaml` and `workflows/`) inside
-  the platform app data folder on first run.
+  the platform app data folder on first run. If that fails, OnQ shows the
+  error with the end of `onq.log`, and tries again at the next launch.
 - Launches the bundled `onq serve --stop-on-stdin-eof` process on a free
   loopback port (`127.0.0.1`), retrying if another process claims the port
   first.
-- Stops the local server cleanly via stdin EOF (allowing HTTP requests and
-  running workflows up to 45 seconds to drain) when you choose **Quit OnQ** or
-  switch to a remote server.
+- The bundled server always uses the app's own data folder. It ignores
+  `ONQ_URL`, `ONQ_PROFILE`, `ONQ_TOKEN` and `ONQ_DATA` in the environment the
+  app was started from, so a shell set up for a
+  [remote server](REMOTE.md) does not redirect it. `ONQ_SECRET_*` variables
+  still reach your workflows.
+- Stops the local server cleanly when you quit or switch to a remote server
+  (see [Quitting](#quitting)).
+
+The local server listens on a new loopback port at each launch, and it asks
+for no login from this machine. The port is not for bookmarks, and not for
+pointing an agent at: to connect an agent, use
+`onq --data "<path>" mcp serve` (see [Where your data lives](#where-your-data-lives)).
 
 ### Remote server profiles
 
@@ -40,7 +50,10 @@ When a remote profile is active:
   is active.
 - Your active profile and saved remote profiles persist across restarts in
   `server-profiles.json` (created with `0600` permissions on Unix) inside the
-  platform app config folder.
+  platform app config folder. On macOS that is the same folder as the data
+  folder, so anything that backs up, syncs or commits the data folder (for
+  example `git_commit_on_save`) carries the profile list too. It holds names
+  and server addresses, never passwords or tokens.
 - Before navigating, OnQ checks that the remote server is reachable. If it is
   offline or unreachable, OnQ shows a recovery screen with **Retry**,
   **Switch server…**, and **Use local workspace** instead of a dead webview
@@ -61,15 +74,30 @@ the running window.
   the local server and its schedules are stopped and the tray label says so.
   The menu shows the active workspace, **Open OnQ**, **Switch server or
   workspace…**, **Open data folder**, and **Quit OnQ**. Choose **Quit OnQ** to
-  stop the local server (waiting up to 45 seconds for running workflows to
-  finish) and exit.
+  stop the local server and exit (see [Quitting](#quitting)).
 - **Linux:** OnQ uses the system tray when the desktop session provides a
   StatusNotifier watcher with a registered tray host
   (`org.kde.StatusNotifierWatcher` with `IsStatusNotifierHostRegistered`). On
   sessions without a tray host, or when neither `dbus-send` nor `gdbus` is on
-  `PATH`, closing the window stops the local server (waiting up to 45 seconds
-  for running workflows to finish) and exits so the app cannot disappear
-  without a way to bring it back.
+  `PATH`, closing the window quits OnQ (see [Quitting](#quitting)) so the app
+  cannot disappear without a way to bring it back.
+
+## Quitting
+
+When you choose **Quit OnQ** (from the menu or the tray), the windows close at
+once and the tray item reads "Stopping OnQ…" while the local server stops in
+the background:
+
+- Running workflows get the server's `shutdown_grace` (30 seconds by default,
+  set in `config.yaml`) to finish. After that they are stopped and recorded as
+  `failed`.
+- OnQ waits at most 45 seconds in all, then ends the server.
+
+A quit that comes from the system (on macOS: **Quit** in the Dock, a logout or
+a restart) cannot be put off. OnQ hides its windows, tells the server to stop
+and exits within two seconds, and the server finishes the same graceful
+shutdown, with the same `shutdown_grace`, on its own. A logout never waits on
+OnQ.
 
 ## Where your data lives
 
@@ -102,6 +130,13 @@ local workspace over MCP:
 ```bash
 onq --data "<path>" mcp serve
 ```
+
+## Building from source
+
+Build the `onq` binary into `desktop/src-tauri/resources/bin/` (`onq`, or
+`onq.exe` on Windows) before `tauri build`; that folder is not committed. The
+app bundle carries OnQ's `LICENSE` and the font and icon licences in
+`licenses/`, as the CLI archive does.
 
 ## Security model
 
