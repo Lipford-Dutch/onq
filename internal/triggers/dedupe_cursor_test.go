@@ -278,8 +278,10 @@ steps:
 		return ok && v == "10"
 	})
 
+	waitFor(t, "poll 1 sleeping", func() bool { return f.clock.pending() >= 1 })
 	release()
 	f.waitRuns("bp", 1)
+	waitFor(t, "runner idle", func() bool { return f.svc.Runner().Running() == 0 })
 
 	// Next poll resumes from after=10 and fires item 11 ("b").
 	f.clock.Advance(time.Minute)
@@ -356,5 +358,256 @@ steps:
 	mu.Unlock()
 	if len(got) != 2 || got[0] != "" || got[1] != "tok-2" {
 		t.Fatalf("requested cursors = %v, want [\"\" \"tok-2\"]", got)
+	}
+}
+
+func TestPollCursorResponseOnlyOverlapSkipNoDuplicates(t *testing.T) {
+	resetGate()
+	var mu sync.Mutex
+	var requested []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := r.URL.Query().Get("after")
+		mu.Lock()
+		requested = append(requested, cur)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if cur == "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items":       []map[string]any{{"id": 1}, {"id": 2}, {"id": 3}},
+				"next_cursor": "p2",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items":       []map[string]any{},
+			"next_cursor": cur,
+		})
+	}))
+	defer ts.Close()
+
+	wfYAML := fmt.Sprintf(`
+name: Response cursor overlap skip
+overlap: skip
+on:
+  poll:
+    url: %s/feed.json?after=${cursor}
+    every: 1m
+    items: ${response.body.items}
+    cursor:
+      next: ${response.body.next_cursor}
+steps:
+  - name: hold
+    block:
+      label: "item-${trigger.item.id}"
+`, ts.URL)
+
+	f := newFixture(t, map[string]string{"feed.yaml": wfYAML})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	// Poll 1 fires item 1; items 2 and 3 hit overlap: skip so cursor does not move yet.
+	if got := <-gate.entered; got != "item-1" {
+		t.Fatalf("poll 1 entered %q, want item-1", got)
+	}
+	waitFor(t, "poll 1 sleeping", func() bool { return f.clock.pending() >= 1 })
+	release()
+	f.waitRuns("feed", 1)
+	waitFor(t, "runner idle after poll 1", func() bool { return f.svc.Runner().Running() == 0 })
+	if v, ok, _ := f.db.PollCursor("feed", "${response.body.next_cursor}"); ok {
+		t.Fatalf("cursor moved early to %q before page finished", v)
+	}
+
+	// Poll 2 skips item 1 (already fired) and fires item 2; item 3 hits overlap: skip.
+	resetGate()
+	f.clock.Advance(time.Minute)
+	if got := <-gate.entered; got != "item-2" {
+		t.Fatalf("poll 2 entered %q, want item-2", got)
+	}
+	waitFor(t, "poll 2 sleeping", func() bool { return f.clock.pending() >= 1 })
+	release()
+	f.waitRuns("feed", 2)
+	waitFor(t, "runner idle after poll 2", func() bool { return f.svc.Runner().Running() == 0 })
+	if v, ok, _ := f.db.PollCursor("feed", "${response.body.next_cursor}"); ok {
+		t.Fatalf("cursor moved early to %q after item 2", v)
+	}
+
+	// Poll 3 skips items 1 and 2, fires item 3, and advances the cursor to p2.
+	resetGate()
+	f.clock.Advance(time.Minute)
+	if got := <-gate.entered; got != "item-3" {
+		t.Fatalf("poll 3 entered %q, want item-3", got)
+	}
+	waitFor(t, "poll 3 sleeping", func() bool { return f.clock.pending() >= 1 })
+	release()
+	f.waitRuns("feed", 3)
+	waitFor(t, "runner idle after poll 3", func() bool { return f.svc.Runner().Running() == 0 })
+	waitFor(t, "cursor persisted at p2", func() bool {
+		v, ok, _ := f.db.PollCursor("feed", "${response.body.next_cursor}")
+		return ok && v == "p2"
+	})
+
+	// Poll 4 fetches p2 (empty) and fires no extra runs.
+	f.clock.Advance(time.Minute)
+	waitFor(t, "poll 4 requested p2", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(requested) >= 4 && requested[3] == "p2"
+	})
+	if rs := f.runs("feed"); len(rs) != 3 {
+		t.Fatalf("got %d runs, want 3 (items 1, 2, 3 each once)", len(rs))
+	}
+}
+
+func TestWebhookDedupeSkippedNotStored(t *testing.T) {
+	resetGate()
+	f := newFixture(t, map[string]string{
+		"dedupe.yaml": `
+name: Dedupe skip
+overlap: skip
+on:
+  webhook:
+    path: /hooks/dedupe-skip
+    dedupe: ${trigger.headers['webhook-id']}
+steps:
+  - name: hold
+    block:
+      label: "${trigger.headers['webhook-id']}"
+`,
+	})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	post := func(id string) (int, Fired) {
+		req := httptest.NewRequest(http.MethodPost, "/hooks/dedupe-skip", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Webhook-Id", id)
+		rec := httptest.NewRecorder()
+		f.svc.Hooks().ServeHTTP(rec, req)
+		var out Fired
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		return rec.Code, out
+	}
+
+	// evt-1 starts running and blocks on gate.
+	code1, f1 := post("evt-1")
+	if code1 != http.StatusAccepted || f1.Status != "running" || f1.Duplicate {
+		t.Fatalf("evt-1: code=%d fired=%+v", code1, f1)
+	}
+	if got := <-gate.entered; got != "evt-1" {
+		t.Fatalf("entered %q, want evt-1", got)
+	}
+
+	// While evt-1 is running, evt-2 is skipped; its dedupe key must NOT be stored.
+	code2, f2 := post("evt-2")
+	if code2 != http.StatusAccepted || f2.Status != "skipped" || f2.Duplicate {
+		t.Fatalf("evt-2 while busy: code=%d fired=%+v", code2, f2)
+	}
+
+	// Finish evt-1.
+	release()
+	f.waitRuns("dedupe", 2) // run 1 (ok) + run 2 (skipped)
+	waitFor(t, "runner idle", func() bool { return f.svc.Runner().Running() == 0 })
+
+	// Retry evt-2: it must start a new run, not return the skipped run as duplicate.
+	resetGate()
+	code3, f3 := post("evt-2")
+	if code3 != http.StatusAccepted || f3.Status != "running" || f3.Duplicate || f3.ID == f2.ID {
+		t.Fatalf("evt-2 retry: code=%d fired=%+v (skipped run was %d)", code3, f3, f2.ID)
+	}
+	if got := <-gate.entered; got != "evt-2" {
+		t.Fatalf("retry entered %q, want evt-2", got)
+	}
+	release()
+	f.waitRuns("dedupe", 3)
+
+	// A duplicate of evt-2 now that it ran returns the running/finished run as duplicate.
+	code4, f4 := post("evt-2")
+	if code4 != http.StatusAccepted || !f4.Duplicate || f4.ID != f3.ID {
+		t.Fatalf("evt-2 duplicate after run: code=%d fired=%+v (want id=%d duplicate=true)", code4, f4, f3.ID)
+	}
+}
+
+func TestWebhookCredentialHeadersMaskedInHistory(t *testing.T) {
+	f := newFixture(t, map[string]string{
+		"cred.yaml": `
+name: Credential headers
+on:
+  webhook:
+    path: /hooks/cred
+steps:
+  - name: check
+    if: ${trigger.headers['x-api-key'] == 'key-98765'}
+    stop: saw key
+`,
+	})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	req := httptest.NewRequest(http.MethodPost, "/hooks/cred", strings.NewReader(`{"ok":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Api-Key", "key-98765")
+	req.Header.Set("X-Auth-Token", "auth-tok-1")
+	req.Header.Set("X-Amz-Security-Token", "amz-tok-2")
+	req.Header.Set("X-Csrf-Token", "csrf-tok-3")
+	req.Header.Set("Stripe-Signature", "sig-val-4")
+	req.Header.Set("X-Custom-Secret", "sec-val-5")
+	req.Header.Set("X-Gitlab-Token", "gl-tok-6")
+	req.Header.Set("X-Idempotency-Key", "idem-7")
+	req.Header.Set("Authorization", "Bearer dropped-auth")
+	rec := httptest.NewRecorder()
+	f.svc.Hooks().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+	var fired Fired
+	if err := json.NewDecoder(rec.Body).Decode(&fired); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	f.waitRuns("cred", 1)
+
+	run, err := f.db.Get(fired.ID)
+	if err != nil {
+		t.Fatalf("db.Get: %v", err)
+	}
+	if len(run.Steps) != 1 || run.Steps[0].Status != "ok" {
+		t.Fatalf("step did not see runtime x-api-key: steps=%+v", run.Steps)
+	}
+
+	payloadMap, ok := run.Payload.(map[string]any)
+	if !ok {
+		t.Fatalf("payload is %T, want map", run.Payload)
+	}
+	hdrs, ok := payloadMap["headers"].(map[string]any)
+	if !ok {
+		t.Fatalf("payload.headers is %T, want map", payloadMap["headers"])
+	}
+	const wantMask = "•••• (not stored)"
+	for _, name := range []string{
+		"x-api-key",
+		"x-auth-token",
+		"x-amz-security-token",
+		"x-csrf-token",
+		"stripe-signature",
+		"x-custom-secret",
+		"x-gitlab-token",
+	} {
+		if got := hdrs[name]; got != wantMask {
+			t.Errorf("stored header %q = %q, want %q", name, got, wantMask)
+		}
+	}
+	if got := hdrs["x-idempotency-key"]; got != "idem-7" {
+		t.Errorf("stored header x-idempotency-key = %q, want idem-7", got)
+	}
+	if _, exists := hdrs["authorization"]; exists {
+		t.Errorf("stored header authorization should be dropped, got %q", hdrs["authorization"])
+	}
+
+	raw, _ := json.Marshal(run.Payload)
+	for _, leaked := range []string{"key-98765", "auth-tok-1", "amz-tok-2", "csrf-tok-3", "sig-val-4", "sec-val-5", "gl-tok-6", "dropped-auth"} {
+		if strings.Contains(string(raw), leaked) {
+			t.Errorf("stored payload leaked %q: %s", leaked, raw)
+		}
 	}
 }

@@ -73,6 +73,15 @@ func (d *DB) MarkSeen(workflow, hash string, now time.Time) error {
 	return err
 }
 
+// PrunePollSeen keeps at most max(MaxSeen, keep) most recently seen item
+// hashes for workflow.
+func (d *DB) PrunePollSeen(workflow string, keep int) error {
+	_, err := d.db.Exec(`DELETE FROM poll_seen WHERE workflow = ? AND item NOT IN
+		(SELECT item FROM poll_seen WHERE workflow = ? ORDER BY seen DESC LIMIT ?)`,
+		workflow, workflow, max(MaxSeen, keep))
+	return err
+}
+
 // PollCursor returns the persisted cursor value for a cursor-based poll
 // workflow, or ("", false, nil) if none has been saved yet or if the
 // workflow's cursor expression changed.

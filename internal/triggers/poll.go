@@ -121,8 +121,9 @@ func (s *Service) pollOnce(ctx context.Context, wf *workflow.Workflow) (int, err
 // pollWithCursor fetches one or more pages using a persisted cursor.
 // When cursor.next references item, the cursor is persisted after each fired
 // item so restarts and backpressure resume cleanly without re-firing.
-// When cursor.next references only response, the cursor is persisted after
-// all items on the page have fired.
+// When cursor.next references only response, each fired item is remembered
+// (by key or item hash) so a cut-short page resumes on the remaining items,
+// and the cursor is persisted once all items on the page have fired.
 func (s *Service) pollWithCursor(ctx context.Context, wf *workflow.Workflow) (int, error) {
 	t := wf.Trigger
 	c := t.Cursor
@@ -173,13 +174,17 @@ func (s *Service) pollWithCursor(ctx context.Context, wf *workflow.Workflow) (in
 		if !ok {
 			return fired, fmt.Errorf("items: %s gave %T, not a list", t.Items.Value, v)
 		}
+		trackSeen := t.Key != nil || !c.NextUsesItem
 		stopped := false
 		for i, item := range items {
 			var h string
-			if t.Key != nil {
-				id, err := itemKey(ctx, t.Key, item)
-				if err != nil {
-					return fired, fmt.Errorf("key: item %d: %v", i+1, err)
+			if trackSeen {
+				id := item
+				if t.Key != nil {
+					id, err = itemKey(ctx, t.Key, item)
+					if err != nil {
+						return fired, fmt.Errorf("key: item %d: %v", i+1, err)
+					}
 				}
 				h = itemHash(id)
 				seen, err := s.opts.DB.PollItemSeen(wf.Slug, keySrc, h, s.clock.Now())
@@ -215,7 +220,7 @@ func (s *Service) pollWithCursor(ctx context.Context, wf *workflow.Workflow) (in
 				break
 			}
 			fired++
-			if t.Key != nil {
+			if trackSeen {
 				if err := s.opts.DB.MarkSeen(wf.Slug, h, s.clock.Now()); err != nil {
 					return fired, fmt.Errorf("history: %v", err)
 				}
@@ -225,6 +230,11 @@ func (s *Service) pollWithCursor(ctx context.Context, wf *workflow.Workflow) (in
 					return fired, fmt.Errorf("history: %v", err)
 				}
 				cur = nextCur
+			}
+		}
+		if trackSeen && len(items) > 0 {
+			if err := s.opts.DB.PrunePollSeen(wf.Slug, len(items)); err != nil {
+				return fired, fmt.Errorf("history: %v", err)
 			}
 		}
 		if stopped {

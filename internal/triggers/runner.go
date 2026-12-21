@@ -184,8 +184,9 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		}
 		return Fired{}, ErrBusy
 	}
+	stored := storedWebhookPayload(kind, payload)
 	if reason != "" {
-		id, err := rec.Skipped(wf.Slug, payload, r.now(), reason)
+		id, err := rec.Skipped(wf.Slug, stored, r.now(), reason)
 		if err != nil {
 			return Fired{}, err
 		}
@@ -197,7 +198,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		return Fired{ID: id, Status: out.Skipped}, nil
 	}
 	if b.active > 0 && wf.Overlap == workflow.OverlapQueue {
-		id, err := rec.ReserveQueued(wf.Slug, payload, r.now())
+		id, err := rec.ReserveQueued(wf.Slug, stored, r.now())
 		if err != nil {
 			return Fired{}, err
 		}
@@ -206,7 +207,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
 		return Fired{ID: id, Status: Queued}, nil
 	}
-	id, err := rec.Reserve(wf.Slug, payload, r.now())
+	id, err := rec.Reserve(wf.Slug, stored, r.now())
 	if err != nil {
 		return Fired{}, err
 	}
