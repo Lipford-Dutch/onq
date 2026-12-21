@@ -40,7 +40,7 @@ steps:
   - name: first
     command: {argv: [echo, hi]}
   - name: slow
-    command: {argv: [sleep, "5"]}
+    command: {argv: [sh, -c, 'touch "$0"; sleep 5', `+filepath.Join(dir, "started")+`]}
   - name: later
     command: {argv: [echo, later]}
 on_failure:
@@ -54,7 +54,7 @@ on_failure:
 	defer db.Close()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	go func() {
-		time.Sleep(200 * time.Millisecond)
+		waitFor(filepath.Join(dir, "started"))
 		cancel(engine.Cancelled{By: "keith"})
 	}()
 	rec := db.Recorder(secrets.NewRedactor(secrets.Map{}), store.Meta{Trigger: "manual"})
@@ -259,7 +259,7 @@ steps:
   - name: work
     for_each: [a, b, c, d]
     max_parallel: 2
-    command: {argv: [sh, -c, 'test $0 != c || { sleep 0.3; exit 1; }', "${item}"]}
+    command: {argv: [sh, -c, 'test $0 != c || { sleep 1; exit 1; }', "${item}"]}
 `, nil)
 	res := engine.Run(context.Background(), wf, nil, engine.Options{})
 	o, _ := res.Steps[0].Output.(map[string]any)
@@ -324,5 +324,14 @@ steps:
 	defer mu.Unlock()
 	if len(got) != 1 || got[0] != "/asked run.cancelled cancelled cancelled by token:ci" {
 		t.Fatalf("deliveries %q", got)
+	}
+}
+
+// waitFor returns once path exists, or after ten seconds.
+func waitFor(path string) {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
 	}
 }

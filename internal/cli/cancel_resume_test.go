@@ -23,6 +23,7 @@ func TestCancelledRunAndRerunCheck(t *testing.T) {
 	dir := dataDir(t)
 	env := withClock(fixtureSecrets)
 	flag := filepath.Join(t.TempDir(), "flag")
+	started := filepath.Join(t.TempDir(), "started")
 	write := func(name, src string) {
 		if err := os.WriteFile(filepath.Join(dir, "workflows", name+".yaml"), []byte(src), 0o644); err != nil {
 			t.Fatal(err)
@@ -42,7 +43,7 @@ steps:
   - name: charge
     for_each: [a, b, c]
     retry: {attempts: 2, delay: 1ms}
-    command: {argv: [sh, -c, 'test $0 != c || sleep 5', "${item}"]}
+    command: {argv: [sh, -c, 'test $0 != c || { touch "$1"; sleep 5; }', "${item}", `+started+`]}
 `)
 	// Run 1: login's output holds a secret, b fails.
 	if code, o, e := runEnv(t, env, "--data", dir, "run", "leaky"); code != exit.RunFailed {
@@ -60,7 +61,11 @@ steps:
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	go func() {
-		time.Sleep(500 * time.Millisecond)
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(started); err == nil {
+				break
+			}
+		}
 		cancel(engine.Cancelled{By: "keith"})
 	}()
 	res := engine.Run(ctx, wf, nil, engine.Options{Recorder: db.Recorder(secrets.NewRedactor(secrets.Map{}), store.Meta{Trigger: "manual"})})
