@@ -14,6 +14,12 @@ func TestNetwork(t *testing.T) {
 		{"{allow_private: false}", []string{"8.8.8.8", "2606:4700:4700::1111"}, []string{"127.0.0.1", "::1", "::ffff:127.0.0.1", "10.0.0.1", "172.20.1.1", "192.168.1.1", "fd00::1", "fe80::1", "100.64.1.1", "0.0.0.0"}},
 		{"{allow_private: false, allow_cidrs: [127.0.0.0/8, 169.254.0.0/16], deny_cidrs: [127.0.0.2/32]}", []string{"127.0.0.1"}, []string{"127.0.0.2", "169.254.169.254"}},
 		{"{block_metadata: false, deny_cidrs: [10.0.0.0/8]}", []string{"169.254.169.254"}, []string{"10.0.0.1"}},
+		// block_metadata covers all of link-local, and an IPv4 address inside
+		// NAT64 or 6to4 is checked as if it were dialed.
+		{"{}", []string{"64:ff9b::a00:1", "2002:a00:1::1", "64:ff9b::808:808"}, []string{"169.254.170.2", "169.254.1.1", "fe80::1", "fe80::1%eth0", "64:ff9b::a9fe:a9fe", "64:ff9b::a9fe:aa02", "2002:a9fe:a9fe::1", "64:ff9b::6464:64c8"}},
+		{"{allow_private: false}", []string{"64:ff9b::808:808", "2002:808:808::1"}, []string{"64:ff9b::a00:1", "64:ff9b::7f00:1", "2002:c0a8:101::1", "2002:a00:1::"}},
+		{"{block_metadata: false}", []string{"169.254.170.2", "fe80::1", "64:ff9b::a9fe:a9fe"}, nil},
+		{"{block_metadata: false, deny_cidrs: [10.0.0.0/8]}", nil, []string{"64:ff9b::a00:1", "2002:a00:1::1"}},
 	} {
 		cfg, err := loadText(t, "network: "+tc.yaml)
 		if err != nil {

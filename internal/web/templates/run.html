@@ -8,6 +8,9 @@
       <div class="page-heading__facts">
         <span><a href="/workflows/{{.Run.Workflow}}">{{.Run.Workflow}}</a></span>
         <span>{{icon (triggerIcon .Run.Trigger)}}{{.Run.Trigger}}{{if .Run.FiredBy}}, by {{.Run.FiredBy}}{{end}}{{if .Run.RerunOf}}, rerun of <a href="/runs/{{.Run.RerunOf}}">run {{.Run.RerunOf}}</a>{{end}}</span>
+        {{- if .Cancelled}}
+        <span>{{icon "circle-stop"}}{{.Cancelled}}</span>
+        {{- end}}
         <span class="data">{{icon "clock"}}<span class="visually-hidden">Started </span><time datetime="{{.Run.StartedISO}}">{{.Run.Started}}</time></span>
         <span class="data">{{icon "timer"}}{{if eq .Run.Status "queued"}}queued for {{else if eq .Run.Status "running"}}running for {{else}}took {{end}}{{.Run.Took}}</span>
         {{- if .ShortHash}}
@@ -39,14 +42,16 @@
   </div>
 </div>
 
-{{- if and .CanRun .FailedStep}}
+{{- if and .CanRun .FailedStep .ResumeRefused}}
+<p class="hint">Cannot re-run from {{.FailedStep}}: {{.ResumeRefused}}</p>
+{{- else if and .CanRun .FailedStep}}
 <form method="post" action="/runs/{{.Run.ID}}/rerun">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="from_step" value="{{.FailedStep}}">
   <details><summary>Edit trigger payload</summary>
     <textarea name="payload" aria-label="Trigger payload" spellcheck="false">{{.EditPayload}}</textarea>
   </details>
-  <button class="button button--primary" type="submit">{{icon "rotate-cw"}}Re-run from failed step</button>
+  <button class="button button--primary" type="submit">{{icon "rotate-cw"}}Re-run from {{if eq .Run.Status "cancelled"}}cancelled{{else}}failed{{end}} step</button>
   <span class="hint">Starts at {{.FailedStep}} and reuses earlier stored outputs.</span>
 </form>
 {{- end}}

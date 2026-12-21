@@ -43,7 +43,7 @@ type Backend interface {
 	ListRuns(f store.Filter) ([]store.Run, error)
 	GetRun(id int64) (*store.Run, error)
 	Redactor() (*secrets.Redactor, error)
-	CancelRun(id int64) (bool, error)
+	CancelRun(id int64, by string) (bool, error)
 	WaitRun(ctx context.Context, runID int64, timeoutMS int) (*store.Run, bool)
 	IdempotencyDB() (*store.DB, func(), error)
 	SecretNames() ([]string, error)
@@ -647,7 +647,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, cancelRunOutput{}, err
 		}
-		cancelled, err := b.CancelRun(in.ID)
+		cancelled, err := b.CancelRun(in.ID, principalFor(ctx).FiredBy())
 		if err != nil {
 			return nil, cancelRunOutput{}, err
 		}

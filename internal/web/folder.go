@@ -114,7 +114,7 @@ func (f *Folder) Start(slug string, payload any, meta store.Meta) (int64, error)
 	}
 	if err := engine.ValidateResume(wf, meta.FromStep, meta.Prior); err != nil {
 		m.Close()
-		return 0, &InvalidError{Errors: []string{err.Error()}}
+		return 0, &InvalidError{Errors: []string{engine.ForRun(err.Error(), meta.RerunOf)}}
 	}
 	rec := f.DB.Recorder(secrets.NewRedactor(f.Secrets), meta)
 	started := &startSignal{Recorder: rec, id: make(chan int64, 1)}

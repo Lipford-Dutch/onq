@@ -21,7 +21,7 @@ var (
 	topKeys     = []string{"catch_up", "enabled", "name", "on", "on_failure", "overlap", "steps"}
 	overlaps    = []string{OverlapSkip, OverlapQueue, OverlapAllow}
 	triggerKeys = []string{Poll, Run, Schedule, Webhook}
-	runStatuses = []string{"failed", "ok", "skipped"}
+	runStatuses = []string{"failed", "ok", "skipped", "cancelled"}
 	commonKeys  = []string{"for_each", "if", "max_parallel", "name", "retry", "timeout"}
 )
 
@@ -328,7 +328,7 @@ func (p *parser) trigger(on *steps.Node) {
 		}
 		if st := p.literal(field+".status", n.Map["status"]); st != "" {
 			if !contains(runStatuses, st) {
-				p.add("", field+".status", n.Map["status"].Line, "%q is not a run status; use failed, ok or skipped", st)
+				p.add("", field+".status", n.Map["status"].Line, "%q is not a run status; use failed, ok, skipped or cancelled", st)
 			} else {
 				t.RunStatus = st
 			}
