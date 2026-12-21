@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -129,36 +130,48 @@ func (s *server) tableRow(r store.Run, wf *workflow.Workflow) runRow {
 		}
 		reached = append(reached, chainStep{Name: s.clean(st.Name), Kind: s.clean(st.Kind), Status: stStatus})
 	}
-	if wf != nil && len(wf.Steps) > 0 && (row.Status == out.Failed || row.Status == out.Cancelled || row.Status == out.Running || row.Status == out.Queued || stopped) {
-		mainCount := 0
-		for mainCount < len(reached) && mainCount < len(wf.Steps) && s.clean(wf.Steps[mainCount].Name) == reached[mainCount].Name {
-			mainCount++
-		}
-		failNames := map[string]bool{}
-		for _, st := range wf.OnFailure {
-			failNames[s.clean(st.Name)] = true
-		}
-		restAreOnFailure := true
-		for _, cs := range reached[mainCount:] {
-			if !failNames[cs.Name] {
-				restAreOnFailure = false
-				break
-			}
-		}
-		if restAreOnFailure {
-			row.Chain = append(row.Chain, reached[:mainCount]...)
-			for _, st := range wf.Steps[mainCount:] {
-				row.Chain = append(row.Chain, chainStep{Name: s.clean(st.Name), Kind: st.Kind})
-			}
-			for _, cs := range reached[mainCount:] {
-				cs.OnFailure = true
-				row.Chain = append(row.Chain, cs)
-			}
-			return row
+	names := make([]string, len(reached))
+	for i, cs := range reached {
+		names[i] = cs.Name
+	}
+	n, notReached, ok := s.splitReached(wf, names)
+	if !ok || !(row.Status == out.Failed || row.Status == out.Cancelled || row.Status == out.Running || row.Status == out.Queued || stopped || n < len(reached)) {
+		row.Chain = reached
+		return row
+	}
+	row.Chain = append(row.Chain, reached[:n]...)
+	row.Chain = append(row.Chain, notReached...)
+	for _, cs := range reached[n:] {
+		cs.OnFailure = true
+		row.Chain = append(row.Chain, cs)
+	}
+	return row
+}
+
+// splitReached matches the names of the steps a run reached against wf: the
+// first n are its steps in order, the rest must be on_failure steps, and
+// notReached are wf's steps after the first n. ok is false when the run does
+// not fit the file (it was edited since), and then nothing is split.
+func (s *server) splitReached(wf *workflow.Workflow, reached []string) (n int, notReached []chainStep, ok bool) {
+	if wf == nil || len(wf.Steps) == 0 {
+		return 0, nil, false
+	}
+	for n < len(reached) && n < len(wf.Steps) && s.clean(wf.Steps[n].Name) == reached[n] {
+		n++
+	}
+	onFailure := map[string]bool{}
+	for _, st := range wf.OnFailure {
+		onFailure[s.clean(st.Name)] = true
+	}
+	for _, name := range reached[n:] {
+		if !onFailure[name] {
+			return 0, nil, false
 		}
 	}
-	row.Chain = reached
-	return row
+	for _, st := range wf.Steps[n:] {
+		notReached = append(notReached, chainStep{Name: s.clean(st.Name), Kind: st.Kind})
+	}
+	return n, notReached, true
 }
 
 // status keeps the word to a known run or step status, so the pill's class
@@ -336,11 +349,11 @@ func segments(text string) []seg {
 
 type workflowsPage struct {
 	base
-	Dir        string
-	Summary    string
-	CanEdit    bool
-	GitProblem string
-	Workflows  []wfRow
+	Dir       string
+	Summary   string
+	CanEdit   bool
+	Git       gitNotice
+	Workflows []wfRow
 }
 
 // workflows is GET /: every workflow, its trigger and its last run.
@@ -350,7 +363,7 @@ func (s *server) workflows(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	p := workflowsPage{base: s.base(w, r, "workflows"), Dir: s.clean(s.Workflows.Dir()), CanEdit: s.mayEdit(r), GitProblem: s.takeNotice(r.URL.Query().Get("notice"))}
+	p := workflowsPage{base: s.base(w, r, "workflows"), Dir: s.clean(s.Workflows.Dir()), CanEdit: s.mayEdit(r), Git: s.takeNotice(r.URL.Query().Get("notice"))}
 	failing, invalid := 0, 0
 	for _, f := range files {
 		row := s.wfRow(f)
@@ -561,8 +574,8 @@ type workflowPage struct {
 	base
 	WF            wfRow
 	CanEdit       bool
-	GitProblem    string
-	MissingSecret bool
+	Git           gitNotice
+	MissingSecret []string // secrets the file names that nobody has set
 	Steps         []stepRow
 	OnFailure     []stepRow
 	Source        []seg
@@ -694,13 +707,12 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 		}
 	}
 	p := workflowPage{
-		base: s.base(w, r, "workflows"), WF: s.wfRow(f), CanEdit: s.mayEdit(r), GitProblem: s.takeNotice(r.URL.Query().Get("notice")), Source: segments(s.clean(string(f.Source))),
+		base: s.base(w, r, "workflows"), WF: s.wfRow(f), CanEdit: s.mayEdit(r), Git: s.takeNotice(r.URL.Query().Get("notice")), Source: segments(s.clean(string(f.Source))),
 		Payload: s.clean(payload), PayloadError: s.clean(payloadErr), DryRun: preview,
 	}
 	for _, e := range f.Errors {
-		if missingSecretRE.MatchString(e) {
-			p.MissingSecret = true
-			break
+		if m := missingSecretRE.FindStringSubmatch(e); m != nil && !slices.Contains(p.MissingSecret, m[1]) {
+			p.MissingSecret = append(p.MissingSecret, s.clean(m[1]))
 		}
 	}
 	if f.Active && f.Workflow.Trigger.Kind == workflow.Webhook && f.Workflow.Trigger.Path != "" {
@@ -1242,32 +1254,19 @@ func (s *server) workflowForRun(run *store.Run) *workflow.Workflow {
 // splitSteps separates reached main steps from on_failure steps and computes
 // the main steps that were not reached by comparing against wf.Steps only.
 func (s *server) splitSteps(run *store.Run, reached []stepView) (mainSteps, onFailure []stepView, notReached []chainStep) {
-	wf := s.workflowForRun(run)
-	if wf == nil || len(wf.Steps) == 0 {
+	names := make([]string, len(reached))
+	for i, v := range reached {
+		names[i] = v.Name
+	}
+	n, notReached, ok := s.splitReached(s.workflowForRun(run), names)
+	if !ok {
 		return reached, nil, nil
 	}
-	mainCount := 0
-	for mainCount < len(reached) && mainCount < len(wf.Steps) && s.clean(wf.Steps[mainCount].Name) == reached[mainCount].Name {
-		mainCount++
-	}
-	failNames := map[string]bool{}
-	for _, st := range wf.OnFailure {
-		failNames[s.clean(st.Name)] = true
-	}
-	for _, v := range reached[mainCount:] {
-		if !failNames[v.Name] {
-			return reached, nil, nil
-		}
-	}
-	mainSteps = reached[:mainCount]
-	for _, v := range reached[mainCount:] {
+	for _, v := range reached[n:] {
 		v.OnFailure = true
 		onFailure = append(onFailure, v)
 	}
-	for _, st := range wf.Steps[mainCount:] {
-		notReached = append(notReached, chainStep{Name: s.clean(st.Name), Kind: st.Kind})
-	}
-	return mainSteps, onFailure, notReached
+	return reached[:n], onFailure, notReached
 }
 
 // runID reads the {id} in the path; false for anything but a positive number.
@@ -1311,8 +1310,10 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		if err := engine.CheckReuse(m.FromStep, m.Prior); err != nil {
 			p.ResumeRefused = s.clean(strings.TrimPrefix(engine.ForRun(err.Error(), run.ID), "cannot resume: "))
 		}
+	}
+	if run.Status != out.Running && run.Status != out.Queued {
 		b, _ := json.MarshalIndent(s.Redactor.Value(run.Payload), "", "  ")
-		p.EditPayload = string(b)
+		p.EditPayload = s.clean(string(b))
 	}
 	if run.Status == out.Cancelled {
 		// Not a problem to show in red: someone chose to stop it.

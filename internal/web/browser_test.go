@@ -58,7 +58,8 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 			ID: 11, Workflow: "backup", Trigger: "manual", Status: out.Failed, Started: t0, Finished: t0.Add(2 * time.Second),
 			Payload: map[string]any{"target": "prod"}, Error: `step "upload": exit code 7`,
 			Steps: []store.Attempt{
-				{Name: "dump", Kind: "command", Status: out.OK, Attempt: 1, Attempts: 1, Started: t0, Duration: time.Second},
+				{Name: "dump", Kind: "command", Status: out.OK, Attempt: 1, Attempts: 1, Started: t0, Duration: time.Second,
+					Input: map[string]any{"shell": "echo dumping; sleep 1; echo a line long enough to be wider than a phone screen by itself"}},
 				{Name: "upload", Kind: "command", Status: out.Failed, Attempt: 1, Attempts: 1, Started: t0.Add(time.Second), Duration: time.Second, Error: "exit code 7"},
 				{Name: "page", Kind: "command", Status: out.OK, Attempt: 1, Attempts: 1, Started: t0.Add(2 * time.Second), Duration: 10 * time.Millisecond},
 			},
@@ -232,6 +233,18 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 
 	for _, p := range []string{"/", "/runs", "/workflows/a", "/runs/1", "/runs/11", "/settings", "/tokens"} {
 		checkPage(p, openSrv.URL+p)
+	}
+
+	// Opened inputs and outputs scroll inside their step, never the page.
+	wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": openSrv.URL + "/runs/11"})
+	resOpen := wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
+		"script": `document.querySelectorAll('details').forEach(d => d.open = true);
+			return {cw: document.documentElement.clientWidth, sw: document.documentElement.scrollWidth};`,
+		"args": []any{},
+	})
+	vo, _ := resOpen["value"].(map[string]any)
+	if sw, cw := vo["sw"].(float64), vo["cw"].(float64); sw > cw {
+		t.Errorf("/runs/11 with every disclosure open overflows at 360px: scrollWidth=%.0f > clientWidth=%.0f", sw, cw)
 	}
 
 	// Create a token in the browser and verify the reveal page has no overflow at 360px.

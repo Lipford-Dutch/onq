@@ -241,7 +241,7 @@ func (p *parser) trigger(on *steps.Node) {
 		}
 		if secNode := n.Map["secret"]; secNode != nil && secNode.Kind == steps.ScalarNode {
 			if raw, ok := secNode.Value.(string); ok && strings.Contains(strings.ReplaceAll(raw, "$${", ""), "${") {
-				p.add("", field+".secret", secNode.Line, "write the secret's name, like `hook_token`, not `${secrets.hook_token}`")
+				p.add("", field+".secret", secNode.Line, "write the secret's name, like hook_token, not ${secrets.hook_token}")
 			} else if s := p.literal(field+".secret", secNode); s != "" {
 				t.Secret = s
 				if _, ok := p.store.Get(s); !ok {

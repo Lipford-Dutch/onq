@@ -14,9 +14,6 @@
 <section class="section"><h2>Agents</h2><ul>{{range .Agents}}<li class="data">{{.Name}}</li>{{else}}<li>None configured</li>{{end}}</ul></section>
 <section class="section"><h2>Secrets</h2><ul>{{range .SecretNames}}<li class="data">{{.}}</li>{{else}}<li>None defined</li>{{end}}</ul></section>
 {{else}}
-{{- if .Notice}}
-<div class="notice" role="status">{{icon "circle-check"}}<div class="notice__body"><p>{{.Notice}}</p></div></div>
-{{- end}}
 <section class="section">
   <h2>Server</h2>
   <div class="panel">
@@ -130,6 +127,12 @@
 
 <section class="section" id="secrets">
   <h2>Secrets</h2>
+  {{- if .Notice}}
+  <div class="notice" role="status">{{icon "circle-check"}}<div class="notice__body"><p>{{.Notice}}</p></div></div>
+  {{- end}}
+  {{- if .Problem}}
+  <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.Problem}}</p></div></div>
+  {{- end}}
   {{- if .CanWriteSecrets}}
   <p class="hint">Names only; values are never shown. Add or replace secrets in <code>{{.SecretsFile}}</code> with the form below, or from the CLI with <code>onq secrets set</code> / <code>onq secrets rm</code>. Environment variables (<code>ONQ_SECRET_*</code>) override file values. Restart serve after changing <code>web_password</code>.</p>
   <form method="post" action="/settings/secrets" class="panel">
@@ -159,7 +162,7 @@
         <tr>
           <td class="data">{{icon "key"}}{{.Name}}</td>
           <td class="muted">{{.Source}}</td>
-          <td class="data table__wrap">{{if .Workflows}}{{range $i, $w := .Workflows}}{{if $i}}, {{end}}<a href="/workflows/{{$w}}">{{$w}}</a>{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td class="data">{{if .Workflows}}{{range $i, $w := .Workflows}}{{if $i}}, {{end}}<a href="/workflows/{{$w}}">{{$w}}</a>{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
           {{- if $.CanWriteSecrets}}
           <td class="table__end">{{if .InFile}}<a class="button button--quiet link--danger" href="/settings/secrets/{{.Name}}/delete">Delete</a>{{else}}<span class="muted">—</span>{{end}}</td>
           {{- end}}
@@ -186,7 +189,7 @@
       {{- range .MissingSecrets}}
         <tr>
           <td class="data">{{icon "triangle-alert"}}{{.Name}}</td>
-          <td class="data table__wrap">{{range $i, $w := .Workflows}}{{if $i}}, {{end}}<a href="/workflows/{{$w}}">{{$w}}</a>{{end}}</td>
+          <td class="data">{{range $i, $w := .Workflows}}{{if $i}}, {{end}}<a href="/workflows/{{$w}}">{{$w}}</a>{{end}}</td>
         </tr>
       {{- end}}
       </tbody>

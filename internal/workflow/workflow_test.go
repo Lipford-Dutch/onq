@@ -580,7 +580,7 @@ steps:
 	if len(errs) == 0 {
 		t.Fatal("expected error for expression in on.webhook.secret")
 	}
-	want := "write the secret's name, like `hook_token`, not `${secrets.hook_token}`"
+	want := "write the secret's name, like hook_token, not ${secrets.hook_token}"
 	if !strings.Contains(errs[0].Message, want) {
 		t.Errorf("got %q, want substring %q", errs[0].Message, want)
 	}

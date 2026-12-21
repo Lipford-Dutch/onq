@@ -105,10 +105,10 @@
       </div>
       <fieldset class="scopes">
         <legend>Scopes</legend>
-        <label class="scopes__item"><input type="checkbox" name="scopes" value="read" checked><span><code>read</code> — read workflows, runs, events, secret names</span></label>
-        <label class="scopes__item"><input type="checkbox" name="scopes" value="run"><span><code>run</code> — trigger, rerun, cancel runs (includes <code>read</code>)</span></label>
-        <label class="scopes__item"><input type="checkbox" name="scopes" value="edit"><span><code>edit</code> — create, edit, pause, resume, delete workflows (includes <code>read</code>)</span></label>
-        <label class="scopes__item"><input type="checkbox" name="scopes" value="admin"><span><code>admin</code> — full access including token management (includes <code>read</code>, <code>run</code>, <code>edit</code>)</span></label>
+        <label class="scopes__item"><input type="checkbox" name="scopes" value="read" checked><span><code>read</code>: see workflows, runs, events, and the names of secrets, MCP servers and agents</span></label>
+        <label class="scopes__item"><input type="checkbox" name="scopes" value="run"><span><code>run</code>: start, re-run and cancel runs, list MCP server tools, validate online (includes <code>read</code>)</span></label>
+        <label class="scopes__item"><input type="checkbox" name="scopes" value="edit"><span><code>edit</code>: create, edit, pause, resume and delete workflows (includes <code>read</code>)</span></label>
+        <label class="scopes__item"><input type="checkbox" name="scopes" value="admin"><span><code>admin</code>: everything above, plus creating, listing and revoking tokens</span></label>
       </fieldset>
       <div class="actions actions--top"><button class="button button--primary" type="submit">{{icon "key"}}Create token</button></div>
     </form>

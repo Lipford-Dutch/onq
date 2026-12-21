@@ -22,7 +22,8 @@ const (
 // newWorkflowSample returns the starter YAML shown on GET /new. It starts with
 // enabled: false so saving a draft does not immediately activate triggers.
 func newWorkflowSample(formatDocsURL string) string {
-	return fmt.Sprintf(`# A sample workflow. Run it by hand: onq run <name>
+	return fmt.Sprintf(`# A sample workflow. Give it a name above and create it, then run it by hand
+# with the Run button on its page, or: onq run <name>
 # Every key is described in the workflow format docs: %s
 name: Hello
 enabled: false
@@ -66,8 +67,10 @@ type editorPage struct {
 }
 
 func (s *server) renderEditor(w http.ResponseWriter, status int, p editorPage) {
+	// The gutter numbers every row of the box; the box has room for ten
+	// more lines than the text, so typed lines stay numbered until Check.
 	lineCount := strings.Count(p.Text, "\n") + 1
-	rows := max(30, lineCount)
+	rows := max(30, lineCount+10)
 	p.Rows = rows
 	p.Lines = make([]int, rows)
 	for i := range rows {
@@ -108,53 +111,61 @@ type gitDeleter interface {
 	DeleteResult(ctx context.Context, slug string) (wfiles.GitResult, error)
 }
 
-func (s *server) putNotice(msg string) string {
+// gitNotice is the Git outcome of a save or delete, shown once on the next
+// page: a skipped commit is a .notice, a failed one a .problem.
+type gitNotice struct {
+	Text    string
+	Problem bool
+}
+
+func (s *server) putNotice(n gitNotice) string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	id := hex.EncodeToString(b[:])
 	s.noticesMu.Lock()
 	defer s.noticesMu.Unlock()
 	if s.notices == nil {
-		s.notices = map[string]string{}
+		s.notices = map[string]gitNotice{}
 	}
 	if len(s.notices) >= 64 {
 		clear(s.notices)
 	}
-	s.notices[id] = msg
+	s.notices[id] = n
 	return id
 }
 
-func (s *server) takeNotice(id string) string {
+func (s *server) takeNotice(id string) gitNotice {
 	if id == "" {
-		return ""
+		return gitNotice{}
 	}
 	s.noticesMu.Lock()
 	defer s.noticesMu.Unlock()
-	msg := s.notices[id]
+	n := s.notices[id]
 	delete(s.notices, id)
-	return msg
+	return n
 }
 
-func gitNoticeMessage(verb string, res wfiles.GitResult) string {
+func gitNoticeMessage(verb string, res wfiles.GitResult) gitNotice {
 	switch res.Status {
 	case wfiles.GitFailed:
 		if res.Reason == "" {
-			return verb + ", but Git commit failed."
+			return gitNotice{Text: verb + ", but Git commit failed.", Problem: true}
 		}
-		return fmt.Sprintf("%s, but Git commit failed: %s", verb, res.Reason)
+		return gitNotice{Text: fmt.Sprintf("%s, but Git commit failed: %s", verb, res.Reason), Problem: true}
 	case wfiles.GitSkipped:
 		if res.Reason == "" || res.Reason == "unchanged workflow" {
-			return ""
+			return gitNotice{}
 		}
-		return fmt.Sprintf("%s, but Git commit was skipped: %s", verb, res.Reason)
+		return gitNotice{Text: fmt.Sprintf("%s, but Git commit was skipped: %s", verb, res.Reason)}
 	default:
-		return ""
+		return gitNotice{}
 	}
 }
 
 func (s *server) redirectWithGit(w http.ResponseWriter, r *http.Request, target, verb string, res wfiles.GitResult) {
-	if msg := s.clean(gitNoticeMessage(verb, res)); msg != "" {
-		target += "?notice=" + s.putNotice(msg)
+	if n := gitNoticeMessage(verb, res); n.Text != "" {
+		n.Text = s.clean(n.Text)
+		target += "?notice=" + s.putNotice(n)
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }

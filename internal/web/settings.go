@@ -13,6 +13,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/lockout"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
@@ -60,6 +61,7 @@ type settingsPage struct {
 	CanWriteSecrets bool
 	base
 	Notice          string
+	Problem         string
 	Version         string
 	DataDir         string
 	ConfigFile      string
@@ -109,9 +111,9 @@ func formatNetwork(n config.Network) string {
 		parts = append(parts, "block private addresses")
 	}
 	if blockMeta {
-		parts = append(parts, "block metadata")
+		parts = append(parts, "block cloud metadata addresses")
 	} else {
-		parts = append(parts, "allow metadata")
+		parts = append(parts, "allow cloud metadata addresses")
 	}
 	if len(n.AllowCIDRs) > 0 {
 		cidrs := make([]string, len(n.AllowCIDRs))
@@ -229,7 +231,7 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 
 	var notifications []notificationRow
 	for _, n := range cfg.Notifications {
-		ev := "all run events"
+		ev := "run.failed (the default)"
 		if len(n.Events) > 0 {
 			ev = strings.Join(n.Events, ", ")
 		}
@@ -345,7 +347,7 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(missing, func(i, j int) bool { return missing[i].Name < missing[j].Name })
 
-	var notice string
+	var notice, problem string
 	switch r.URL.Query().Get("secret") {
 	case "added":
 		notice = "Secret saved to the secrets file."
@@ -355,12 +357,15 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		notice = "Secret saved to the secrets file, but an ONQ_SECRET_* environment variable overrides the file value."
 	case "deleted":
 		notice = "Secret removed from the secrets file."
+	case "busy":
+		problem = "Nothing was changed: another onq is changing the secrets file. Try again."
 	}
 
 	p := settingsPage{
 		CanWriteSecrets: st.SecretPath != "",
 		base:            s.base(w, r, "settings"),
 		Notice:          notice,
+		Problem:         problem,
 		Version:         version,
 		DataDir:         dataDir,
 		ConfigFile:      s.clean(filepath.Join(dataDir, config.FileName)),
@@ -375,7 +380,7 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		Retention:       formatRetention(cfg.Retention),
 		Network:         formatNetwork(cfg.Network),
 		GitCommitOnSave: cfg.GitCommitOnSave,
-		Lockout:         fmt.Sprintf("%d tries per account per address, %d per address (%s to %s backoff)", lockout.FreeTries, lockout.AddressTries, lockout.FirstWait, lockout.LongestWait),
+		Lockout:         fmt.Sprintf("after %d wrong passwords for one account from one address, or %d for any accounts, each try waits %s, doubling up to %s", lockout.FreeTries, lockout.AddressTries, out.Interval(lockout.FirstWait), out.Interval(lockout.LongestWait)),
 		Notifications:   notifications,
 		MCPServers:      servers,
 		Agents:          agents,

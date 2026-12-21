@@ -152,7 +152,7 @@ type Settings struct {
 type server struct {
 	secretMu  sync.Mutex
 	noticesMu sync.Mutex
-	notices   map[string]string
+	notices   map[string]gitNotice
 	Options
 	pages    map[string]*template.Template
 	csrf     *http.CrossOriginProtection
@@ -176,7 +176,7 @@ func newServer(o Options) (*server, http.Handler) {
 	if o.Log == nil {
 		o.Log = log.Default()
 	}
-	s := &server{Options: o, notices: map[string]string{}, pages: parsePages(), csrf: http.NewCrossOriginProtection(),
+	s := &server{Options: o, notices: map[string]gitNotice{}, pages: parsePages(), csrf: http.NewCrossOriginProtection(),
 		sessions: sessions{byToken: map[string]*session{}}, lockout: lockout.New(),
 		checks: make(chan struct{}, maxChecks), wait: checkWait}
 	mux := http.NewServeMux()

@@ -37,15 +37,13 @@
 {{if not .WF.Valid}}
 {{template "problem" .WF}}
 {{- if and .MissingSecret .IsAdmin}}
-<p class="hint">One or more secrets are missing. Add them in <a href="/settings#secrets">Settings</a>.</p>
+<p class="hint">Add {{range $i, $n := .MissingSecret}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}} on the <a href="/settings#secrets">Settings</a> page, then the workflow loads.</p>
 {{- end}}
 {{end}}
 {{if .WF.LastPollErr}}
 <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>Last poll failed ({{.WF.LastPoll}}): {{.WF.LastPollErr}}</p></div></div>
 {{end}}
-{{if .GitProblem}}
-<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.GitProblem}}</p></div></div>
-{{end}}
+{{template "git-notice" .Git}}
 
 <div class="{{if .WF.Active}}workflow-grid{{else}}workflow-main{{end}}">
   <div class="workflow-main">
@@ -168,7 +166,7 @@
         <label for="webhook-url">Endpoint URL</label>
         <input id="webhook-url" type="text" class="data" value="{{.WebhookURL}}" readonly>
       </div>
-      <div class="payload">
+      <div class="payload payload--wrap">
         <div class="payload__label">Example curl</div>
         <pre tabindex="0">{{.WebhookCurl}}</pre>
       </div>

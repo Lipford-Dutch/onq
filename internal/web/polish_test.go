@@ -1,15 +1,25 @@
 package web
 
 import (
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/filelock"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
+	"github.com/Lipford-Dutch/onq/internal/tokens"
+	"github.com/Lipford-Dutch/onq/internal/triggers"
+	"github.com/Lipford-Dutch/onq/internal/wfiles"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -380,8 +390,8 @@ notifications:
 		"git_commit_on_save",
 		"hooks.example.com",
 		"hook_sig",
-		"5 tries per account per address",
-		"20 per address",
+		"after 5 wrong passwords for one account from one address, or 20 for any accounts",
+		"doubling up to 5m",
 		"environment wins",
 		"missing_key",
 		"alert",
@@ -424,5 +434,158 @@ func TestEditorGutterNamesAndSampleU14(t *testing.T) {
 	}
 	if strings.Contains(body, "onq run hello") {
 		t.Error("GET /new sample still hardcodes 'onq run hello'")
+	}
+}
+
+// A skipped Git commit after a save is a notice; a failed one is a problem.
+func TestGitSkippedCommitIsANoticeFailedIsAProblem(t *testing.T) {
+	if n := gitNoticeMessage("Saved", wfiles.GitResult{Status: wfiles.GitFailed, Reason: "git is not installed"}); !n.Problem || !strings.Contains(n.Text, "failed") {
+		t.Errorf("failed commit = %+v, want a problem", n)
+	}
+	if n := gitNoticeMessage("Saved", wfiles.GitResult{Status: wfiles.GitSkipped, Reason: "workflows folder is not a Git repository"}); n.Problem || !strings.Contains(n.Text, "skipped") {
+		t.Errorf("skipped commit = %+v, want a notice", n)
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").CombinedOutput(); err == nil {
+		t.Skipf("the temp folder sits in a Git repository: %s", out)
+	}
+	wfDir := filepath.Join(dir, "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	m := mcp.NewManager(nil, secrets.Map{})
+	defer m.Close()
+	svc := triggers.New(triggers.Options{Dir: wfDir, DB: db, MCP: m, Secrets: secrets.Map{}})
+	svc.Start()
+	defer svc.Stop(0)
+	wfStore := wfiles.New(wfiles.Options{Dir: wfDir, Secrets: func() (secrets.Store, error) { return svc.Secrets(), nil }})
+	wfStore.EnableGit(io.Discard)
+	served := &Served{DB: db, Service: svc, Files: wfStore}
+	srv := httptest.NewServer(New(Options{History: served, Workflows: served, Editor: served, Runner: served, Redactor: served}))
+	defer srv.Close()
+
+	c := newClient(srv.URL)
+	_, page := c.do(t, "GET", "/new", nil, nil)
+	tok := tokenRE.FindStringSubmatch(page)[1]
+	text := "name: Git check\non:\n  schedule:\n    cron: \"0 9 * * *\"\nsteps:\n  - name: s\n    stop: ok\n"
+	resp, _ := c.do(t, "POST", "/workflows", url.Values{"csrf": {tok}, "slug": {"gitcheck"}, "text": {text}, "action": {"save"}}, nil)
+	loc := resp.Header.Get("Location")
+	if !strings.HasPrefix(loc, "/workflows/gitcheck?notice=") {
+		t.Fatalf("create redirect = %q", loc)
+	}
+	_, body := c.do(t, "GET", loc, nil, nil)
+	if !strings.Contains(body, `<div class="notice" role="status">`) || !strings.Contains(body, "Git commit was skipped: workflows folder is not a Git repository") {
+		t.Errorf("a skipped commit should show as a notice:\n%s", body)
+	}
+	if strings.Contains(body, `class="problem"`) {
+		t.Error("a skipped commit shows as a problem")
+	}
+}
+
+// When another onq holds the secrets file, the form says so as a problem.
+func TestSecretFormBusyFileIsAProblem(t *testing.T) {
+	dir := t.TempDir()
+	secretPath := filepath.Join(dir, "secrets")
+	old := filelock.Timeout
+	filelock.Timeout = 50 * time.Millisecond
+	defer func() { filelock.Timeout = old }()
+	srv := httptest.NewServer(New(Options{
+		History: &fakeHistory{}, Workflows: fakeWorkflows{}, Runner: noRunner{},
+		Redactor: secrets.NewRedactor(secrets.Map{}),
+		Settings: Settings{DataDir: dir, SecretPath: secretPath},
+	}))
+	defer srv.Close()
+	c := newClient(srv.URL)
+	_, page := c.do(t, "GET", "/settings", nil, nil)
+	tok := tokenRE.FindStringSubmatch(page)[1]
+
+	unlock, err := filelock.Lock(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := c.do(t, "POST", "/settings/secrets", url.Values{"csrf": {tok}, "action": {"set"}, "name": {"api_key"}, "value": {"value-long-enough"}}, nil)
+	unlock()
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusSeeOther || loc != "/settings?secret=busy#secrets" {
+		t.Fatalf("busy file: %d %q", resp.StatusCode, loc)
+	}
+	_, body := c.do(t, "GET", "/settings?secret=busy", nil, nil)
+	if !strings.Contains(body, `<div class="problem" role="alert">`) || !strings.Contains(body, "another onq is changing the secrets file") {
+		t.Errorf("busy secrets file is not shown as a problem:\n%s", body)
+	}
+
+	resp, _ = c.do(t, "POST", "/settings/secrets", url.Values{"csrf": {tok}, "action": {"set"}, "name": {"api_key"}, "value": {"value-long-enough"}}, nil)
+	_, body = c.do(t, "GET", resp.Header.Get("Location"), nil, nil)
+	if !strings.Contains(body, `<div class="notice" role="status">`) || !strings.Contains(body, "Secret saved to the secrets file.") {
+		t.Errorf("a saved secret shows no notice")
+	}
+}
+
+// The token form says which scope does what, as the remote CLI guide does.
+func TestTokenFormScopeWording(t *testing.T) {
+	dir := t.TempDir()
+	tokLive, err := tokens.OpenLive(filepath.Join(dir, tokens.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(New(Options{
+		History: &fakeHistory{}, Workflows: fakeWorkflows{}, Runner: noRunner{},
+		Redactor: secrets.NewRedactor(secrets.Map{}), Tokens: tokLive,
+	}))
+	defer srv.Close()
+	_, body := fetch(t, srv.URL+"/tokens")
+	for _, want := range []string{
+		"<h1>API and agent tokens</h1>",
+		`<fieldset class="scopes">`,
+		"<code>run</code>: start, re-run and cancel runs, list MCP server tools, validate online (includes <code>read</code>)",
+		"<code>edit</code>: create, edit, pause, resume and delete workflows (includes <code>read</code>)",
+		"so the list is not a secrecy boundary for it. Not allowed with <code>admin</code>.",
+		`<button class="button button--primary" type="submit">`,
+		`<p class="empty">No tokens yet.`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/tokens lacks %q", want)
+		}
+	}
+}
+
+// Every finished run offers the payload editor under its re-run buttons; a
+// webhook's example curl wraps inside its frame; notifications without
+// events say they send run.failed only.
+func TestRerunPayloadCurlWrapAndDefaultEvents(t *testing.T) {
+	_, body := fetch(t, fakeSite(t, secrets.Map{}, everyStatus(), nil).URL+"/runs/2")
+	if !strings.Contains(body, "Edit trigger payload before re-running") || !strings.Contains(body, `name="all" value="true">`) {
+		t.Errorf("an ok run lacks the re-run group with the payload editor")
+	}
+
+	wf := &workflow.Workflow{Slug: "hook", Name: "Hook", Trigger: workflow.Trigger{Kind: workflow.Webhook, Path: "/hooks/x"}, Steps: []*workflow.Step{{Name: "s", Kind: "command"}}}
+	srv := fakeSite(t, secrets.Map{}, nil, []File{{Path: "/data/workflows/hook.yaml", Workflow: wf, Active: true, Source: []byte("name: Hook\n")}})
+	_, body = fetch(t, srv.URL+"/workflows/hook")
+	if !strings.Contains(body, `<div class="payload payload--wrap">
+        <div class="payload__label">Example curl</div>`) {
+		t.Error("the example curl does not wrap inside its frame")
+	}
+
+	dir := t.TempDir()
+	cfg := "notifications:\n  - url: https://hooks.example.com/x\n    secret_ref: hook_sig\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := httptest.NewServer(New(Options{
+		History: &fakeHistory{}, Workflows: fakeWorkflows{}, Runner: noRunner{},
+		Redactor: secrets.NewRedactor(secrets.Map{}), Settings: Settings{DataDir: dir},
+	}))
+	defer set.Close()
+	_, body = fetch(t, set.URL+"/settings")
+	if !strings.Contains(body, "run.failed (the default)") || strings.Contains(body, "all run events") {
+		t.Error("notifications without events should say run.failed is the default")
 	}
 }

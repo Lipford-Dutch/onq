@@ -316,6 +316,7 @@ code { font-size: 12px; line-height: 16px; }
 .step__facts { display: flex; gap: var(--space-4); margin-left: auto; color: var(--ink-muted); }
 .step__body { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
 .step__body:empty { display: none; }
+.steps > *, .step__body > * { min-width: 0; }
 .step__error { color: var(--failed); font: 400 12px/18px var(--font-mono); }
 
 /* Payloads: what a step took and gave. Scrolls sideways, never wraps. */
@@ -382,6 +383,7 @@ code { font-size: 12px; line-height: 16px; }
 a.table__time { text-decoration-color: var(--line); }
 a.table__time:hover { color: var(--ink); text-decoration-color: var(--ink); }
 .table td.table__wrap { white-space: normal; overflow-wrap: anywhere; }
+.table td.table__slug-cell { white-space: normal; overflow-wrap: break-word; min-width: 8em; }
 .table .status .icon, .table .chain .icon { margin-right: 0; color: inherit; }
 .page-heading__summary { color: var(--ink); font-weight: 500; }
 .page-heading__action { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-1); flex: none; max-width: 100%; }
@@ -423,8 +425,7 @@ a.chain__node:hover { background: var(--surface-200); }
 .workflow-main { min-width: 0; display: grid; gap: var(--space-6); }
 .workflow-main > * { min-width: 0; }
 .workflow-side { min-width: 0; }
-.workflow-side .panel { min-width: 0; overflow: hidden; }
-.workflow-side .payload { max-width: 100%; overflow: hidden; }
+.workflow-side .panel { min-width: 0; }
 .panel {
   padding: var(--space-4);
   background: var(--surface-panel);
@@ -532,7 +533,7 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
   border: 0; border-radius: 0;
   background: var(--surface-panel); color: var(--ink);
   font: 400 13px/20px var(--font-mono); tab-size: 2;
-  overflow-x: auto; overflow-y: hidden; resize: none;
+  overflow-x: auto; overflow-y: auto; resize: none;
 }
 .editor-names { min-width: 0; }
 .field--narrow input { max-width: 360px; width: 100%; }
@@ -649,4 +650,5 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--
   .table--workflows td { padding: 0; border-bottom: 0; white-space: normal; }
   .table--workflows td + td { margin-top: var(--space-2); }
   .table--workflows .chain--small { display: none; }
+  .table td.table__slug-cell { white-space: nowrap; }
 }

@@ -14,9 +14,7 @@
   </div>
   {{- end}}
 </div>
-{{if .GitProblem}}
-<div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>{{.GitProblem}}</p></div></div>
-{{end}}
+{{template "git-notice" .Git}}
 {{if .Workflows}}
 <div class="table-wrap">
 <table class="table table--workflows">
