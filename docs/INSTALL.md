@@ -142,8 +142,9 @@ credential services by default even on those networks: all of link-local
 (`169.254.0.0/16`, which holds `169.254.169.254` and the ECS credentials
 address `169.254.170.2`, and `fe80::/10`), `fd00:ec2::254`,
 `100.100.100.200` and `168.63.129.16`. An IPv6 address that carries an IPv4
-one, NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`), must pass every rule for
-the IPv4 address too, as if that were dialed.
+one, NAT64 (`64:ff9b::/96` and the local-use `64:ff9b:1::/48`), 6to4
+(`2002::/16`), Teredo (`2001::/32`) or IPv4-compatible (`::a.b.c.d`), must
+pass every rule for the IPv4 address too, as if that were dialed.
 
 To restrict private access, add this to `config.yaml` and restart `onq serve`.
 This example permits the LAN except for its gateway.
