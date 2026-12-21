@@ -5,10 +5,114 @@ a person running OnQ can now do.
 
 ## Unreleased
 
-- HTTP steps accept query parameters, raw text and multipart uploads.
+Security:
+
+- Wrong passwords are counted for each account as well as for each address
+  (5 for an account from one address, 20 for an address), and one account's
+  right password no longer clears another's count. A right API token no
+  longer clears the wrong tokens counted from its address; a valid scoped
+  token is never slowed by them.
+- After login, OnQ redirects only to a path on its own site.
+- A token limited to some workflows gets full pages of its own runs and
+  events, and a run or workflow outside its list is answered as not found.
+  It can no longer save an `on.run` trigger that watches other workflows.
+  An `admin` token can no longer be given a workflow list.
+- Revoking a token ends its open event stream.
+- Webhook history replaces credential-like header and query values
+  (`x-api-key`, `*-signature`, `x-*-token`, `?token=` and the like) with
+  `•••• (not stored)`, in the stored payload, step inputs and outputs, the
+  log and notifications. Steps still see them while the run runs.
+- `block_metadata` blocks all of link-local, including the ECS credentials
+  address, and checks the IPv4 address inside NAT64 and 6to4 addresses.
+- `git_commit_on_save` never commits into an enclosing repository, and
+  `serve` warns when the data folder is the repository and the secrets file
+  is not ignored.
+
+Changed:
+
+- A run you cancel ends `cancelled`, not `failed`, and says who stopped it.
+  It runs no `on_failure` steps, sends `run.cancelled` instead of
+  `run.failed`, and does not fire `on.run: {status: failed}`; watch for it
+  with `on.run: {status: cancelled}`.
+- Listing an MCP server's tools and validating with `online: true` start the
+  configured servers, so they need the `run` scope; a `read` token is
+  refused with the reason.
+- An `Idempotency-Key` belongs to the token that sent it. A key stored
+  before the upgrade does not match after it (keys last 24 hours).
+- With `--url`, `ONQ_URL` or `--profile`, commands that only work on the
+  machine OnQ runs on (`secrets set|rm`, `users`, `runs prune`, `init`,
+  `serve`, `mcp serve`, `rerun --check`) refuse with exit 2 instead of
+  changing local files. An explicit `--data <dir>` always means local.
+- Remote `run` and `rerun` print the run id at once, exit 6 when `--timeout`
+  ends while the run is still going, and exit 130 on Ctrl-C without
+  cancelling the run.
+- `onq logs` shows the newest 50 events, not the oldest.
+- The desktop app keeps running in the tray (the menu bar on macOS) when its
+  window closes, so local schedules keep firing; Quit stops it. A second
+  launch focuses the running window.
+
+Fixed:
+
+- Re-running a failed run no longer passes on a stored output that history
+  redacted or cut: it refuses and names the step. MCP `rerun` resumes from
+  the failed step, as REST and `onq rerun` do, so finished steps do not
+  repeat.
+- A failed `for_each` step keeps the results of the items that finished,
+  and a resume runs only the rest.
+- Two requests with one `Idempotency-Key` start one run, also while the
+  first is waiting, over REST and MCP.
+- A poll with a response-only cursor no longer fires the same item again
+  when `overlap` or a full queue cuts a page short.
+- `dedupe` remembers only deliveries that became a run, so a skipped one
+  can be retried.
+- `parse_json` keeps large whole numbers exact.
+- An HTTP step's `query` leaves the URL's other parameters as written.
+- `/api/v1/skill.md` and the MCP resource `onq://format` teach the real
+  workflow keys, checked by a test against the validator. `openapi.json`
+  is valid OpenAPI 3.1 and matches every route.
+- `--json` output has the same shape with and without `--url`. A server
+  that does not answer as an OnQ API is refused instead of printed.
+- `push` sends `If-Match` and says whether it created or updated; `pull`
+  writes atomically and does not overwrite local edits without `--force`.
+- Saving a workflow whose webhook path another workflow uses is refused by
+  the API and MCP as it is by the editor. `If-Match: *` works.
+- Stopping `serve` ends open event streams and run waits at once; a webhook
+  that arrives while it stops gets 503 with `Retry-After`.
+- Concurrent `onq secrets set` and browser secret changes no longer lose
+  one another's writes.
+- A git commit that fails after a save is reported, in the browser and in
+  REST and MCP answers, with git's reason; the save stands.
+- Desktop builds carry the version of their tag.
+
+Added:
+
+- Webhook `dedupe` and poll `cursor`, for senders that retry and feeds that
+  page. An HTTP MCP server that answers 401 is reconnected.
+- `steps.<name>.ran`, so a later step can tell whether an earlier one ran.
+- Each run keeps the workflow file as it was when it ran.
+- Resume a failed or cancelled run from the step that stopped it
+  (`onq rerun <id>`, `--from <step>`, `--all`), and `onq rerun <id> --check`
+  to see what would be reused.
+- Dry run: `onq run --dry-run`, the Dry run button, `POST
+  /api/v1/workflows/<slug>/dry-run` and the MCP tool `dry_run_workflow`
+  show what a run would do without doing it.
+- Run search and date filters on the Runs page.
+- `network` in `config.yaml` limits where HTTP steps may connect, and
+  `GET /metrics` serves Prometheus metrics.
+- Signed outbound notifications (`notifications` in `config.yaml`) for run
+  started, succeeded, failed and cancelled.
+- HTTP steps accept `query` parameters, raw text and multipart uploads.
 - Editors can look up secret, MCP server and agent names in Settings.
   Admins can add, replace and delete file secrets without displaying values.
-- Set `git_commit_on_save: true` to commit workflow file changes locally.
+- `git_commit_on_save: true` commits workflow file changes locally.
+- `GET /api/v1/events?tail=50` returns the newest events in one request.
+- `onq healthcheck`, used by the Docker image's health check.
+- Windows archives (`windows_amd64.zip`, `windows_arm64.zip`) and a remote
+  CLI guide (`docs/REMOTE.md`).
+- The desktop app switches between its local workspace and remote servers,
+  and shows where its data folder is.
+- Recipes for the Lipford-Dutch suite in `examples/suite/`, and a guide for
+  moving from Pipedream.
 
 ## 0.3.0 (2026-12-15)
 
@@ -78,10 +182,10 @@ Added:
 - Web UI accessibility, contrast, mobile layout, editor work preservation on
   expired sessions, and webhook test UX (full URL, `curl` example, prefilled
   payload).
-- Synchronous webhook responses: `respond: true` on a webhook trigger and the
+- Synchronous webhook responses: `respond: {mode: sync}` on a webhook trigger and the
   `respond` step let a workflow return a custom status, headers, and body
   directly to the HTTP caller.
-- Single-step `for_each` iteration with bounded `concurrency`, exposing `item`
+- Single-step `for_each` iteration with bounded `max_parallel`, exposing `item`
   and `index` to the repeated step and collecting its outputs in order.
 - Desktop app (Tauri v2) bundling `onq` as a signed and notarized macOS arm64
   DMG, an Azure-signed Windows x64 installer, and Linux x64 `.deb` and

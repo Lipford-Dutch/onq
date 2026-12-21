@@ -61,7 +61,7 @@ Rules this gives the format (M1):
 | 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1, done | M6 | Built (2026-11-30). Differs from the draft: archives are `.tar.gz` for Linux and macOS only, built by `scripts/build-release.sh`; the Docker image has no shell, so `command` steps need `--build-arg RUNTIME=alpine:3.22`; the systemd unit leaves out `ProtectSystem=strict` and `MemoryDenyWriteExecute`, which break command steps |
 | 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | v0.2, done | M10 | Optional, never required; see §9 and §11.5 |
 | 15 | Own MCP server so an agent can list, validate, write, run and read runs | v0.2, done | M9 | Over stdio and on `serve`; §11.4 |
-| 16 | Loops over a list, parallel branches | Later | | |
+| 16 | Loops over a list | v0.3, done | | `for_each` on one step with bounded `max_parallel`; a failed loop keeps the finished items. Parallel branches stay Later |
 | 17 | Triggers: new mail (IMAP), file change, RSS | Later | | Poll covers RSS crudely in v1 |
 | 18 | Visual editor | Later | | The thing that made n8n hard; files first. v0.2 edits the file's text (row 24) |
 | 19 | Several users and permissions | v0.2, done | M11 | Accounts in `users.yaml`, three roles; §11.6 |
@@ -227,7 +227,8 @@ GET, POST /users and /users/<name>/role|password|remove   accounts, admin only (
 
 Every POST but `/hooks/` needs the form's token and a same-origin request.
 
-Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 validation failed, 5 run failed.
+Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 validation failed, 5 run failed or cancelled,
+6 a remote run still going when `--timeout` ended, 130 interrupted while waiting (the run continues).
 Global flags: `--data <dir>`, `--json`. Every time in `--json` output is RFC 3339
 in UTC (`2026-11-30T09:01:02Z`); text output shows local time as DESIGN §2 does. Config precedence: flag > env > file > default.
 Output follows DESIGN §2 and §7: the four status words, absolute times, short

@@ -61,7 +61,32 @@ Issue #44 (2026-12-09): the pre-release sweep. Open loopback refuses proxied
 requests (`localOnly` in `internal/web/auth.go`), poll `key`, MCP sessions that
 drain (`internal/mcp`), `retention` and `onq runs prune` (`internal/store/prune.go`).
 **v0.3.0 is released** (tagged 2026-12-15): scoped tokens, REST `/api/v1`, 18-tool MCP parity, synchronous webhook responses (`respond`), `for_each`, and Tauri v2 desktop builds.
-Last touched 2026-12-15.
+After v0.3.0, unreleased on `main`: webhook `dedupe` and poll `cursor`
+(`internal/triggers`), `steps.<name>.ran`, a workflow snapshot per run, the
+outbound `network` policy and `/metrics`, run search and dry run
+(`internal/engine/dryrun.go`), resume (`internal/engine/resume.go`,
+`internal/store/resume.go`), signed notifications (`internal/notify`), HTTP
+`query`/raw/multipart, secrets in Settings, `git_commit_on_save`
+(`internal/wfiles/git.go`), Windows archives.
+Fix round (2026-12-21, issues #67 to #74, PRs #77 to #83) after the whole-app
+review: a `cancelled` run status with `cancelled_by` (migration 0012); a
+resume refuses reused outputs that history redacted, cut or did not store
+(`engine.CheckReuse`); a failed `for_each` keeps finished items; lockout per
+account and per address (`internal/lockout`); token workflow lists in the
+SQL and hidden runs answered as not found; idempotency keys reserved before
+firing and scoped per token; poll identity by position without `key`
+(migration 0013); credential-like webhook headers masked in history; one
+cross-process file lock for the secrets and accounts files
+(`internal/filelock`); the remote CLI's target rule (flags beat environment,
+environment beats `default_profile`, `--data` means local) and
+`docs/REMOTE.md`; one rerun plan for REST, MCP and the CLI
+(`api.PlanRerun`); the agent handbook and `openapi.json` checked against the
+validator and the route table; 19 MCP tools with `dry_run_workflow`;
+`GET /api/v1/events?tail=`; the desktop app in the tray with
+`tauri-plugin-single-instance`, its version stamped from the tag, and
+`desktop-ci.yml`; the web UI polish pass. Exit codes 6 and 130 are new
+(`internal/exit`).
+Last touched 2026-12-21.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
 

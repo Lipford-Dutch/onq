@@ -25,7 +25,7 @@ and Re-run. Workflows are plain YAML files, editable on disk or in the browser.
 
 - **Write a workflow**
 
-    Everything a workflow file can say, and nine workflows to copy.
+    Everything a workflow file can say, and eleven workflows to copy.
 
     [The workflow format](FORMAT.md) · [Examples](examples.md)
 
@@ -78,4 +78,3 @@ Then open <http://127.0.0.1:8377/>.
   and the owner who writes the workflows is trusted.
 - Not an agent runner: OnQ needs no model and ships none. An `agent` step
   asks one you already have, and only a workflow with such a step calls it.
-- No Windows build.
