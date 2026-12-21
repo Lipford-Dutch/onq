@@ -29,13 +29,32 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, p tokens.
 		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, wf), nil)
 		return
 	}
+	// tail=N starts at the newest N events: the page after the cursor
+	// that they follow, in the usual ascending order.
+	limit := parseLimit(r, 100, store.MaxEventsPage)
+	if raw := q.Get("tail"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid tail", fmt.Sprintf("tail %q is not a positive number", raw), nil)
+			return
+		}
+		if afterRaw != "" {
+			writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Conflicting options", "choose after (or Last-Event-ID) or tail", nil)
+			return
+		}
+		limit = min(n, store.MaxEventsPage)
+		after, err = h.opts.DB.TailCursor(store.EventFilter{Workflow: wf, Workflows: p.WorkflowFilter()}, limit)
+		if err != nil {
+			writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to list events", err.Error(), nil)
+			return
+		}
+	}
 
 	if wantsSSE(r) {
 		h.streamEventsSSE(w, r, p, after, wf)
 		return
 	}
 
-	limit := parseLimit(r, 100, store.MaxEventsPage)
 	events, err := h.opts.DB.ListEvents(store.EventFilter{
 		After:     after,
 		Workflow:  wf,

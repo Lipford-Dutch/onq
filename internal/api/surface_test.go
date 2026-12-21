@@ -2,12 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
 )
 
@@ -101,5 +103,42 @@ func TestOnlineNeedsRunScope(t *testing.T) {
 	}
 	if rr := env.do("POST", "/api/v1/workflows/validate", env.runToken, `{"slug":"echo","online":true}`, nil); rr.Code != http.StatusOK {
 		t.Fatalf("run token validates online: %d %s", rr.Code, rr.Body)
+	}
+}
+
+// TestEventsTail checks that tail=N returns the newest N events in one
+// request, oldest first, within the token's list, with a cursor to follow.
+func TestEventsTail(t *testing.T) {
+	env := newTestEnv(t)
+	for i := range 40 {
+		wf := "echo"
+		if i%2 == 1 {
+			wf = "other"
+		}
+		if _, err := env.db.AppendEvent("run.started", wf, int64(i+1), nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var page struct {
+		Events     []store.Event `json:"events"`
+		NextCursor string        `json:"next_cursor"`
+	}
+	decodeJSON(t, env.do("GET", "/api/v1/events?tail=5", env.readToken, "", nil), &page)
+	if len(page.Events) != 5 || page.Events[0].RunID != 36 || page.Events[4].RunID != 40 || page.NextCursor != fmt.Sprint(page.Events[4].Seq) {
+		t.Fatalf("tail=5: %+v", page)
+	}
+	// The run token sees only echo's events.
+	decodeJSON(t, env.do("GET", "/api/v1/events?tail=3", env.runToken, "", nil), &page)
+	if len(page.Events) != 3 || page.Events[0].RunID != 35 || page.Events[2].RunID != 39 {
+		t.Fatalf("tail=3 for echo only: %+v", page)
+	}
+	decodeJSON(t, env.do("GET", "/api/v1/events?tail=100", env.readToken, "", nil), &page)
+	if len(page.Events) != 40 {
+		t.Fatalf("tail beyond the log: %d events", len(page.Events))
+	}
+	for _, q := range []string{"tail=0", "tail=x", "tail=5&after=3"} {
+		if rr := env.do("GET", "/api/v1/events?"+q, env.readToken, "", nil); rr.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s", q, rr.Code, rr.Body)
+		}
 	}
 }
