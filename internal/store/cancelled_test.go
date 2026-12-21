@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +30,12 @@ func TestMigrationCancelled(t *testing.T) {
 	if m12.version != 12 {
 		t.Fatal("no migration 12")
 	}
-	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(t.TempDir(), "x.db"))+"?_pragma=foreign_keys(1)")
+	// The same URI form Open uses, so it works on Windows too.
+	path := filepath.ToSlash(filepath.Join(t.TempDir(), "x.db"))
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	raw, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?_pragma=foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)
 	}
