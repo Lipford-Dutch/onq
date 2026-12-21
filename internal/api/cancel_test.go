@@ -1,0 +1,74 @@
+package api
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A cancel through REST ends the run cancelled, with the token's name; the
+// status filter finds it; a resume that would pass on a redacted output is
+// refused with the run's id in the advice.
+func TestCancelAndRefusedResumeAPI(t *testing.T) {
+	env := newTestEnv(t)
+	for name, src := range map[string]string{
+		"slow": `name: Slow
+on: {webhook: {path: /hooks/slow}}
+steps:
+  - name: wait
+    command: {argv: [sleep, "30"]}
+`,
+		"leaky": `name: Leaky
+on: {webhook: {path: /hooks/leaky}}
+steps:
+  - name: say
+    command: {argv: [echo, "${secrets.api_key}"]}
+  - name: fail
+    command: {argv: [sh, -c, "exit 1"]}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(env.dir, "workflows", name+".yaml"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.svc.Scan()
+	w := env.do("POST", "/api/v1/workflows/slow/run", env.adminToken, `{}`, nil)
+	var fired struct {
+		RunID int64 `json:"run_id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &fired); err != nil || fired.RunID == 0 {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if w := env.do("POST", "/api/v1/runs/1/cancel", env.adminToken, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"cancelled":true`) {
+		t.Fatalf("cancel: %d %s", w.Code, w.Body)
+	}
+	var run struct {
+		Status      string  `json:"status"`
+		CancelledBy *string `json:"cancelled_by"`
+		Error       string  `json:"error"`
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		w = env.do("GET", "/api/v1/runs/1", env.adminToken, "", nil)
+		_ = json.Unmarshal(w.Body.Bytes(), &run)
+		if run.Status != "running" {
+			break
+		}
+	}
+	if run.Status != "cancelled" || run.CancelledBy == nil || *run.CancelledBy != "token:admin-bot" || run.Error != "cancelled by token:admin-bot" {
+		t.Fatalf("run 1: %s", w.Body)
+	}
+	if w := env.do("GET", "/api/v1/runs?status=cancelled", env.adminToken, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"cancelled"`) {
+		t.Fatalf("filter: %d %s", w.Code, w.Body)
+	}
+	if w := env.do("POST", "/api/v1/workflows/leaky/run", env.adminToken, `{"wait":true}`, nil); w.Code != 200 {
+		t.Fatalf("leaky: %d %s", w.Code, w.Body)
+	}
+	w = env.do("POST", "/api/v1/runs/2/rerun", env.adminToken, `{}`, nil)
+	if w.Code != 422 || !strings.Contains(w.Body.String(), `step \"say\"`) || !strings.Contains(w.Body.String(), "onq rerun 2 --all") {
+		t.Fatalf("rerun: %d %s", w.Code, w.Body)
+	}
+}

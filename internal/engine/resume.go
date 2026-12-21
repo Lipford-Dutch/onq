@@ -37,7 +37,7 @@ func ValidateResume(wf *workflow.Workflow, from string, prior []StepResult) erro
 			return fmt.Errorf("cannot resume: no successful output for step %q", st.Name)
 		}
 	}
-	return CheckReuse(wf, from, prior)
+	return CheckReuse(from, prior)
 }
 
 // The marks history leaves in a value it did not keep whole: the mask a
@@ -51,21 +51,20 @@ var (
 // did not keep whole: a secret in it was redacted, or a text was cut. Such
 // a value would reach the next step as if it were real data. It looks at
 // the steps before from, and at the finished items of a for_each step from
-// itself.
-func CheckReuse(wf *workflow.Workflow, from string, prior []StepResult) error {
+// itself; it needs only what history kept, so a page can ask before a
+// resume is tried.
+func CheckReuse(from string, prior []StepResult) error {
 	if from == "" {
 		return nil
 	}
 	var bad []string
-	for i, st := range wf.Steps {
-		if i >= len(prior) {
-			break
-		}
-		p := prior[i]
-		if st.Name == from {
-			if fp := forEachPriorOf(st, p); fp != nil {
-				if why := notWhole(fp.results); why != "" {
-					bad = append(bad, strconv.Quote(st.Name)+" ("+why+")")
+	for _, p := range prior {
+		if p.Name == from {
+			// A failed for_each step keeps its finished items' results.
+			o, _ := p.Output.(map[string]any)
+			if _, ok := o["failed_index"]; ok && (p.Status == out.Failed || p.Status == out.Cancelled) {
+				if why := notWhole(o["results"]); why != "" {
+					bad = append(bad, strconv.Quote(p.Name)+" ("+why+")")
 				}
 			}
 			break
@@ -74,7 +73,7 @@ func CheckReuse(wf *workflow.Workflow, from string, prior []StepResult) error {
 			continue
 		}
 		if why := notWhole(p.Output); why != "" {
-			bad = append(bad, strconv.Quote(st.Name)+" ("+why+")")
+			bad = append(bad, strconv.Quote(p.Name)+" ("+why+")")
 		}
 	}
 	if len(bad) == 0 {

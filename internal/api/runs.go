@@ -52,6 +52,7 @@ type attemptSummary struct {
 type runDetail struct {
 	runSummary
 	WorkflowYAML string           `json:"workflow_yaml,omitempty"`
+	CancelledBy  *string          `json:"cancelled_by,omitempty"` // a cancelled run only; "" when nobody is known
 	Payload      any              `json:"payload,omitempty"`
 	Steps        []attemptSummary `json:"steps"`
 }
@@ -66,7 +67,7 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p token
 	status := q.Get("status")
 	if status != "" && !validRunStatus(status) {
 		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid status",
-			fmt.Sprintf("unknown status %q; use queued, running, ok, failed or skipped", status), nil)
+			fmt.Sprintf("unknown status %q; use queued, running, ok, failed, skipped or cancelled", status), nil)
 		return
 	}
 	cursorRaw := q.Get("cursor")
@@ -246,7 +247,7 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 	meta := old.Rerun(body.From, body.All)
 	meta.Trigger, meta.FiredBy = TriggerAPI, p.FiredBy()
 	if err := engine.ValidateResume(target, meta.FromStep, meta.Prior); err != nil {
-		writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Cannot resume", err.Error(), nil)
+		writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Cannot resume", engine.ForRun(err.Error(), old.ID), nil)
 		return
 	}
 	fired, err := h.opts.Service.Runner().FireMeta(target, meta, old.Payload)
@@ -354,7 +355,7 @@ func (h *Handler) waitForRun(ctx context.Context, runID int64, timeoutMS int) (*
 
 func validRunStatus(s string) bool {
 	switch s {
-	case out.Queued, out.Running, out.OK, out.Failed, out.Skipped:
+	case out.Queued, out.Running, out.OK, out.Failed, out.Skipped, out.Cancelled:
 		return true
 	}
 	return false
@@ -396,6 +397,10 @@ func formatRunDetail(run *store.Run, red *secrets.Redactor, includeIO bool) runD
 		runSummary:   formatRunSummary(*run, red),
 		WorkflowYAML: wfYAML,
 		Steps:        make([]attemptSummary, 0, len(run.Steps)),
+	}
+	if run.Status == out.Cancelled {
+		by := run.CancelledBy
+		d.CancelledBy = &by
 	}
 	if includeIO {
 		payload := run.Payload
