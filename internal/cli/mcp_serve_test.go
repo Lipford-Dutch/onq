@@ -485,13 +485,42 @@ func TestMCPServeDrainsBeforeEOFAndBadLine(t *testing.T) {
 		t.Fatalf("EOF case dropped responses; stdout=%q stderr=%q", stdout, stderr)
 	}
 
-	// 2. Garbage line right after valid requests: earlier requests are still answered.
-	badInput := input + "garbage not json\n"
+	// 2. A bad line gets a parse error (id null) and the session carries on:
+	// the request after it is answered too. Every line of stdout is one
+	// whole JSON message.
+	listReq := `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`
+	badInput := input + "{bad json\n" + `{"foo":1}` + "\n" + listReq + "\n"
 	code, stdout, stderr = runStdio(badInput, "--data", data, "mcp", "serve")
-	if code == exit.OK {
-		t.Fatalf("bad line case exited 0, want error; stdout=%q", stdout)
+	if code != exit.OK {
+		t.Fatalf("bad line case exited %d, stderr: %s", code, stderr)
 	}
 	if !strings.Contains(stdout, `"id":1`) || !strings.Contains(stdout, `"id":2`) || !strings.Contains(stdout, `"hello"`) {
 		t.Fatalf("bad line case dropped earlier responses; stdout=%q stderr=%q", stdout, stderr)
+	}
+	if !strings.Contains(stdout, `"code":-32700`) || !strings.Contains(stdout, `"id":null`) || !strings.Contains(stdout, `"code":-32600`) {
+		t.Fatalf("no parse error or invalid request answer; stdout=%q", stdout)
+	}
+	if !strings.Contains(stdout, `"id":3,"result"`) {
+		t.Fatalf("the request after the bad line was not answered; stdout=%q", stdout)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		if !json.Valid([]byte(line)) {
+			t.Fatalf("stdout line is not one JSON message: %q", line)
+		}
+	}
+
+	// 3. A request id sent twice while in flight does not hold the exit.
+	done := make(chan int, 1)
+	go func() {
+		code, _, _ := runStdio(input+callReq+"\n", "--data", data, "mcp", "serve")
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		if code != exit.OK {
+			t.Fatalf("repeated id case exited %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("mcp serve hung at EOF after a repeated request id")
 	}
 }

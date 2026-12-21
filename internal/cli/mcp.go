@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"sort"
@@ -249,10 +248,11 @@ func runMCPServe(c *Context) int {
 		backend.Files().EnableGit(c.Env.Stderr)
 	}
 	srv := mcpserver.NewServer(backend, c.Env.Version)
+	frames := &stdioFrames{out: c.Env.Stdout}
 	transport := &drainingTransport{
 		inner: &sdk.IOTransport{
-			Reader: io.NopCloser(c.Env.Stdin),
-			Writer: nopWriteCloser{c.Env.Stdout},
+			Reader: frames.reader(c.Env.Stdin),
+			Writer: frames.writer(),
 		},
 	}
 	err = srv.Run(ctx, transport)
@@ -314,7 +314,8 @@ func (c *drainingConn) Read(ctx context.Context) (jsonrpc.Message, error) {
 			if len(c.pending) == 0 {
 				c.idle = make(chan struct{})
 			}
-			c.pending[req.ID]++
+			// The SDK answers a repeated in-flight id once, so count it once.
+			c.pending[req.ID] = 1
 		}
 		c.mu.Unlock()
 	}
@@ -350,10 +351,6 @@ func (c *drainingConn) Close() error {
 	c.mu.Unlock()
 	return c.Connection.Close()
 }
-
-type nopWriteCloser struct{ io.Writer }
-
-func (nopWriteCloser) Close() error { return nil }
 
 // schemaTypeName prints a JSON Schema type: "string", "string or null", "any".
 func schemaTypeName(v any) string {
