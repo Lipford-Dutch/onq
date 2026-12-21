@@ -73,6 +73,10 @@ var ErrBusy = errors.New("another onq is changing the secrets file; try again")
 // SetInFile takes a cross-process lock beside path, reads the secrets file,
 // stores name=value, and atomically writes the result.
 func SetInFile(path, name, value string) error {
+	// A refused name or value creates nothing: no folder, no lock file.
+	if err := CheckEntry(name, value); err != nil {
+		return err
+	}
 	unlock, err := filelock.Lock(path)
 	if errors.Is(err, filelock.ErrBusy) {
 		return ErrBusy
@@ -107,8 +111,8 @@ func RemoveFromFile(path, name string) (bool, error) {
 	return f.Remove(name)
 }
 
-// Set stores a secret and writes the file.
-func (f *File) Set(name, value string) error {
+// CheckEntry says why name and value cannot be stored, or nil.
+func CheckEntry(name, value string) error {
 	if !ValidName(name) {
 		return fmt.Errorf("%q is not a secret name; use lowercase letters, digits and _, starting with a letter", name)
 	}
@@ -117,6 +121,14 @@ func (f *File) Set(name, value string) error {
 	}
 	if len(value) < MinLength {
 		return fmt.Errorf("the value is %d characters; a secret needs at least %d, so that hiding it never hides ordinary text", len(value), MinLength)
+	}
+	return nil
+}
+
+// Set stores a secret and writes the file.
+func (f *File) Set(name, value string) error {
+	if err := CheckEntry(name, value); err != nil {
+		return err
 	}
 	f.values[name] = value
 	return f.write()

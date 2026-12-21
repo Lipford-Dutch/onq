@@ -45,6 +45,10 @@ func secretsSet(c *Context, name string) int {
 	if code, refused := c.refuseRemote("secrets set"); refused {
 		return code
 	}
+	if !secrets.ValidName(name) {
+		fmt.Fprintf(c.Env.Stderr, "onq: secret %s: %v\n", name, secrets.CheckEntry(name, "x"))
+		return exit.Usage
+	}
 	path := c.secretsPath()
 	if _, err := secrets.OpenFile(path); err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
