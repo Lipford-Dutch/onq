@@ -92,7 +92,7 @@ func (s *Store) commit(ctx context.Context, path string, deleted bool) GitResult
 	}
 
 	if deleted {
-		if _, err := git("ls-files", "--error-unmatch", "--", file); err != nil {
+		if _, err := git("cat-file", "-e", "HEAD:./"+file); err != nil {
 			reason := "the workflow was never committed"
 			fmt.Fprintf(s.gitLog, "onq: Git commit skipped after workflow %s: %s\n", verb, reason)
 			return GitResult{Status: GitSkipped, Reason: reason}

@@ -182,7 +182,9 @@ how many items of the current cursor's page have fired so backpressure or
 the whole page has fired, the cursor moves and the count is dropped (nothing
 from one cursor value ever filters another). If a page can change between
 fetches (for example, an item inserted at the front), set `key` so each
-item's identity comes from `key` instead of its position. If `cursor.more` is set and evaluates to `true` (and the
+item's identity comes from `key` instead of its position. Adding or removing
+`key` partway through a response-cursor page fires that page's earlier items
+again. If `cursor.more` is set and evaluates to `true` (and the
 cursor advanced), OnQ fetches the next page immediately, up to 20 pages per
 poll interval. Changing `cursor.next` resets the stored cursor back to
 `cursor.start`.

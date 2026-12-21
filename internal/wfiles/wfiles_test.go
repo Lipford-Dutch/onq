@@ -536,7 +536,9 @@ func TestGitCommitOutcomeAndParentRepoGuard(t *testing.T) {
 		t.Fatalf("parent repo should still have 0 commits after delete, got %q (err=%v)", out, err)
 	}
 
-	// 3. Deleting a workflow that was never committed skips cleanly instead of failing.
+	// 3. Deleting a workflow that was never committed skips cleanly instead of failing:
+	// (a) untracked file, (b) intent-to-add entry in index with existing commits, and
+	// (c) repository with no commits yet.
 	if err := os.WriteFile(filepath.Join(wfDir, "untracked.yaml"), []byte(validYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -546,6 +548,45 @@ func TestGitCommitOutcomeAndParentRepoGuard(t *testing.T) {
 	}
 	if uDel.Status != GitSkipped || uDel.Reason != "the workflow was never committed" {
 		t.Fatalf("untracked DeleteResult = %+v, want skipped 'the workflow was never committed'", uDel)
+	}
+
+	if err := os.WriteFile(filepath.Join(wfDir, "staged.yaml"), []byte(validYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(wfDir, "add", "--intent-to-add", "--", "staged.yaml"); err != nil {
+		t.Fatalf("git add -N: %v %s", err, out)
+	}
+	sDel, err := st.DeleteResult(ctx, "staged")
+	if err != nil {
+		t.Fatalf("DeleteResult intent-to-add: %v", err)
+	}
+	if sDel.Status != GitSkipped || sDel.Reason != "the workflow was never committed" {
+		t.Fatalf("intent-to-add DeleteResult = %+v, want skipped 'the workflow was never committed'", sDel)
+	}
+
+	emptyRepo := t.TempDir()
+	emptyWfDir := filepath.Join(emptyRepo, "workflows")
+	if err := os.MkdirAll(emptyWfDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(emptyRepo, "init", "-q"); err != nil {
+		t.Fatalf("emptyRepo git init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(emptyWfDir, "never.yaml"), []byte(validYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(emptyWfDir, "add", "--intent-to-add", "--", "never.yaml"); err != nil {
+		t.Fatalf("emptyRepo git add -N: %v %s", err, out)
+	}
+	var emptyLog strings.Builder
+	emptyStore := New(Options{Dir: emptyWfDir})
+	emptyStore.EnableGit(&emptyLog)
+	eDel, err := emptyStore.DeleteResult(ctx, "never")
+	if err != nil {
+		t.Fatalf("emptyRepo DeleteResult: %v", err)
+	}
+	if eDel.Status != GitSkipped || eDel.Reason != "the workflow was never committed" {
+		t.Fatalf("emptyRepo DeleteResult = %+v, want skipped 'the workflow was never committed'", eDel)
 	}
 
 	// 4. GitSecretsWarning warns when data folder is the repo and secrets is not ignored.
