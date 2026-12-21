@@ -78,6 +78,71 @@ func (d *DB) PutIdempotency(rec IdempotencyRecord) error {
 	return err
 }
 
+// IdempotencyPending is the Status of a key whose request is still being
+// answered: its run may be going, and Response holds {"run_id": N} once
+// the run is fired, or "" before.
+const IdempotencyPending = 0
+
+// ReserveIdempotency claims scope and key for one request before it fires
+// its run. It returns (nil, nil) when the key is now this request's, or the
+// record that holds it: pending, while another request with the key is
+// being answered, or done. The table's primary key makes the claim atomic.
+func (d *DB) ReserveIdempotency(scope, key, fingerprint string, now time.Time) (*IdempotencyRecord, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	_, _ = d.db.Exec(`DELETE FROM idempotency_keys WHERE expires_at <= ?`, formatTime(now))
+	res, err := d.db.Exec(
+		`INSERT INTO idempotency_keys (scope, key, fingerprint, status, response, created_at, expires_at)
+		 VALUES (?, ?, ?, ?, '', ?, ?) ON CONFLICT (scope, key) DO NOTHING`,
+		scope, key, fingerprint, IdempotencyPending, formatTime(now), formatTime(now.Add(IdempotencyTTL)),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, err
+	} else if n == 1 {
+		return nil, nil
+	}
+	rec, err := d.GetIdempotency(scope, key, now)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		// It expired between the insert and the read: try once more.
+		return d.ReserveIdempotency(scope, key, fingerprint, now)
+	}
+	return rec, nil
+}
+
+// PendingIdempotency records the run a pending key's request fired, so a
+// second request with the key answers with the same run.
+func (d *DB) PendingIdempotency(scope, key string, runID int64) error {
+	b, _ := json.Marshal(map[string]int64{"run_id": runID})
+	_, err := d.db.Exec(`UPDATE idempotency_keys SET response = ? WHERE scope = ? AND key = ? AND status = ?`,
+		string(b), scope, key, IdempotencyPending)
+	return err
+}
+
+// ReleaseIdempotency gives up a pending key whose request fired no run, so
+// a retry with it may try again.
+func (d *DB) ReleaseIdempotency(scope, key string) error {
+	_, err := d.db.Exec(`DELETE FROM idempotency_keys WHERE scope = ? AND key = ? AND status = ?`, scope, key, IdempotencyPending)
+	return err
+}
+
+// PendingRunID is the run a pending record's request fired, or 0 if none yet.
+func (rec *IdempotencyRecord) PendingRunID() int64 {
+	var v struct {
+		RunID int64 `json:"run_id"`
+	}
+	if rec == nil || rec.Status != IdempotencyPending || json.Unmarshal([]byte(rec.Response), &v) != nil {
+		return 0
+	}
+	return v.RunID
+}
+
 // WebhookDedupeTTL is how long webhook deduplication keys are retained.
 const WebhookDedupeTTL = 24 * time.Hour
 

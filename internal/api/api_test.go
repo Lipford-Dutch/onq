@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/lockout"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
@@ -357,5 +358,42 @@ steps:
 	run, err := env.db.Get(2)
 	if err != nil || run.Status != "ok" || run.RerunOf != 1 || run.Steps[0].Status != "reused" {
 		t.Fatalf("%+v %v", run, err)
+	}
+}
+
+// TestValidTokenDoesNotClearFailures checks that a right token from an
+// address leaves the wrong ones another client sent from it counted, and
+// that a valid client's own burst is never answered 429.
+func TestValidTokenDoesNotClearFailures(t *testing.T) {
+	env := newTestEnv(t)
+	var wg sync.WaitGroup
+	codes := make(chan int, 100)
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- env.do("GET", "/api/v1/health", env.readToken, "", nil).Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	for c := range codes {
+		if c != http.StatusOK {
+			t.Fatalf("valid burst: status %d, want 200", c)
+		}
+	}
+	for i := 0; i < lockout.FreeTries; i++ {
+		if rr := env.do("GET", "/api/v1/health", "wrong-token", "", nil); rr.Code != http.StatusUnauthorized {
+			t.Fatalf("wrong token %d: %d", i+1, rr.Code)
+		}
+		if rr := env.do("GET", "/api/v1/health", env.readToken, "", nil); rr.Code != http.StatusOK {
+			t.Fatalf("valid token after wrong %d: %d", i+1, rr.Code)
+		}
+	}
+	if rr := env.do("GET", "/api/v1/health", "wrong-token", "", nil); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("sixth wrong token: %d", rr.Code)
+	}
+	if rr := env.do("GET", "/api/v1/health", "wrong-token", "", nil); rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("seventh wrong token after valid ones between: %d, want 429", rr.Code)
 	}
 }

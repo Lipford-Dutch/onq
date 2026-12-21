@@ -105,6 +105,7 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p token
 		Before:      before,
 		After:       after,
 		Limit:       limit + 1,
+		Workflows:   p.WorkflowFilter(),
 	})
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to list runs", err.Error(), nil)
@@ -114,9 +115,6 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p token
 	filtered := make([]runSummary, 0, min(len(runs), limit))
 	hasMore := false
 	for _, run := range runs {
-		if !p.AllowsWorkflow(run.Workflow) {
-			continue
-		}
 		if len(filtered) == limit {
 			hasMore = true
 			break
@@ -142,7 +140,7 @@ func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request, p tokens.
 	}
 	run, err := h.opts.DB.Get(id)
 	if errors.Is(err, store.ErrNotFound) {
-		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Run not found", fmt.Sprintf("no run %d", id), nil)
+		writeRunNotFound(w, id)
 		return
 	}
 	if err != nil {
@@ -150,7 +148,7 @@ func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request, p tokens.
 		return
 	}
 	if !p.AllowsWorkflow(run.Workflow) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, run.Workflow), nil)
+		writeRunNotFound(w, id)
 		return
 	}
 	includeIO := true
@@ -170,7 +168,7 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 	}
 	old, err := h.opts.DB.Get(id)
 	if errors.Is(err, store.ErrNotFound) {
-		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Run not found", fmt.Sprintf("no run %d", id), nil)
+		writeRunNotFound(w, id)
 		return
 	}
 	if err != nil {
@@ -178,7 +176,7 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		return
 	}
 	if !p.AllowsWorkflow(old.Workflow) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to run workflow %q", p.Name, old.Workflow), nil)
+		writeRunNotFound(w, id)
 		return
 	}
 	var body struct {
@@ -207,25 +205,11 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		}
 	}
 	idemFP := store.Fingerprint(idemScope, map[string]any{"run_id": id, "from_step": body.From, "all": body.All, "payload": body.Payload})
-	if idemKey != "" && h.opts.DB != nil {
-		rec, err := h.opts.DB.GetIdempotency(idemScope, idemKey, h.opts.Now())
-		if err != nil {
-			writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Idempotency lookup failed", err.Error(), nil)
-			return
-		}
-		if rec != nil {
-			if rec.Fingerprint != idemFP {
-				writeProblem(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency key conflict",
-					"Idempotency-Key was already used with a different request", nil)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Idempotency-Replayed", "true")
-			w.WriteHeader(rec.Status)
-			_, _ = w.Write([]byte(rec.Response))
-			return
-		}
+	claim, answered := h.claimIdempotency(w, r, idemScope, idemKey, idemFP, map[string]any{"workflow": old.Workflow, "rerun_of": old.ID}, body.Wait, body.WaitTimeoutMS)
+	if answered {
+		return
 	}
+	defer claim.release()
 
 	var target *workflow.Workflow
 	for _, l := range h.opts.Service.Loaded() {
@@ -239,7 +223,7 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		}
 	}
 	if target == nil {
-		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Workflow not found", fmt.Sprintf("no workflow %q", old.Workflow), nil)
+		writeWorkflowNotFound(w, old.Workflow)
 		return
 	}
 
@@ -258,43 +242,16 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to start rerun", err.Error(), nil)
 		return
 	}
+	claim.started(fired.ID)
 
-	status := http.StatusAccepted
 	resp := map[string]any{
 		"run_id":   fired.ID,
 		"workflow": old.Workflow,
 		"status":   fired.Status,
 		"rerun_of": old.ID,
 	}
-	if body.Wait {
-		if rc := http.NewResponseController(w); rc != nil {
-			_ = rc.SetWriteDeadline(time.Time{})
-		}
-		run, completed := h.waitForRun(r.Context(), fired.ID, body.WaitTimeoutMS)
-		if run != nil {
-			red := h.redactor()
-			resp["status"] = run.Status
-			resp["error"] = red.String(run.Error)
-			resp["completed"] = completed
-			if completed {
-				status = http.StatusOK
-				resp["run"] = formatRunDetail(run, red, true)
-			}
-		}
-	}
-
-	if idemKey != "" && h.opts.DB != nil {
-		if b, err := json.Marshal(resp); err == nil {
-			_ = h.opts.DB.PutIdempotency(store.IdempotencyRecord{
-				Scope:       idemScope,
-				Key:         idemKey,
-				Fingerprint: idemFP,
-				Status:      status,
-				Response:    string(b),
-				CreatedAt:   h.opts.Now(),
-			})
-		}
-	}
+	status := h.answerRun(w, r, resp, fired.ID, body.Wait, body.WaitTimeoutMS)
+	claim.finish(status, resp)
 	writeJSON(w, status, resp)
 }
 
@@ -306,7 +263,7 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request, p toke
 	}
 	run, err := h.opts.DB.Get(id)
 	if errors.Is(err, store.ErrNotFound) {
-		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Run not found", fmt.Sprintf("no run %d", id), nil)
+		writeRunNotFound(w, id)
 		return
 	}
 	if err != nil {
@@ -314,7 +271,7 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request, p toke
 		return
 	}
 	if !p.AllowsWorkflow(run.Workflow) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to cancel runs of %q", p.Name, run.Workflow), nil)
+		writeRunNotFound(w, id)
 		return
 	}
 	cancelled := h.opts.Service.Runner().Cancel(id)
@@ -343,6 +300,8 @@ func (h *Handler) waitForRun(ctx context.Context, runID int64, timeoutMS int) (*
 		}
 		select {
 		case <-ctx.Done():
+			return run, false
+		case <-h.stopping:
 			return run, false
 		case <-deadline.C:
 			return run, false
@@ -431,4 +390,139 @@ func formatRunDetail(run *store.Run, red *secrets.Redactor, includeIO bool) runD
 		d.Steps = append(d.Steps, as)
 	}
 	return d
+}
+
+// idemClaim is an Idempotency-Key this request holds while it fires a run.
+// A nil claim (no key, or no store) does nothing.
+type idemClaim struct {
+	db         *store.DB
+	scope, key string
+	fp         string
+	now        time.Time
+	fired      bool
+}
+
+// claimIdempotency reserves key for this request before its run is fired,
+// so two requests with one key start one run. When another request holds
+// the key it answers here, and answered is true: the stored answer for a
+// finished request, a conflict for a different request, or, while the
+// first is still going, the same run (waited on when wait is set). base is
+// the answer's fields other than run_id and status.
+func (h *Handler) claimIdempotency(w http.ResponseWriter, r *http.Request, scope, key, fp string, base map[string]any, wait bool, waitMS int) (claim *idemClaim, answered bool) {
+	if key == "" || h.opts.DB == nil {
+		return nil, false
+	}
+	deadline := time.Now().Add(idemStartWait)
+	for {
+		rec, err := h.opts.DB.ReserveIdempotency(scope, key, fp, h.opts.Now())
+		if err != nil {
+			writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Idempotency lookup failed", err.Error(), nil)
+			return nil, true
+		}
+		if rec == nil {
+			return &idemClaim{db: h.opts.DB, scope: scope, key: key, fp: fp, now: h.opts.Now()}, false
+		}
+		if rec.Fingerprint != fp {
+			writeProblem(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency key conflict",
+				"Idempotency-Key was already used with a different request", nil)
+			return nil, true
+		}
+		w.Header().Set("Idempotency-Replayed", "true")
+		if rec.Status != store.IdempotencyPending {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(rec.Status)
+			_, _ = w.Write([]byte(rec.Response))
+			return nil, true
+		}
+		if id := rec.PendingRunID(); id > 0 {
+			resp := map[string]any{"run_id": id}
+			for k, v := range base {
+				resp[k] = v
+			}
+			if run, err := h.opts.DB.Get(id); err == nil {
+				resp["status"] = run.Status
+			}
+			status := h.answerRun(w, r, resp, id, wait, waitMS)
+			writeJSON(w, status, resp)
+			return nil, true
+		}
+		if time.Now().After(deadline) {
+			w.Header().Del("Idempotency-Replayed")
+			writeProblem(w, http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS", "Request in progress",
+				"a request with this Idempotency-Key is still starting its run; try again in a moment", nil)
+			return nil, true
+		}
+		select {
+		case <-r.Context().Done():
+			return nil, true
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// idemStartWait is how long a second request with a key waits for the
+// first to fire its run.
+const idemStartWait = 5 * time.Second
+
+// started records the run the claim's request fired.
+func (c *idemClaim) started(runID int64) {
+	if c == nil {
+		return
+	}
+	c.fired = true
+	_ = c.db.PendingIdempotency(c.scope, c.key, runID)
+}
+
+// finish stores the answer, for a retry with the key to replay.
+func (c *idemClaim) finish(status int, resp map[string]any) {
+	if c == nil {
+		return
+	}
+	b, err := json.Marshal(resp)
+	if err != nil {
+		return
+	}
+	_ = c.db.PutIdempotency(store.IdempotencyRecord{
+		Scope: c.scope, Key: c.key, Fingerprint: c.fp,
+		Status: status, Response: string(b), CreatedAt: c.now,
+	})
+}
+
+// release frees the key when the request fired no run, so a retry may.
+func (c *idemClaim) release() {
+	if c == nil || c.fired {
+		return
+	}
+	_ = c.db.ReleaseIdempotency(c.scope, c.key)
+}
+
+// answerRun fills resp for a run fired by the API: with wait, it waits for
+// the run to end (or the wait to run out, or serve to stop) and adds the
+// outcome. It returns the HTTP status: 200 for an ended run, 202 otherwise.
+func (h *Handler) answerRun(w http.ResponseWriter, r *http.Request, resp map[string]any, runID int64, wait bool, waitMS int) int {
+	if !wait {
+		return http.StatusAccepted
+	}
+	if rc := http.NewResponseController(w); rc != nil {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+	run, completed := h.waitForRun(r.Context(), runID, waitMS)
+	if run == nil {
+		return http.StatusAccepted
+	}
+	red := h.redactor()
+	resp["status"] = run.Status
+	resp["error"] = red.String(run.Error)
+	resp["completed"] = completed
+	if completed {
+		resp["run"] = formatRunDetail(run, red, true)
+		return http.StatusOK
+	}
+	return http.StatusAccepted
+}
+
+// writeRunNotFound answers 404 for run id: for a run that does not exist,
+// and in the same words for one of a workflow the token may not see.
+func writeRunNotFound(w http.ResponseWriter, id int64) {
+	writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Run not found", fmt.Sprintf("no run %d", id), nil)
 }

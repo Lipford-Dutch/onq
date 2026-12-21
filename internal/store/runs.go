@@ -383,6 +383,7 @@ type Filter struct {
 	Before      int64     // only runs with a smaller id: the next page
 	After       int64     // only runs with a larger id
 	Limit       int       // at most this many; 0 means 100
+	Workflows   []string  // only runs of these workflows, when not nil: a token's allow-list
 }
 
 // ParseFrom parses a from date/timestamp filter (YYYY-MM-DD or RFC3339).
@@ -451,6 +452,12 @@ func (d *DB) List(f Filter) ([]Run, error) {
 		q += ` AND workflow = ?`
 		args = append(args, f.Workflow)
 	}
+	if f.Workflows != nil {
+		q += ` AND workflow IN (` + placeholders(len(f.Workflows)) + `)`
+		for _, w := range f.Workflows {
+			args = append(args, w)
+		}
+	}
 	if f.Status != "" {
 		q += ` AND status = ?`
 		args = append(args, f.Status)
@@ -515,6 +522,15 @@ func (d *DB) List(f Filter) ([]Run, error) {
 		runs = append(runs, r)
 	}
 	return runs, rows.Err()
+}
+
+// placeholders is n question marks for an IN list; with n 0 the list
+// matches nothing.
+func placeholders(n int) string {
+	if n == 0 {
+		return "NULL"
+	}
+	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
 
 // Get returns one run with every attempt of its steps, or ErrNotFound.

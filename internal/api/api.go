@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
@@ -51,6 +52,16 @@ type Handler struct {
 	mux     *http.ServeMux
 	lim     *lockout.Limiter
 	maxBody int64
+
+	stopping chan struct{} // closed by Stop
+	stopOnce sync.Once
+}
+
+// Stop tells open event streams and callers waiting on a run that serve is
+// stopping: a stream ends at once and a wait answers that the run is still
+// going. Call it before shutting the HTTP server down.
+func (h *Handler) Stop() {
+	h.stopOnce.Do(func() { close(h.stopping) })
 }
 
 // New constructs an API Handler with all /api/v1 routes registered.
@@ -66,10 +77,11 @@ func New(opts Options) *Handler {
 		maxBody = DefaultMaxBody
 	}
 	h := &Handler{
-		opts:    opts,
-		mux:     http.NewServeMux(),
-		lim:     lockout.New(),
-		maxBody: maxBody,
+		opts:     opts,
+		mux:      http.NewServeMux(),
+		lim:      lockout.New(),
+		maxBody:  maxBody,
+		stopping: make(chan struct{}),
 	}
 	h.registerRoutes()
 	return h
@@ -185,7 +197,8 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (tokens.P
 		writeProblem(w, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "invalid or expired token", nil)
 		return tokens.Principal{}, false
 	}
-	h.lim.Reset(addr)
+	// A right token clears nothing: the wrong ones another client sent from
+	// this address still count. A valid client never adds to the count.
 	return p, true
 }
 

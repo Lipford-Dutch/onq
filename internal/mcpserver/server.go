@@ -506,11 +506,12 @@ func NewServer(b Backend, version string) *sdk.Server {
 			limit = maxRunsLimit
 		}
 		runs, err := b.ListRuns(store.Filter{
-			Workflow: in.Workflow,
-			Status:   in.Status,
-			FiredBy:  in.FiredBy,
-			Before:   before,
-			Limit:    limit + 1,
+			Workflow:  in.Workflow,
+			Status:    in.Status,
+			FiredBy:   in.FiredBy,
+			Before:    before,
+			Limit:     limit + 1,
+			Workflows: principalFor(ctx).WorkflowFilter(),
 		})
 		if err != nil {
 			return nil, listRunsOutput{}, err
@@ -519,13 +520,9 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, listRunsOutput{}, err
 		}
-		p := principalFor(ctx)
 		list := make([]RunSummary, 0, min(len(runs), limit))
 		hasMore := false
 		for _, r := range runs {
-			if !p.AllowsWorkflow(r.Workflow) {
-				continue
-			}
 			if len(list) == limit {
 				hasMore = true
 				break
@@ -552,13 +549,10 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, RunDetail{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("%d is not a run id; run ids are positive numbers, as list_runs lists them", in.ID))
 		}
 		run, err := b.GetRun(in.ID)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) || err == nil && !principalFor(ctx).AllowsWorkflow(run.Workflow) {
 			return nil, RunDetail{}, codedError("NOT_FOUND", fmt.Sprintf("no run %d; list_runs lists the runs there are", in.ID))
 		}
 		if err != nil {
-			return nil, RunDetail{}, err
-		}
-		if err := checkAccess(ctx, tokens.ScopeRead, run.Workflow); err != nil {
 			return nil, RunDetail{}, err
 		}
 		red, err := b.Redactor()
@@ -585,13 +579,10 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, RunResult{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("%d is not a run id; run ids are positive numbers, as list_runs lists them", in.ID))
 		}
 		old, err := b.GetRun(in.ID)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) || err == nil && !principalFor(ctx).AllowsWorkflow(old.Workflow) {
 			return nil, RunResult{}, codedError("NOT_FOUND", fmt.Sprintf("no run %d; list_runs lists the runs there are", in.ID))
 		}
 		if err != nil {
-			return nil, RunResult{}, err
-		}
-		if err := checkAccess(ctx, tokens.ScopeRun, old.Workflow); err != nil {
 			return nil, RunResult{}, err
 		}
 		scope := fmt.Sprintf("mcp:rerun:%d", in.ID)
@@ -685,13 +676,10 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, cancelRunOutput{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("%d is not a valid run id", in.ID))
 		}
 		run, err := b.GetRun(in.ID)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) || err == nil && !principalFor(ctx).AllowsWorkflow(run.Workflow) {
 			return nil, cancelRunOutput{}, codedError("NOT_FOUND", fmt.Sprintf("no run %d", in.ID))
 		}
 		if err != nil {
-			return nil, cancelRunOutput{}, err
-		}
-		if err := checkAccess(ctx, tokens.ScopeRun, run.Workflow); err != nil {
 			return nil, cancelRunOutput{}, err
 		}
 		cancelled, err := b.CancelRun(in.ID)
@@ -960,14 +948,14 @@ func registerResources(s *sdk.Server, b Backend, version string) {
 		if err != nil || id <= 0 {
 			return nil, codedError("INVALID_ARGUMENT", fmt.Sprintf("invalid run id %q", idStr))
 		}
+		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+			return nil, err
+		}
 		run, err := b.GetRun(id)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) || err == nil && !principalFor(ctx).AllowsWorkflow(run.Workflow) {
 			return nil, codedError("NOT_FOUND", fmt.Sprintf("no run %d", id))
 		}
 		if err != nil {
-			return nil, err
-		}
-		if err := checkAccess(ctx, tokens.ScopeRead, run.Workflow); err != nil {
 			return nil, err
 		}
 		red, err := b.Redactor()

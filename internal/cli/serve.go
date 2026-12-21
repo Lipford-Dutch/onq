@@ -120,6 +120,9 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
 		return exit.Error
 	}
+	for _, name := range tokLive.Current().AdminWithWorkflows() {
+		log.Log("token-workflows-ignored", "token", name, "note", "an admin token is never limited to workflows, so its workflows list is not used; it is allowed all of them")
+	}
 	tokLive.OnReload = func(err error) {
 		if err != nil {
 			log.Log("tokens-invalid", "error", err.Error())
@@ -152,6 +155,9 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	if cfg.GitCommitOnSave {
 		servedBackend.Files().EnableGit(c.Env.Stderr)
 	}
+	// Every writer (the browser editor, /api/v1, /mcp) refuses a webhook
+	// path another workflow listens on, before anything is written.
+	servedBackend.Files().SetWebhookConflict(svc.WebhookConflict)
 	fromServe := &web.Served{DB: db, Service: svc, Files: servedBackend.Files()}
 	ui := web.New(web.Options{
 		History: fromServe, Workflows: fromServe, Editor: fromServe, Runner: fromServe, Redactor: fromServe,
@@ -244,11 +250,20 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 			os.Exit(exit.Error)
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	stopPruning()
-	srv.Shutdown(ctx) // no new webhooks; those being read finish
-	cancel()
+	// Open event streams end and run waits answer now, so they do not hold
+	// up the HTTP shutdown; the runs are stopped alongside it, so the whole
+	// stop takes shutdown_grace, not that plus the HTTP wait.
+	apiHandler.Stop()
+	httpDone := make(chan struct{})
+	go func() {
+		defer close(httpDone)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(ctx) // no new webhooks; those being read finish
+	}()
 	svc.Stop(cfg.Grace())
+	<-httpDone
 	<-pruned
 	m.Close()
 	log.Log("stopped")

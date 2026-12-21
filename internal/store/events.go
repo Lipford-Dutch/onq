@@ -107,6 +107,9 @@ type EventFilter struct {
 	After    int64
 	Workflow string
 	Limit    int
+	// Workflows, when not nil, keeps to events of these workflows and
+	// events of no workflow: a token's allow-list.
+	Workflows []string
 }
 
 // ListEvents returns events with seq > f.After in ascending seq order.
@@ -116,6 +119,12 @@ func (d *DB) ListEvents(f EventFilter) ([]Event, error) {
 	if f.Workflow != "" {
 		q += ` AND workflow = ?`
 		args = append(args, f.Workflow)
+	}
+	if f.Workflows != nil {
+		q += ` AND (workflow = '' OR workflow IN (` + placeholders(len(f.Workflows)) + `))`
+		for _, w := range f.Workflows {
+			args = append(args, w)
+		}
 	}
 	limit := f.Limit
 	if limit <= 0 {
