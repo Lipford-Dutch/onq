@@ -68,7 +68,7 @@ outbound `network` policy and `/metrics`, run search and dry run
 `internal/store/resume.go`), signed notifications (`internal/notify`), HTTP
 `query`/raw/multipart, secrets in Settings, `git_commit_on_save`
 (`internal/wfiles/git.go`), Windows archives.
-Fix round (2026-12-21, issues #67 to #74, PRs #77 to #83) after the whole-app
+Fix round (2026-12-21, issues #67 to #74, PRs #77 to #84) after the whole-app
 review: a `cancelled` run status with `cancelled_by` (migration 0012); a
 resume refuses reused outputs that history redacted, cut or did not store
 (`engine.CheckReuse`); a failed `for_each` keeps finished items; lockout per

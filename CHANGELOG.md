@@ -83,6 +83,16 @@ Fixed:
 - A git commit that fails after a save is reported, in the browser and in
   REST and MCP answers, with git's reason; the save stands.
 - Desktop builds carry the version of their tag.
+- Web UI: a failed run lists every step in order, with the ones it never
+  reached marked and `on_failure` steps in their own section; the re-run
+  controls are one group; a `for_each` step shows a row for each item; a
+  running step shows its elapsed time.
+- Web UI: a new token and its setup snippets fit a phone screen, the
+  Workflows table no longer runs wider than its frame and sorts by name
+  (its File column is gone; the path is on the workflow's page), and the
+  Runs filter has visible date labels.
+- A webhook `secret` written as `${secrets.x}` gets a message asking for
+  the secret's name, not its value.
 
 Added:
 
@@ -104,6 +114,11 @@ Added:
 - HTTP steps accept `query` parameters, raw text and multipart uploads.
 - Editors can look up secret, MCP server and agent names in Settings.
   Admins can add, replace and delete file secrets without displaying values.
+  Settings also shows retention, the network policy, notifications and the
+  login lockout as the running server loaded them, each secret's source and
+  what uses it, and the secrets that workflows name and nobody has set.
+  Deleting a secret asks first.
+- The workflow editor numbers its lines and lists the names you can use.
 - `git_commit_on_save: true` commits workflow file changes locally.
 - `GET /api/v1/events?tail=50` returns the newest events in one request.
 - `onq healthcheck`, used by the Docker image's health check.
