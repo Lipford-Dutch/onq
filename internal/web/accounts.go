@@ -94,7 +94,7 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	defer done()
 	addr, now := s.clientAddr(r), s.Now()
-	wait, finish := s.lockout.Reserve(addr, now)
+	wait, finish := s.lockout.ReserveFor(addr, id.account, now)
 	if wait > 0 {
 		done()
 		s.profilePage(w, r, http.StatusTooManyRequests, "Too many wrong passwords from this address. Try again later.")

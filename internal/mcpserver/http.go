@@ -118,7 +118,6 @@ func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		lim.Reset(addr)
 		mcpHandler.ServeHTTP(w, r.WithContext(tokens.WithPrincipal(r.Context(), principal)))
 	})
 }

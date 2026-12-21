@@ -724,3 +724,39 @@ func TestNoRedactorReturnsNothing(t *testing.T) {
 		}
 	}
 }
+
+// TestHTTPValidTokenDoesNotClearFailures checks that a right token does not
+// wipe the wrong ones sent from the same address before it.
+func TestHTTPValidTokenDoesNotClearFailures(t *testing.T) {
+	data := t.TempDir()
+	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
+	b := NewFolderBackend(FolderOptions{DataDir: data})
+	const token = "mcp-secret-token-5678"
+	clk := &manualClock{t: time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)}
+	ts := httptest.NewServer(NewHTTPHandler(b, HTTPOptions{Token: token, Now: clk.Now, Version: "test"}))
+	defer ts.Close()
+	post := func(auth string) int {
+		req, _ := http.NewRequest("POST", ts.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", auth)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		return r.StatusCode
+	}
+	for i := 0; i < lockout.FreeTries; i++ {
+		if c := post("Bearer wrong"); c != http.StatusUnauthorized {
+			t.Fatalf("wrong %d: %d", i+1, c)
+		}
+		if c := post("Bearer " + token); c == http.StatusUnauthorized || c == http.StatusTooManyRequests {
+			t.Fatalf("right token after wrong %d: %d", i+1, c)
+		}
+	}
+	post("Bearer wrong")
+	if c := post("Bearer wrong"); c != http.StatusTooManyRequests {
+		t.Errorf("seventh wrong token with right ones between: %d, want 429", c)
+	}
+}
