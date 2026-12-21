@@ -2,12 +2,16 @@ package secrets
 
 import (
 	"encoding/base64"
+	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -205,5 +209,70 @@ func TestRedactorValueOtherShapes(t *testing.T) {
 	want := []any{map[string]any{"x": "•••• ${secrets.k}"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Value() = %#v", got)
+	}
+}
+
+func TestSecretsConcurrentHelper(t *testing.T) {
+	if os.Getenv("ONQ_TEST_SECRETS_HELPER") != "1" {
+		return
+	}
+	path := os.Getenv("ONQ_TEST_SECRETS_PATH")
+	prefix := os.Getenv("ONQ_TEST_SECRETS_PREFIX")
+	count, err := strconv.Atoi(os.Getenv("ONQ_TEST_SECRETS_COUNT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < count; i++ {
+		name := fmt.Sprintf("%s_%02d", prefix, i)
+		val := fmt.Sprintf("value-%s-%02d", prefix, i)
+		if err := SetInFile(path, name, val); err != nil {
+			t.Fatalf("SetInFile(%s): %v", name, err)
+		}
+	}
+}
+
+func TestSecretsConcurrentTwoProcessesLoseNone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	const perProc = 25 // 2 processes * 25 = 50 concurrent sets of distinct names
+	prefixes := []string{"proc_a", "proc_b"}
+	errs := make([]error, len(prefixes))
+	outs := make([][]byte, len(prefixes))
+	var wg sync.WaitGroup
+	for i, prefix := range prefixes {
+		wg.Add(1)
+		go func(idx int, pfx string) {
+			defer wg.Done()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestSecretsConcurrentHelper$")
+			cmd.Env = append(os.Environ(),
+				"ONQ_TEST_SECRETS_HELPER=1",
+				"ONQ_TEST_SECRETS_PATH="+path,
+				"ONQ_TEST_SECRETS_PREFIX="+pfx,
+				"ONQ_TEST_SECRETS_COUNT="+strconv.Itoa(perProc),
+			)
+			outs[idx], errs[idx] = cmd.CombinedOutput()
+		}(i, prefix)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("helper %s failed: %v\n%s", prefixes[i], err, outs[i])
+		}
+	}
+	f, err := OpenFile(path)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	for _, pfx := range prefixes {
+		for i := 0; i < perProc; i++ {
+			name := fmt.Sprintf("%s_%02d", pfx, i)
+			want := fmt.Sprintf("value-%s-%02d", pfx, i)
+			got, ok := f.Get(name)
+			if !ok || got != want {
+				t.Errorf("secret %s = (%q, %v), want (%q, true)", name, got, ok, want)
+			}
+		}
+	}
+	if len(f.Names()) != len(prefixes)*perProc {
+		t.Fatalf("got %d secrets, want %d", len(f.Names()), len(prefixes)*perProc)
 	}
 }

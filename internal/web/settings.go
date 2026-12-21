@@ -163,13 +163,11 @@ func (s *server) changeSecret(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Secret changes unavailable.", http.StatusServiceUnavailable)
 		return
 	}
-	file, err := secrets.OpenFile(s.Settings.SecretPath)
-	if err == nil {
-		if action == "set" {
-			err = file.Set(name, value)
-		} else {
-			_, err = file.Remove(name)
-		}
+	var err error
+	if action == "set" {
+		err = secrets.SetInFile(s.Settings.SecretPath, name, value)
+	} else {
+		_, err = secrets.RemoveFromFile(s.Settings.SecretPath, name)
 	}
 	if err != nil {
 		http.Error(w, "Could not update the secrets file.", http.StatusInternalServerError)

@@ -33,8 +33,8 @@ func runSecrets(c *Context) int {
 }
 
 func secretsSet(c *Context, name string) int {
-	f, err := secrets.OpenFile(c.secretsPath())
-	if err != nil {
+	path := c.secretsPath()
+	if _, err := secrets.OpenFile(path); err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
 		return exit.Error
 	}
@@ -43,6 +43,7 @@ func secretsSet(c *Context, name string) int {
 		in = strings.NewReader("")
 	}
 	var value string
+	var err error
 	if c.Env.StdinTerminal {
 		// Typed: one line. The terminal shows it; pipe it in to keep it off screen.
 		fmt.Fprintf(c.Env.Stderr, "Value for %s (shown as you type; pipe it in to keep it off screen): ", name)
@@ -61,14 +62,14 @@ func secretsSet(c *Context, name string) int {
 	}
 	// One trailing line end is how echo and a typed line finish, not part of the value.
 	value = strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r")
-	if err := f.Set(name, value); err != nil {
+	if err := secrets.SetInFile(path, name, value); err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: secret %s: %v\n", name, err)
 		if !secrets.ValidName(name) {
 			return exit.Usage
 		}
 		return exit.Error
 	}
-	fmt.Fprintf(c.Env.Stdout, "secret %s set in %s\n", name, f.Path())
+	fmt.Fprintf(c.Env.Stdout, "secret %s set in %s\n", name, path)
 	if c.Env.Getenv(secrets.EnvName(name)) != "" {
 		fmt.Fprintf(c.Env.Stderr, "onq: %s is set in the environment, and the environment wins over the file\n", secrets.EnvName(name))
 	}
@@ -103,24 +104,20 @@ func secretsList(c *Context) int {
 }
 
 func secretsRemove(c *Context, name string) int {
-	f, err := secrets.OpenFile(c.secretsPath())
-	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
-		return exit.Error
-	}
-	ok, err := f.Remove(name)
+	path := c.secretsPath()
+	ok, err := secrets.RemoveFromFile(path, name)
 	if err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
 		return exit.Error
 	}
 	if !ok {
-		msg := fmt.Sprintf("onq: no secret %q in %s", name, f.Path())
+		msg := fmt.Sprintf("onq: no secret %q in %s", name, path)
 		if c.Env.Getenv(secrets.EnvName(name)) != "" {
 			msg += fmt.Sprintf("; it comes from the environment, so unset %s", secrets.EnvName(name))
 		}
 		fmt.Fprintln(c.Env.Stderr, msg)
 		return exit.NotFound
 	}
-	fmt.Fprintf(c.Env.Stdout, "secret %s removed from %s\n", name, f.Path())
+	fmt.Fprintf(c.Env.Stdout, "secret %s removed from %s\n", name, path)
 	return exit.OK
 }
