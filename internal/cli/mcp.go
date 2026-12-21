@@ -62,7 +62,16 @@ type mcpArgument struct {
 // itself as an MCP server over stdio.
 func runMCP(c *Context) int {
 	const line = "mcp list [<server>] [--json] | mcp serve"
-	args, err := c.Parse("mcp", nil)
+	parseName := "mcp"
+	if len(c.Args) > 0 && (c.Args[0] == "serve" || c.Args[0] == "list") {
+		parseName = "mcp " + c.Args[0]
+		if c.Args[0] == "serve" && !hasHelpFlag(c.Args[1:]) {
+			if code, refused := c.refuseRemoteForArgs(parseName, c.Args[1:]); refused {
+				return code
+			}
+		}
+	}
+	args, err := c.Parse(parseName, nil)
 	if err != nil || len(args) < 1 {
 		return usage(c, line)
 	}
@@ -98,14 +107,14 @@ func runMCP(c *Context) int {
 	}
 	name := args[1]
 	if _, ok := m.Server(name); !ok {
-		fmt.Fprintf(c.Env.Stderr, "onq: MCP server %q is not in %s\n", name, config.FileName)
+		c.writeCLIError(0, "NOT_FOUND", fmt.Sprintf("MCP server %q is not in %s", name, config.FileName))
 		return exit.NotFound
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	tools, err := m.Tools(ctx, name)
 	if err != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
+		c.writeCLIError(0, "ERROR", err.Error())
 		return exit.Error
 	}
 	list := []mcpToolJSON{}
@@ -207,6 +216,9 @@ func arguments(schema map[string]any) []mcpArgument {
 // errors go to stderr. Runs behave like `onq run` and `onq rerun` and may run
 // beside a live `onq serve` on the same data folder.
 func runMCPServe(c *Context) int {
+	if code, refused := c.refuseRemote("mcp serve"); refused {
+		return code
+	}
 	if _, code := c.workflowFiles(); code != exit.OK {
 		return code
 	}
