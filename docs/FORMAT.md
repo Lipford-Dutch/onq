@@ -90,7 +90,7 @@ What `trigger` holds in a run:
 | How the run started | `trigger` |
 |---|---|
 | `schedule` | `{time}`: when it fired, as text like `2026-11-30T09:00:00Z`. |
-| `webhook` | `{body, raw_body, headers, query}`: the request body (parsed when `Content-Type` is JSON or `application/x-www-form-urlencoded`, else text; for form-encoded bodies, single values are strings and repeated keys are lists), `raw_body` (the exact UTF-8 request body string, redacted before history storage), header names in lower case, and query parameters. A header or parameter sent more than once is one text, its values joined with `, `. `authorization`, `proxy-authorization`, `cookie`, `x-onq-secret` and configured signature headers are left out. In stored run history (and reruns from it), `x-api-key`, `x-auth-token`, `x-amz-security-token`, `x-csrf-token`, and any header matching `*-signature`, `x-*-secret` or `x-*-token` are still available to steps during the run, and their stored values are replaced with `•••• (not stored)`. |
+| `webhook` | `{body, raw_body, headers, query}`: the request body (parsed when `Content-Type` is JSON or `application/x-www-form-urlencoded`, else text; for form-encoded bodies, single values are strings and repeated keys are lists), `raw_body` (the exact UTF-8 request body string, redacted before history storage), header names in lower case, and query parameters. A header or parameter sent more than once is one text, its values joined with `, `. `authorization`, `proxy-authorization`, `cookie`, `x-onq-secret` and configured signature headers are left out. In stored run history (and reruns from it), headers named `x-api-key`, `x-auth-token`, `x-amz-security-token`, `x-csrf-token`, matching `*-signature`, `*-signature-*`, `x-*-secret` or `x-*-token`, or containing `authorization`, `api-key` or `apikey`, plus query parameters named `token`, `access_token`, `api_key`, `apikey`, `secret`, `signature` or `sig`, remain available to steps during the run, while their stored values are replaced with `•••• (not stored)`. Masked values of at least 8 bytes are also added to the run's redactor so step input, output and errors hide them too (shorter values are ignored by the redactor, like short secrets, so ordinary text is not hidden). |
 | `poll` | `{item}`: one item from the list `items` picked. |
 | `run` | `{run_id, workflow, status, error, trigger, started_at, finished_at}`: the finished run that triggered this workflow. |
 | `onq run --payload p.json` | The JSON in the file, as it is. Without `--payload`, `{}`. |
@@ -176,9 +176,13 @@ first fetch. On the first poll, `${cursor}` starts at `cursor.start` (default
 `""`). When `cursor.next` uses `item` (such as `${item.id}`), OnQ persists
 the cursor after each fired item, so a restart or backpressure resumes at the
 next unfired item without duplicates. When `cursor.next` uses only `response`
-(such as `${response.body.next_cursor}`), OnQ remembers each item that fires
-so backpressure or `overlap: skip` resumes on the remaining items without
-duplicates, and persists the cursor once all items on the page have fired. If `cursor.more` is set and evaluates to `true` (and the
+(such as `${response.body.next_cursor}`) and no `key` is set, OnQ remembers
+how many items of the current cursor's page have fired so backpressure or
+`overlap: skip` skips that many on a refetch and goes on with the rest; once
+the whole page has fired, the cursor moves and the count is dropped (nothing
+from one cursor value ever filters another). If a page can change between
+fetches (for example, an item inserted at the front), set `key` so each
+item's identity comes from `key` instead of its position. If `cursor.more` is set and evaluates to `true` (and the
 cursor advanced), OnQ fetches the next page immediately, up to 20 pages per
 poll interval. Changing `cursor.next` resets the stored cursor back to
 `cursor.start`.

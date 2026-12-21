@@ -1,7 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -161,5 +164,52 @@ func TestReserveSkippedAbandon(t *testing.T) {
 	}
 	if _, ok, _ := db.LastStarted("hook", "poll"); ok {
 		t.Error("LastStarted found a poll run")
+	}
+}
+
+// TestMigrationPollCursorOffset walks only migration 13: existing rows from
+// version 12 get cursor_offset=0 and cursor_offset_for=”.
+func TestMigrationPollCursorOffset(t *testing.T) {
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m13 migration
+	for _, m := range ms {
+		if m.version == 13 {
+			m13 = m
+		}
+	}
+	if m13.version != 13 {
+		t.Fatal("no migration 13")
+	}
+	path := filepath.ToSlash(filepath.Join(t.TempDir(), "x.db"))
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	raw, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for _, m := range ms[:12] {
+		if _, err := raw.Exec(m.sql); err != nil {
+			t.Fatalf("%s: %v", m.name, err)
+		}
+	}
+	if _, err := raw.Exec(`INSERT INTO polls (workflow, first_poll, key_expr, cursor_value, cursor_set, cursor_expr)
+		VALUES ('feed', '2026-12-01T00:00:00Z', '', 'c1', 1, '${response.body.next}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(m13.sql); err != nil {
+		t.Fatalf("migration 13: %v", err)
+	}
+	var off int
+	var offFor string
+	if err := raw.QueryRow(`SELECT cursor_offset, cursor_offset_for FROM polls WHERE workflow = 'feed'`).Scan(&off, &offFor); err != nil {
+		t.Fatal(err)
+	}
+	if off != 0 || offFor != "" {
+		t.Fatalf("got offset=%d for=%q, want 0 and empty", off, offFor)
 	}
 }

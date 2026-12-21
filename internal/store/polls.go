@@ -104,17 +104,59 @@ func (d *DB) PollCursor(workflow, cursorExpr string) (string, bool, error) {
 	return val, true, nil
 }
 
-// SetPollCursor persists the cursor value for a cursor-based poll workflow.
+// SetPollCursor persists the cursor value for a cursor-based poll workflow
+// and clears any saved page offset from the previous cursor.
 func (d *DB) SetPollCursor(workflow, cursorExpr, value string, now time.Time) error {
 	at := formatTime(now)
 	_, err := d.db.Exec(
-		`INSERT INTO polls (workflow, first_poll, key_expr, cursor_value, cursor_set, cursor_expr)
-		 VALUES (?, ?, '', ?, 1, ?)
+		`INSERT INTO polls (workflow, first_poll, key_expr, cursor_value, cursor_set, cursor_expr, cursor_offset, cursor_offset_for)
+		 VALUES (?, ?, '', ?, 1, ?, 0, '')
 		 ON CONFLICT (workflow) DO UPDATE SET
-		   cursor_value = excluded.cursor_value,
-		   cursor_set   = 1,
-		   cursor_expr  = excluded.cursor_expr`,
+		   cursor_value      = excluded.cursor_value,
+		   cursor_set        = 1,
+		   cursor_expr       = excluded.cursor_expr,
+		   cursor_offset     = 0,
+		   cursor_offset_for = ''`,
 		workflow, at, value, cursorExpr,
+	)
+	return err
+}
+
+// PollCursorOffset returns how many leading items of the page for cur have
+// already fired for a response-only cursor poll without a key expression.
+// Returns 0 if no offset is recorded, cursor_expr changed, or the stored
+// offset belongs to a different cursor value.
+func (d *DB) PollCursorOffset(workflow, cursorExpr, cur string) (int, error) {
+	var hadExpr, offsetFor string
+	var offset int
+	err := d.db.QueryRow(
+		`SELECT cursor_expr, cursor_offset, cursor_offset_for FROM polls WHERE workflow = ?`,
+		workflow,
+	).Scan(&hadExpr, &offset, &offsetFor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if hadExpr != cursorExpr || offsetFor != cur || offset < 0 {
+		return 0, nil
+	}
+	return offset, nil
+}
+
+// SetPollCursorOffset records how many leading items of cur's page have fired
+// so a refetch of the same cursor skips them and continues with the rest.
+func (d *DB) SetPollCursorOffset(workflow, cursorExpr, cur string, offset int, now time.Time) error {
+	at := formatTime(now)
+	_, err := d.db.Exec(
+		`INSERT INTO polls (workflow, first_poll, key_expr, cursor_expr, cursor_offset, cursor_offset_for)
+		 VALUES (?, ?, '', ?, ?, ?)
+		 ON CONFLICT (workflow) DO UPDATE SET
+		   cursor_expr       = excluded.cursor_expr,
+		   cursor_offset     = excluded.cursor_offset,
+		   cursor_offset_for = excluded.cursor_offset_for`,
+		workflow, at, cursorExpr, offset, cur,
 	)
 	return err
 }

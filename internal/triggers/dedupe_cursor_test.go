@@ -278,13 +278,23 @@ steps:
 		return ok && v == "10"
 	})
 
-	waitFor(t, "poll 1 sleeping", func() bool { return f.clock.pending() >= 1 })
+	waitFor(t, "poll 1 recorded", func() bool {
+		return pollLastTime(f.svc, "bp").Equal(f.clock.Now()) && f.clock.pending() >= 1
+	})
 	release()
 	f.waitRuns("bp", 1)
 	waitFor(t, "runner idle", func() bool { return f.svc.Runner().Running() == 0 })
 
-	// Next poll resumes from after=10 and fires item 11 ("b").
+	// Next poll resumes from after=10 and fires item 11 ("b"); item 12 hits ErrBusy.
+	resetGate()
 	f.clock.Advance(time.Minute)
+	if got := <-gate.entered; got != "b" {
+		t.Fatalf("poll 2 entered %q, want b", got)
+	}
+	waitFor(t, "poll 2 recorded", func() bool {
+		return pollLastTime(f.svc, "bp").Equal(f.clock.Now()) && f.clock.pending() >= 1
+	})
+	release()
 	f.waitRuns("bp", 2)
 
 	mu.Lock()
@@ -458,6 +468,200 @@ steps:
 	}
 }
 
+func TestPollCursorResponseOnlyChangingField(t *testing.T) {
+	resetGate()
+	var mu sync.Mutex
+	var reqCount int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := r.URL.Query().Get("after")
+		mu.Lock()
+		reqCount++
+		n := reqCount
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if cur == "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{"id": 1, "views": n},
+					{"id": 2, "views": n},
+					{"id": 3, "views": n},
+				},
+				"next_cursor": "p2",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{}, "next_cursor": cur})
+	}))
+	defer ts.Close()
+
+	wfYAML := fmt.Sprintf(`
+name: Changing field feed
+overlap: skip
+on:
+  poll:
+    url: %s/feed.json?after=${cursor}
+    every: 1m
+    items: ${response.body.items}
+    cursor:
+      next: ${response.body.next_cursor}
+steps:
+  - name: hold
+    block:
+      label: "item-${trigger.item.id}"
+`, ts.URL)
+
+	f := newFixture(t, map[string]string{"changing.yaml": wfYAML})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	for i, want := range []string{"item-1", "item-2", "item-3"} {
+		if i > 0 {
+			resetGate()
+			f.clock.Advance(time.Minute)
+		}
+		if got := <-gate.entered; got != want {
+			t.Fatalf("poll %d entered %q, want %s", i+1, got, want)
+		}
+		waitFor(t, fmt.Sprintf("poll %d recorded", i+1), func() bool {
+			return pollLastTime(f.svc, "changing").Equal(f.clock.Now()) && f.clock.pending() >= 1
+		})
+		release()
+		f.waitRuns("changing", i+1)
+		waitFor(t, "runner idle", func() bool { return f.svc.Runner().Running() == 0 })
+	}
+
+	waitFor(t, "cursor moved to p2", func() bool {
+		v, ok, _ := f.db.PollCursor("changing", "${response.body.next_cursor}")
+		return ok && v == "p2"
+	})
+	if rs := f.runs("changing"); len(rs) != 3 {
+		t.Fatalf("got %d runs, want 3", len(rs))
+	}
+}
+
+func TestPollCursorResponseOnlyIdenticalItems(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := r.URL.Query().Get("after")
+		next := "1"
+		switch cur {
+		case "":
+			next = "1"
+		case "1":
+			next = "2"
+		case "2":
+			next = "3"
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{}, "next_cursor": cur})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items":       []map[string]any{{"type": "ping"}, {"type": "ping"}},
+			"next_cursor": next,
+		})
+	}))
+	defer ts.Close()
+
+	wfYAML := fmt.Sprintf(`
+name: Identical items
+on:
+  poll:
+    url: %s/pings?after=${cursor}
+    every: 1m
+    items: ${response.body.items}
+    cursor:
+      next: ${response.body.next_cursor}
+steps:
+  - name: ok
+    stop: "${trigger.item.type}"
+`, ts.URL)
+
+	f := newFixture(t, map[string]string{"pings.yaml": wfYAML})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	f.waitRuns("pings", 2)
+	waitFor(t, "poll 1 recorded", func() bool {
+		return pollLastTime(f.svc, "pings").Equal(f.clock.Now()) && f.clock.pending() >= 1
+	})
+	f.clock.Advance(time.Minute)
+	f.waitRuns("pings", 4)
+	waitFor(t, "poll 2 recorded", func() bool {
+		return pollLastTime(f.svc, "pings").Equal(f.clock.Now()) && f.clock.pending() >= 1
+	})
+	f.clock.Advance(time.Minute)
+	f.waitRuns("pings", 6)
+}
+
+func TestPollCursorResponseOnly250ItemsQueue(t *testing.T) {
+	items := make([]map[string]any, 250)
+	for i := range items {
+		items[i] = map[string]any{"n": i + 1}
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := r.URL.Query().Get("after")
+		w.Header().Set("Content-Type", "application/json")
+		if cur == "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "next_cursor": "done"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{}, "next_cursor": cur})
+	}))
+	defer ts.Close()
+
+	wfYAML := fmt.Sprintf(`
+name: Big page
+overlap: queue
+on:
+  poll:
+    url: %s/big?after=${cursor}
+    every: 1m
+    items: ${response.body.items}
+    cursor:
+      next: ${response.body.next_cursor}
+steps:
+  - name: ok
+    stop: "n"
+`, ts.URL)
+
+	f := newFixture(t, map[string]string{"big.yaml": wfYAML}).withQueue(100)
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	// Poll 1 fires up to 101 items (1 active + 100 queued); advance until cursor reaches "done".
+	for step := 0; step < 5; step++ {
+		waitFor(t, fmt.Sprintf("poll %d recorded", step+1), func() bool {
+			return pollLastTime(f.svc, "big").Equal(f.clock.Now()) && f.clock.pending() >= 1
+		})
+		waitFor(t, "runner idle", func() bool { return f.svc.Runner().Running() == 0 })
+		if v, ok, _ := f.db.PollCursor("big", "${response.body.next_cursor}"); ok && v == "done" {
+			break
+		}
+		f.clock.Advance(time.Minute)
+	}
+	rs := f.waitRuns("big", 250)
+	seen := make(map[int64]bool, 250)
+	for _, r := range rs {
+		m, _ := r.Payload.(map[string]any)
+		it, _ := m["item"].(map[string]any)
+		n, _ := it["n"].(int64)
+		if n < 1 || n > 250 || seen[n] {
+			t.Fatalf("unexpected or duplicate item n=%d (payload=%v)", n, r.Payload)
+		}
+		seen[n] = true
+	}
+}
+
+func pollLastTime(svc *Service, slug string) time.Time {
+	for _, l := range svc.Loaded() {
+		if l.Workflow != nil && l.Workflow.Slug == slug {
+			return l.Health.LastPoll
+		}
+	}
+	return time.Time{}
+}
+
 func TestWebhookDedupeSkippedNotStored(t *testing.T) {
 	resetGate()
 	f := newFixture(t, map[string]string{
@@ -608,6 +812,79 @@ steps:
 	for _, leaked := range []string{"key-98765", "auth-tok-1", "amz-tok-2", "csrf-tok-3", "sig-val-4", "sec-val-5", "gl-tok-6", "dropped-auth"} {
 		if strings.Contains(string(raw), leaked) {
 			t.Errorf("stored payload leaked %q: %s", leaked, raw)
+		}
+	}
+}
+
+func TestWebhookMaskedHeadersAndQueryRedactedInRunAndPatterns(t *testing.T) {
+	f := newFixture(t, map[string]string{
+		"cred2.yaml": `
+name: Credential headers and query
+on:
+  webhook:
+    path: /hooks/cred2
+steps:
+  - name: use
+    if: ${trigger.headers['x-api-key'] == 'key-98765' && trigger.query.token == 'qtok-123456'}
+    stop: "used ${trigger.headers['x-api-key']} and ${trigger.query.token}"
+`,
+	})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	target := "/hooks/cred2?token=qtok-123456&access_token=qacc-123456&api_key=qapi-123456&apikey=qapikey-12345&secret=qsec-123456&signature=qsig-123456&sig=qshort-12345&page=2"
+	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"ok":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Api-Key", "key-98765")
+	req.Header.Set("X-Hub-Signature-256", "sha256=deadbeef1234")
+	req.Header.Set("Authorization-X", "authx-secret-val")
+	req.Header.Set("My-Api-Key", "my-apikey-val1")
+	req.Header.Set("X-Apikey", "x-apikey-val2")
+	rec := httptest.NewRecorder()
+	f.svc.Hooks().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+	var fired Fired
+	if err := json.NewDecoder(rec.Body).Decode(&fired); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	f.waitRuns("cred2", 1)
+
+	run, err := f.db.Get(fired.ID)
+	if err != nil {
+		t.Fatalf("db.Get: %v", err)
+	}
+	if len(run.Steps) != 1 || run.Steps[0].Status != "ok" {
+		t.Fatalf("step did not see runtime header+query: steps=%+v", run.Steps)
+	}
+
+	payloadMap := run.Payload.(map[string]any)
+	hdrs := payloadMap["headers"].(map[string]any)
+	query := payloadMap["query"].(map[string]any)
+	const wantMask = "•••• (not stored)"
+	for _, name := range []string{"x-api-key", "x-hub-signature-256", "authorization-x", "my-api-key", "x-apikey"} {
+		if got := hdrs[name]; got != wantMask {
+			t.Errorf("stored header %q = %q, want %q", name, got, wantMask)
+		}
+	}
+	for _, name := range []string{"token", "access_token", "api_key", "apikey", "secret", "signature", "sig"} {
+		if got := query[name]; got != wantMask {
+			t.Errorf("stored query %q = %q, want %q", name, got, wantMask)
+		}
+	}
+	if got := query["page"]; got != "2" {
+		t.Errorf("stored query page = %q, want 2", got)
+	}
+
+	// Masked values must appear nowhere in the entire stored run (payload, step input, output, error).
+	wholeRun, _ := json.Marshal(run)
+	for _, leaked := range []string{
+		"key-98765", "sha256=deadbeef1234", "authx-secret-val", "my-apikey-val1", "x-apikey-val2",
+		"qtok-123456", "qacc-123456", "qapi-123456", "qapikey-12345", "qsec-123456", "qsig-123456", "qshort-12345",
+	} {
+		if strings.Contains(string(wholeRun), leaked) {
+			t.Errorf("stored run leaked %q: %s", leaked, wholeRun)
 		}
 	}
 }
