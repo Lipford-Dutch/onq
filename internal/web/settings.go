@@ -1,13 +1,17 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -31,16 +35,22 @@ type agentRow struct {
 }
 
 type secretRow struct {
-	Name      string
-	Source    string
-	InFile    bool
-	InEnv     bool
-	Workflows []string
+	Name   string
+	Source string
+	InFile bool
+	InEnv  bool
+	UsedBy []secretUse
 }
 
 type missingSecretRow struct {
-	Name      string
-	Workflows []string
+	Name   string
+	UsedBy []secretUse
+}
+
+// secretUse is one thing that reads a secret: a workflow (Href set) or a
+// part of config.yaml or serve itself, in plain words.
+type secretUse struct {
+	Label, Href string
 }
 
 type notificationRow struct {
@@ -51,10 +61,12 @@ type notificationRow struct {
 
 type secretDeletePage struct {
 	base
-	Name        string
-	SecretsFile string
-	InEnv       bool
-	EnvName     string
+	Name          string
+	SecretsFile   string
+	InEnv         bool
+	EnvName       string
+	UsedBy        []secretUse
+	Notifications bool // a notification signs with it: serve will not start without it
 }
 
 type settingsPage struct {
@@ -137,7 +149,17 @@ func notificationTarget(rawURL string) string {
 	if err != nil || u.Host == "" {
 		return "(invalid URL)"
 	}
-	return u.Scheme + "://" + u.Host
+	host := u.Hostname()
+	// Some services put the secret in the subdomain: mask the leftmost label.
+	if labels := strings.Split(host, "."); len(labels) >= 3 && net.ParseIP(host) == nil {
+		host = "••••." + strings.Join(labels[1:], ".")
+	}
+	if port := u.Port(); port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return u.Scheme + "://" + host
 }
 
 func (s *server) secretWorkflowRefs() map[string][]string {
@@ -184,6 +206,57 @@ func (s *server) secretWorkflowRefs() map[string][]string {
 	return out
 }
 
+// Names serve reads from the secrets itself.
+var serveSecretUses = map[string]string{"web_password": "web login (web_password)", "mcp_token": "MCP token (mcp_token)"}
+
+// secretUses names, per secret, the workflows and the parts of the loaded
+// config.yaml (notifications, MCP servers, agents) and of serve that read it.
+func (s *server) secretUses() map[string][]secretUse {
+	out := map[string][]secretUse{}
+	add := func(secret string, u secretUse) {
+		if secret == "" || slices.Contains(out[secret], u) {
+			return
+		}
+		out[secret] = append(out[secret], u)
+	}
+	for sec, slugs := range s.secretWorkflowRefs() {
+		for _, slug := range slugs {
+			add(sec, secretUse{Label: slug, Href: "/workflows/" + slug})
+		}
+	}
+	st := s.Settings
+	for _, n := range st.Notifications {
+		add(n.SecretRef, secretUse{Label: "notifications"})
+	}
+	refs := func(v any) []string {
+		b, _ := json.Marshal(v)
+		var names []string
+		for _, m := range secretRefRE.FindAllStringSubmatch(string(b), -1) {
+			names = append(names, m[1])
+		}
+		return names
+	}
+	for _, name := range slices.Sorted(maps.Keys(st.MCPServers)) {
+		for _, sec := range refs(st.MCPServers[name]) {
+			add(sec, secretUse{Label: s.clean("MCP server " + name)})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(st.Agents)) {
+		for _, sec := range refs(st.Agents[name]) {
+			add(sec, secretUse{Label: s.clean("agent " + name)})
+		}
+	}
+	// web_password and mcp_token are optional: only a set one is in use.
+	if st.SecretNames != nil {
+		for _, sec := range st.SecretNames() {
+			if label, ok := serveSecretUses[sec]; ok {
+				add(sec, secretUse{Label: label})
+			}
+		}
+	}
+	return out
+}
+
 // settings is GET /settings: server, MCP, and secret-name facts.
 func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 	st := s.Settings
@@ -222,15 +295,8 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var cfg config.Config
-	if st.DataDir != "" {
-		if loaded, err := config.Load(st.DataDir); err == nil {
-			cfg = loaded
-		}
-	}
-
 	var notifications []notificationRow
-	for _, n := range cfg.Notifications {
+	for _, n := range st.Notifications {
 		ev := "run.failed (the default)"
 		if len(n.Events) > 0 {
 			ev = strings.Join(n.Events, ", ")
@@ -318,7 +384,7 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(secretNames)
 
-	wfRefs := s.secretWorkflowRefs()
+	uses := s.secretUses()
 	var secretRows []secretRow
 	for _, n := range secretNames {
 		inFile, inEnv := fileSet[n], envSet[n]
@@ -332,17 +398,17 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 			src = "file"
 		}
 		secretRows = append(secretRows, secretRow{
-			Name:      n,
-			Source:    src,
-			InFile:    inFile,
-			InEnv:     inEnv,
-			Workflows: wfRefs[n],
+			Name:   n,
+			Source: src,
+			InFile: inFile,
+			InEnv:  inEnv,
+			UsedBy: uses[n],
 		})
 	}
 	var missing []missingSecretRow
-	for name, slugs := range wfRefs {
+	for name, u := range uses {
 		if !definedSet[name] {
-			missing = append(missing, missingSecretRow{Name: s.clean(name), Workflows: slugs})
+			missing = append(missing, missingSecretRow{Name: s.clean(name), UsedBy: u})
 		}
 	}
 	sort.Slice(missing, func(i, j int) bool { return missing[i].Name < missing[j].Name })
@@ -357,6 +423,10 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		notice = "Secret saved to the secrets file, but an ONQ_SECRET_* environment variable overrides the file value."
 	case "deleted":
 		notice = "Secret removed from the secrets file."
+	case "absent":
+		if name := r.URL.Query().Get("name"); secrets.ValidName(name) {
+			notice = "Nothing to remove: " + name + " is not in the secrets file."
+		}
 	case "busy":
 		problem = "Nothing was changed: another onq is changing the secrets file. Try again."
 	}
@@ -377,9 +447,9 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 		TrustProxy:      st.TrustProxy || s.TrustProxy,
 		Access:          access,
 		DocsURL:         s.docsURL(),
-		Retention:       formatRetention(cfg.Retention),
-		Network:         formatNetwork(cfg.Network),
-		GitCommitOnSave: cfg.GitCommitOnSave,
+		Retention:       formatRetention(st.Retention),
+		Network:         formatNetwork(st.Network),
+		GitCommitOnSave: st.GitCommitOnSave,
 		Lockout:         fmt.Sprintf("after %d wrong passwords for one account from one address, or %d for any accounts, each try waits %s, doubling up to %s", lockout.FreeTries, lockout.AddressTries, out.Interval(lockout.FirstWait), out.Interval(lockout.LongestWait)),
 		Notifications:   notifications,
 		MCPServers:      servers,
@@ -398,6 +468,15 @@ func (s *server) deleteSecretAsk(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
+	file, err := secrets.OpenFile(s.Settings.SecretPath)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if _, ok := file.Get(name); !ok {
+		s.notFound(w, r)
+		return
+	}
 	_, inEnv := secrets.FromEnv(os.Environ()).Get(name)
 	p := secretDeletePage{
 		base:        s.base(w, r, "settings"),
@@ -405,6 +484,10 @@ func (s *server) deleteSecretAsk(w http.ResponseWriter, r *http.Request) {
 		SecretsFile: s.clean(filepath.Join(s.dataDir(), secrets.FileName)),
 		InEnv:       inEnv,
 		EnvName:     secrets.EnvName(name),
+		UsedBy:      s.secretUses()[name],
+	}
+	for _, u := range p.UsedBy {
+		p.Notifications = p.Notifications || u.Label == "notifications"
 	}
 	s.page(w, http.StatusOK, "secret-delete", p)
 }
@@ -438,7 +521,11 @@ func (s *server) changeSecret(w http.ResponseWriter, r *http.Request) {
 			outcome = "added"
 		}
 	} else {
-		_, err = secrets.RemoveFromFile(s.Settings.SecretPath, name)
+		var removed bool
+		removed, err = secrets.RemoveFromFile(s.Settings.SecretPath, name)
+		if err == nil && !removed {
+			outcome = "absent&name=" + name
+		}
 	}
 	if errors.Is(err, secrets.ErrBusy) {
 		http.Redirect(w, r, "/settings?secret=busy#secrets", http.StatusSeeOther)

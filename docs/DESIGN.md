@@ -126,14 +126,20 @@ The components are the maintainers' delivered set, in the middle part of
   to change each item. Every `.kv` row has one label style: human words,
   with the config key in `code` beside it (`Run retention` `retention`).
   The server rows include retention, the network policy, `git_commit_on_save`
-  and the login lockout; notifications are a table of targets by scheme and
-  host only (never a path or query, which may hold a secret), the signing
-  secret's name and the events. Admins can set and delete file secrets: the
+  and the login lockout, all as the running server loaded them at start
+  (never a re-read of `config.yaml`, which may have changed since).
+  Notifications are a table of targets by scheme and host only (never a path
+  or query, which may hold a secret; a host of three or more labels has its
+  leftmost one masked, `https://••••.m.pipedream.net`, since some services
+  put the secret there), the signing secret's name and the events. Admins can set and delete file secrets: the
   form sits in a `.panel`, Delete goes through an ask-first page, and each
   change ends in a `.notice` (a busy secrets file is a `.problem`). Each
   secret shows its source (file, environment, or both: "environment wins")
-  and the workflows that name it; names that workflows use and nobody has
-  set are listed under Missing secrets. Editors see only the names of MCP
+  and what uses it ("Used by": workflows as links, and in words
+  `notifications`, `MCP server <name>`, `agent <name>`, `web login`,
+  `MCP token`); names that something uses and nobody has set are listed
+  under Missing secrets. The ask-first page exists only for a name in the
+  file and says what stops working without it. Editors see only the names of MCP
   servers, agents and secrets.
 - **Tokens page (`/tokens`, admin):** the tokens in a `.table`, or an
   `.empty` state; the create form in a `.panel` with the scopes in a
@@ -180,7 +186,7 @@ The components are the maintainers' delivered set, in the middle part of
   a missing secret names it and links admins to Settings.
 - **Workflows table:** name (a link) over the slug, the trigger, and the
   last run (status pill, small chain, time). Sorted by the name shown, case
-  ignored, slug breaking ties. An invalid file's `.problem` wraps inside its
+  and common Latin accents ignored, slug breaking ties. An invalid file's `.problem` wraps inside its
   cell. Below `640px` each row stacks: name and slug, trigger, then status
   and last-run time; the small chain is hidden.
 - **Runs page:** a segmented status filter (`.segmented`: All, Queued,
@@ -192,8 +198,10 @@ The components are the maintainers' delivered set, in the middle part of
   tables are underlined links.
 - **Dry run:** a step list with a pill per step: `Would run` (ok),
   `Would skip`, `Maybe` (queued), `Error` (failed), and `Runs only if a step
-  fails` for `on_failure` steps. The preview is a GET address carrying the
-  payload, so reloading it repeats the preview and submits nothing.
+  fails` for `on_failure` steps. With a payload of 2 KB or less the preview
+  is a GET address carrying it, so reloading repeats the preview and
+  submits nothing; a larger payload is previewed straight from the POST, so
+  it never sits in a URL, the browser's history or a proxy's header limit.
 - **Run page: a clickable labeled chain above a step list.** Near the top, a
   horizontal `.chain--labeled`: the trigger's marker first (filled `cue`, the
   trigger kind's icon and label), then one 24px marker and mono label per
@@ -252,8 +260,12 @@ The components are the maintainers' delivered set, in the middle part of
   primary button (`.button--primary`: `cue` fill, `on-cue` text, the
   `rotate-cw` icon) is "Re-run from <step>" when a failed or cancelled run
   can resume, else "Re-run"; "Re-run all steps" is the ordinary `.button`
-  beside it. Under them, a `<details>` with the standard chevron, "Edit
-  trigger payload before re-running", then the hints. While a run is active
+  beside it. These buttons post no payload: the server re-runs with the
+  stored one. Under them, a `<details>` with the standard chevron, "Edit
+  trigger payload before re-running", holds its own form: the payload and an
+  ordinary "Re-run with this payload" button (it resumes from the stopped
+  step when it can, else runs all steps, and its hint says which). Then the
+  hints. While a run is active
   the group is Cancel run and Re-run. The login submit button uses the same
   primary style.
 - **Icons:** inline SVG from `internal/web/static/icons/`, `currentColor`,
@@ -280,6 +292,9 @@ The components are the maintainers' delivered set, in the middle part of
   reached (`on_failure` steps that ran are not compared).
 - **Running:** a running run's page reloads itself every 5 seconds with a
   `<meta refresh>` (no script), with a link to pause and resume it.
+- **Text boxes:** a `<textarea>` start tag is followed by a newline in the
+  template, because HTML drops one there; a file or payload that starts with
+  a blank line keeps it.
 - **Phones:** every page reads at 360px wide with no sideways page scroll.
   Tables scroll sideways inside their frame, except Workflows, whose rows
   stack; the run header and its re-run group stack. At 1280px no table is

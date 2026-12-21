@@ -146,7 +146,8 @@
         <input type="hidden" name="csrf" value="{{.CSRF}}">
         <div class="field">
           <label for="payload">Trigger payload (JSON)</label>
-          <textarea id="payload" name="payload" rows="8" spellcheck="false"{{if .PayloadError}} aria-invalid="true" aria-describedby="payload-error"{{end}}>{{.Payload}}</textarea>
+          <textarea id="payload" name="payload" rows="8" spellcheck="false"{{if .PayloadError}} aria-invalid="true" aria-describedby="payload-error"{{end}}>
+{{.Payload}}</textarea>
           {{- if .PayloadError}}
           <p id="payload-error" class="field-error">{{.PayloadError}}</p>
           {{- else}}

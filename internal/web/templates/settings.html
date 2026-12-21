@@ -153,7 +153,7 @@
         <tr>
           <th scope="col">Name</th>
           <th scope="col">Source</th>
-          <th scope="col">Workflows</th>
+          <th scope="col">Used by</th>
           {{- if .CanWriteSecrets}}<th scope="col"><span class="visually-hidden">Actions</span></th>{{end}}
         </tr>
       </thead>
@@ -162,7 +162,7 @@
         <tr>
           <td class="data">{{icon "key"}}{{.Name}}</td>
           <td class="muted">{{.Source}}</td>
-          <td class="data">{{if .Workflows}}{{range $i, $w := .Workflows}}{{if $i}}, {{end}}<a href="/workflows/{{$w}}">{{$w}}</a>{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td>{{if .UsedBy}}{{template "used-by" .UsedBy}}{{else}}<span class="muted">—</span>{{end}}</td>
           {{- if $.CanWriteSecrets}}
           <td class="table__end">{{if .InFile}}<a class="button button--quiet link--danger" href="/settings/secrets/{{.Name}}/delete">Delete</a>{{else}}<span class="muted">—</span>{{end}}</td>
           {{- end}}
@@ -176,20 +176,20 @@
   {{- end}}
   {{- if .MissingSecrets}}
   <h3>Missing secrets</h3>
-  <p class="hint">Referenced by workflow files, but not set in <code>{{.SecretsFile}}</code> or the environment.</p>
+  <p class="hint">Named by a workflow or by <code>config.yaml</code>, but not set in <code>{{.SecretsFile}}</code> or the environment.</p>
   <div class="table-wrap">
     <table class="table">
       <thead>
         <tr>
           <th scope="col">Name</th>
-          <th scope="col">Referenced by</th>
+          <th scope="col">Used by</th>
         </tr>
       </thead>
       <tbody>
       {{- range .MissingSecrets}}
         <tr>
           <td class="data">{{icon "triangle-alert"}}{{.Name}}</td>
-          <td class="data">{{range $i, $w := .Workflows}}{{if $i}}, {{end}}<a href="/workflows/{{$w}}">{{$w}}</a>{{end}}</td>
+          <td>{{template "used-by" .UsedBy}}</td>
         </tr>
       {{- end}}
       </tbody>
@@ -199,3 +199,5 @@
 </section>
 {{end}}
 {{end}}
+
+{{define "used-by"}}{{range $i, $u := .}}{{if $i}}, {{end}}{{if $u.Href}}<a class="data" href="{{$u.Href}}">{{$u.Label}}</a>{{else}}{{$u.Label}}{{end}}{{end}}{{end}}

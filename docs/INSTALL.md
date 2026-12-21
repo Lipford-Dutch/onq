@@ -250,8 +250,9 @@ name and new value. **Delete** beside a file entry asks first, then removes
 the stored value. Both use the same private file as the CLI, and a notice
 confirms each change. The page never returns a value. Each secret shows
 where it comes from (the file, the environment, or both, where the
-environment wins) and which workflows name it; secrets that a workflow names
-and nobody has set are listed as missing. An environment variable still
+environment wins) and what uses it: workflows, notifications, MCP servers,
+agents, the web login; secrets that something uses and nobody has set are
+listed as missing. Deleting asks first and says what stops working. An environment variable still
 wins after an edit or deletion, and the page says so. Restart `onq serve`
 to change the shared login password (`web_password`).
 
@@ -505,8 +506,9 @@ the login lockout, configured MCP servers and agents (with secrets by name
 only) and defined secret names (never values). A workflow's page has a button
 to fire it by hand. **Re-run** (or **Re-run all steps**) starts over. On a
 failed or cancelled run, **Re-run from <step>** reuses the outputs of the
-steps before it. Expand **Edit trigger payload before re-running** first to
-change the JSON the new run gets. The editor numbers its lines and lists the
+steps before it. Those buttons reuse the stored payload; to change it, expand
+**Edit trigger payload before re-running** and use **Re-run with this
+payload**. The editor numbers its lines and lists the
 secret, MCP server and agent names a workflow can use. The header also includes a
 theme toggle (system, light, or dark) and a `Docs` link, which opens
 `https://lipfordutch.com/onq/docs/` by default; set `docs_url` in `config.yaml`

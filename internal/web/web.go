@@ -146,7 +146,13 @@ type Settings struct {
 	DocsURL           string // empty: config.DefaultDocsURL
 	MCPServers        map[string]config.MCPServer
 	Agents            map[string]config.Agent
-	SecretNames       func() []string // names only; values are never read
+	// What serve loaded from config.yaml at start; Settings shows these, never
+	// a re-read of the file, which may have changed since.
+	Retention       config.Retention
+	Network         config.Network
+	Notifications   []config.Notification
+	GitCommitOnSave bool
+	SecretNames     func() []string // names only; values are never read
 }
 
 type server struct {

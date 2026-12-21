@@ -397,7 +397,7 @@ func (s *server) workflows(w http.ResponseWriter, r *http.Request) {
 		if nj == "" {
 			nj = p.Workflows[j].Slug
 		}
-		li, lj := strings.ToLower(ni), strings.ToLower(nj)
+		li, lj := sortKey(ni), sortKey(nj)
 		if li != lj {
 			return li < lj
 		}
@@ -424,6 +424,19 @@ type runsTable struct {
 	Runs         []runRow
 	HideWorkflow bool
 }
+
+// foldAccents maps common accented Latin letters to their base letter, so
+// "émile" sorts beside "Emma" and not after "Zeta".
+var foldAccents = strings.NewReplacer(
+	"à", "a", "á", "a", "â", "a", "ã", "a", "ä", "a", "å", "a", "æ", "ae",
+	"ç", "c", "è", "e", "é", "e", "ê", "e", "ë", "e",
+	"ì", "i", "í", "i", "î", "i", "ï", "i", "ñ", "n",
+	"ò", "o", "ó", "o", "ô", "o", "õ", "o", "ö", "o", "ø", "o", "œ", "oe",
+	"ù", "u", "ú", "u", "û", "u", "ü", "u", "ý", "y", "ÿ", "y", "ß", "ss",
+)
+
+// sortKey is how Workflows orders names: case and common accents ignored.
+func sortKey(name string) string { return foldAccents.Replace(strings.ToLower(name)) }
 
 type stepRow struct {
 	Name    string
@@ -608,41 +621,44 @@ func (s *server) findWorkflow(slug string) (File, bool, error) {
 // admin, it evaluates the dry-run preview from ?payload= (default {}).
 func (s *server) workflow(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("dry_run") == "1" && s.who(r).level() >= editor {
-		slug := r.PathValue("slug")
-		text := strings.TrimSpace(r.URL.Query().Get("payload"))
-		var payload any = map[string]any{}
-		if text != "" {
-			v, err := steps.DecodeJSON(strings.NewReader(text))
-			if err != nil {
-				s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error(), nil)
-				return
-			}
-			payload = v
-		} else {
-			text = "{}"
-		}
-		f, ok, err := s.findWorkflow(slug)
-		if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-		if !ok {
-			s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
-			return
-		}
-		if !f.Active || f.Workflow == nil {
-			var errs []string
-			for _, e := range f.Errors {
-				errs = append(errs, s.clean(e))
-			}
-			s.fail(w, r, http.StatusConflict, "Not previewed", fmt.Sprintf("The workflow %s does not validate, so it could not be previewed. Fix the file and try again:", slug), errs)
-			return
-		}
-		view := s.buildDryRun(r, f.Workflow, payload)
-		s.workflowPage(w, r, http.StatusOK, text, "", view)
+		s.previewDryRun(w, r, r.PathValue("slug"), r.URL.Query().Get("payload"))
 		return
 	}
 	s.workflowPage(w, r, http.StatusOK, "", "", nil)
+}
+
+// previewDryRun shows the workflow page with the dry-run preview of text.
+func (s *server) previewDryRun(w http.ResponseWriter, r *http.Request, slug, text string) {
+	text = strings.TrimSpace(text)
+	var payload any = map[string]any{}
+	if text != "" {
+		v, err := steps.DecodeJSON(strings.NewReader(text))
+		if err != nil {
+			s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error(), nil)
+			return
+		}
+		payload = v
+	} else {
+		text = "{}"
+	}
+	f, ok, err := s.findWorkflow(slug)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if !ok {
+		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		return
+	}
+	if !f.Active || f.Workflow == nil {
+		var errs []string
+		for _, e := range f.Errors {
+			errs = append(errs, s.clean(e))
+		}
+		s.fail(w, r, http.StatusConflict, "Not previewed", fmt.Sprintf("The workflow %s does not validate, so it could not be previewed. Fix the file and try again:", slug), errs)
+		return
+	}
+	s.workflowPage(w, r, http.StatusOK, text, "", s.buildDryRun(r, f.Workflow, payload))
 }
 
 // webhookURL builds the full external URL for a webhook path, respecting
@@ -821,32 +837,28 @@ func (s *server) buildDryRun(r *http.Request, wf *workflow.Workflow, payload any
 	return view
 }
 
-// dryRun is POST /workflows/<slug>/dry-run: validate payload and redirect to a
-// GET preview URL so reloading the result never re-submits the form.
+// dryRunURLMax is the largest payload a dry-run preview carries in its GET
+// address; a larger one is previewed straight from the POST, so it stays out
+// of URLs, browser history and proxies' header limits.
+const dryRunURLMax = 2 << 10
+
+// dryRun is POST /workflows/<slug>/dry-run. A small payload redirects to a GET
+// preview address, so reloading the result never re-submits the form.
 func (s *server) dryRun(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	text := strings.TrimSpace(r.PostFormValue("payload"))
+	if len(text) > dryRunURLMax {
+		s.previewDryRun(w, r, slug, text)
+		return
+	}
 	if text != "" {
 		if _, err := steps.DecodeJSON(strings.NewReader(text)); err != nil {
 			s.workflowPage(w, r, http.StatusBadRequest, text, "The payload is not valid JSON: "+err.Error(), nil)
 			return
 		}
 	}
-	f, ok, err := s.findWorkflow(slug)
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	if !ok {
-		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
-		return
-	}
-	if !f.Active || f.Workflow == nil {
-		var errs []string
-		for _, e := range f.Errors {
-			errs = append(errs, s.clean(e))
-		}
-		s.fail(w, r, http.StatusConflict, "Not previewed", fmt.Sprintf("The workflow %s does not validate, so it could not be previewed. Fix the file and try again:", slug), errs)
+	if _, ok, err := s.findWorkflow(slug); err != nil || !ok {
+		s.previewDryRun(w, r, slug, text) // answers the error
 		return
 	}
 	v := url.Values{"dry_run": {"1"}}

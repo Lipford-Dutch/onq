@@ -42,29 +42,42 @@
       </div>
       <p class="hint">Uses stored payload (secrets stay redacted).</p>
       {{- else}}
-      <form class="rerun-form" method="post" action="/runs/{{.Run.ID}}/rerun">
-        <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <div class="page-heading__actions">
-          {{- if and .FailedStep (not .ResumeRefused)}}
-          <button class="button button--primary" type="submit" name="from_step" value="{{.FailedStep}}">{{icon "rotate-cw"}}Re-run from {{.FailedStep}}</button>
-          <button class="button" type="submit" name="all" value="true">{{icon "rotate-cw"}}Re-run all steps</button>
-          {{- else if .FailedStep}}
-          <button class="button button--primary" type="submit" name="all" value="true">{{icon "rotate-cw"}}Re-run all steps</button>
-          {{- else}}
-          <button class="button button--primary" type="submit" name="all" value="true">{{icon "rotate-cw"}}Re-run</button>
-          {{- end}}
-        </div>
+      <div class="rerun-form">
+        <form method="post" action="/runs/{{.Run.ID}}/rerun">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <div class="page-heading__actions">
+            {{- if and .FailedStep (not .ResumeRefused)}}
+            <button class="button button--primary" type="submit" name="from_step" value="{{.FailedStep}}">{{icon "rotate-cw"}}Re-run from {{.FailedStep}}</button>
+            <button class="button" type="submit" name="all" value="true">{{icon "rotate-cw"}}Re-run all steps</button>
+            {{- else if .FailedStep}}
+            <button class="button button--primary" type="submit" name="all" value="true">{{icon "rotate-cw"}}Re-run all steps</button>
+            {{- else}}
+            <button class="button button--primary" type="submit" name="all" value="true">{{icon "rotate-cw"}}Re-run</button>
+            {{- end}}
+          </div>
+        </form>
         <details class="rerun-payload">
           <summary>{{icon "chevron-right"}}Edit trigger payload before re-running</summary>
-          <textarea name="payload" aria-label="Trigger payload" spellcheck="false" rows="8">{{.EditPayload}}</textarea>
+          <form method="post" action="/runs/{{.Run.ID}}/rerun" class="rerun-payload__form">
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            {{- if and .FailedStep (not .ResumeRefused)}}
+            <input type="hidden" name="from_step" value="{{.FailedStep}}">
+            {{- else}}
+            <input type="hidden" name="all" value="true">
+            {{- end}}
+            <textarea name="payload" aria-label="Trigger payload" spellcheck="false" rows="8">
+{{.EditPayload}}</textarea>
+            <button class="button" type="submit">{{icon "rotate-cw"}}Re-run with this payload</button>
+            <p class="hint">{{if and .FailedStep (not .ResumeRefused)}}Resumes from {{.FailedStep}} with this payload.{{else}}Runs all steps with this payload.{{end}}</p>
+          </form>
         </details>
         {{- if and .FailedStep .ResumeRefused}}
         <p class="hint">Cannot re-run from {{.FailedStep}}: {{.ResumeRefused}}</p>
         {{- else if .FailedStep}}
         <p class="hint">Re-run from {{.FailedStep}} keeps the outputs of the steps before it.</p>
         {{- end}}
-        <p class="hint">Uses the stored payload (secrets stay redacted).</p>
-      </form>
+        <p class="hint">The buttons above re-run with the stored payload (secrets stay redacted).</p>
+      </div>
       {{- end}}
     </div>
     {{- end}}

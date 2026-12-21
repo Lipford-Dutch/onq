@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -108,10 +109,26 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Settings with a secret, a missing one and a notification, so its tables show.
+	secPath := filepath.Join(tokDir, "secrets")
+	sf, err := secrets.OpenFile(secPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sf.Set("crm_token_with_a_long_name", "a-value-long-enough"); err != nil {
+		t.Fatal(err)
+	}
 	openSrv := httptest.NewServer(New(Options{
 		History: &fakeHistory{runs: runs}, Workflows: fakeWorkflows{files}, Runner: noRunner{},
 		Redactor: secrets.NewRedactor(secrets.Map{}), Now: func() time.Time { return t0.Add(4 * time.Second) },
 		Tokens: tokLive,
+		Settings: Settings{
+			DataDir: tokDir, SecretPath: secPath,
+			SecretNames: func() []string { return []string{"crm_token_with_a_long_name"} },
+			Notifications: []config.Notification{{
+				URL: "https://hooks.a-rather-long-notification-host.example.com/x", SecretRef: "crm_token_with_a_long_name", Events: []string{"run.failed", "run.cancelled"},
+			}},
+		},
 	}))
 	t.Cleanup(openSrv.Close)
 
@@ -258,12 +275,18 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 	})
 	time.Sleep(300 * time.Millisecond)
 	resTok := wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
-		"script": `return {cw: document.documentElement.clientWidth, sw: document.documentElement.scrollWidth, hasTok: document.body.innerText.includes('onq_tk_')};`,
-		"args":   []any{},
+		"script": `const pre = document.querySelector('.payload--wrap pre');
+			return {cw: document.documentElement.clientWidth, sw: document.documentElement.scrollWidth, hasTok: document.body.innerText.includes('onq_tk_'),
+				preSW: pre ? pre.scrollWidth : -1, preCW: pre ? pre.clientWidth : -1};`,
+		"args": []any{},
 	})
 	vt, _ := resTok["value"].(map[string]any)
 	if hasTok, _ := vt["hasTok"].(bool); !hasTok {
 		t.Errorf("POST /tokens did not reveal created token")
+	}
+	// All of the token is visible: it wraps, it does not scroll in its frame.
+	if psw, pcw := vt["preSW"].(float64), vt["preCW"].(float64); pcw < 0 || psw > pcw {
+		t.Errorf("the created token does not wrap at 360px: scrollWidth=%.0f > clientWidth=%.0f", psw, pcw)
 	}
 	if sw, cw := vt["sw"].(float64), vt["cw"].(float64); sw > cw {
 		t.Errorf("POST /tokens reveal overflows at 360px: scrollWidth=%.0f > clientWidth=%.0f", sw, cw)
@@ -271,8 +294,17 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 
 	// Check 1280px desktop width: no page overflow and no table wider than its frame.
 	wdCall("POST", "/session/"+sid+"/window/rect", map[string]any{"width": 1280, "height": 900})
-	for _, p := range []string{"/", "/runs", "/runs/11", "/tokens"} {
-		wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": openSrv.URL + p})
+	for _, p := range []string{"/", "/runs", "/runs/11", "/workflows/a", "/settings", "/tokens", "token created"} {
+		if p == "token created" {
+			wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": openSrv.URL + "/tokens"})
+			wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
+				"script": `document.getElementById('tok-name').value = 'desk-agent'; document.querySelector('form[action="/tokens"]').submit();`,
+				"args":   []any{},
+			})
+			time.Sleep(300 * time.Millisecond)
+		} else {
+			wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": openSrv.URL + p})
+		}
 		res := wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
 			"script": `
 				const cw = document.documentElement.clientWidth;
@@ -311,6 +343,7 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 		return strings.TrimSuffix(b.String(), "\n")
 	}
 	edSite := newSite(t, secrets.Map{}, map[string]string{
+		"lead.yaml":     "\n" + makeYAML(5),
 		"lines1.yaml":   makeYAML(1),
 		"lines30.yaml":  makeYAML(30),
 		"lines300.yaml": makeYAML(300),
@@ -321,6 +354,7 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 			slug  string
 			check []int
 		}{
+			{"lead", []int{1, 2}},
 			{"lines1", []int{1}},
 			{"lines30", []int{1, 15, 30}},
 			{"lines300", []int{1, 30, 150, 300}},
@@ -349,12 +383,16 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 						taScrollTop: ta.scrollTop,
 						taScrollH: ta.scrollHeight,
 						taClientH: ta.clientHeight,
+						value: ta.value,
 						diffs,
 					};
 				`,
 				"args": []any{tc.check},
 			})
 			v, _ := res["value"].(map[string]any)
+			if want := map[string]string{"lead": "\n" + makeYAML(5), "lines1": makeYAML(1), "lines30": makeYAML(30), "lines300": makeYAML(300)}[tc.slug]; v["value"] != want {
+				t.Errorf("%s at %dpx: the editor does not hold the file byte for byte (starts %.20q)", tc.slug, width, v["value"])
+			}
 			if sw, cw := v["sw"].(float64), v["cw"].(float64); sw > cw {
 				t.Errorf("%s editor overflows at %dpx: scrollWidth=%.0f > clientWidth=%.0f", tc.slug, width, sw, cw)
 			}

@@ -61,7 +61,8 @@
     <label for="text">Workflow YAML</label>
     <div class="editor-wrap{{if .Errors}} editor-wrap--invalid{{end}}">
       <div class="editor-gutter" aria-hidden="true">{{- range .Lines}}<span class="editor-gutter__line">{{.}}</span>{{- end}}</div>
-      <textarea id="text" name="text" class="editor" rows="{{.Rows}}" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"{{if .Errors}} aria-invalid="true"{{end}} aria-describedby="text-hint">{{.Text}}</textarea>
+      <textarea id="text" name="text" class="editor" rows="{{.Rows}}" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"{{if .Errors}} aria-invalid="true"{{end}} aria-describedby="text-hint">
+{{.Text}}</textarea>
     </div>
     <p id="text-hint" class="hint">YAML requires spaces for indentation, not tabs. See the <a href="{{.FormatDocsURL}}" target="_blank" rel="noopener noreferrer">workflow format docs{{icon "external-link"}}</a>.</p>
   </div>

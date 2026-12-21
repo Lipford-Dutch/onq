@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/filelock"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/out"
@@ -346,19 +347,18 @@ func TestSettingsConfigAndSecretsU10U13(t *testing.T) {
 	t.Setenv("ONQ_SECRET_BOTH_TOK", "env-secret-value-3333")
 	t.Setenv("ONQ_SECRET_ENV_ONLY", "env-secret-value-4444")
 
-	cfgYAML := `git_commit_on_save: true
-retention:
-  max_age: 30d
-  max_runs_per_workflow: 200
-network:
-  allow_private: false
-  block_metadata: true
-notifications:
-  - url: https://hooks.example.com/secret-path-do-not-show?token=xyz
-    secret_ref: hook_sig
-    events: [run.failed]
-`
-	if err := os.WriteFile(dir+"/config.yaml", []byte(cfgYAML), 0o600); err != nil {
+	// What serve loaded at start. The file on disk has changed since (and
+	// is malformed): the page shows what the server runs with.
+	allowPrivate := false
+	loaded := Settings{
+		GitCommitOnSave: true,
+		Retention:       config.Retention{MaxAge: "30d", MaxRuns: 200},
+		Network:         config.Network{AllowPrivate: &allowPrivate},
+		Notifications: []config.Notification{{
+			URL: "https://hooks.example.com/secret-path-do-not-show?token=xyz", SecretRef: "hook_sig", Events: []string{"run.failed"},
+		}},
+	}
+	if err := os.WriteFile(dir+"/config.yaml", []byte("retention: {max_age: 1d}\nnetwork: {allow_private: true}\nretention: [oops\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -376,19 +376,29 @@ notifications:
 		Runner:    noRunner{},
 		Redactor:  secrets.NewRedactor(secrets.Map{"both_tok": "env-secret-value-3333", "file_only": "file-secret-value-2222", "env_only": "env-secret-value-4444"}),
 		Settings: Settings{
-			DataDir:     dir,
-			SecretPath:  secretPath,
-			SecretNames: func() []string { return []string{"both_tok", "env_only", "file_only"} },
+			DataDir:         dir,
+			SecretPath:      secretPath,
+			SecretNames:     func() []string { return []string{"both_tok", "env_only", "file_only"} },
+			GitCommitOnSave: loaded.GitCommitOnSave,
+			Retention:       loaded.Retention,
+			Network:         loaded.Network,
+			Notifications:   loaded.Notifications,
 		},
 	}))
 	defer srv.Close()
 
 	_, body := fetch(t, srv.URL+"/settings")
+	for _, bad := range []string{"1d", "allow private addresses", "keep all runs"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("/settings shows %q from the file on disk, not what serve loaded", bad)
+		}
+	}
 	for _, want := range []string{
+		"block private addresses",
 		"30d",
 		"200",
 		"git_commit_on_save",
-		"hooks.example.com",
+		"https://••••.example.com",
 		"hook_sig",
 		"after 5 wrong passwords for one account from one address, or 20 for any accounts",
 		"doubling up to 5m",
@@ -574,18 +584,132 @@ func TestRerunPayloadCurlWrapAndDefaultEvents(t *testing.T) {
 		t.Error("the example curl does not wrap inside its frame")
 	}
 
-	dir := t.TempDir()
-	cfg := "notifications:\n  - url: https://hooks.example.com/x\n    secret_ref: hook_sig\n"
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	set := httptest.NewServer(New(Options{
 		History: &fakeHistory{}, Workflows: fakeWorkflows{}, Runner: noRunner{},
-		Redactor: secrets.NewRedactor(secrets.Map{}), Settings: Settings{DataDir: dir},
+		Redactor: secrets.NewRedactor(secrets.Map{}),
+		Settings: Settings{DataDir: t.TempDir(), Notifications: []config.Notification{{URL: "https://hooks.example.com/x", SecretRef: "hook_sig"}}},
 	}))
 	defer set.Close()
 	_, body = fetch(t, set.URL+"/settings")
 	if !strings.Contains(body, "run.failed (the default)") || strings.Contains(body, "all run events") {
 		t.Error("notifications without events should say run.failed is the default")
+	}
+}
+
+// The re-run buttons post no payload: the server reuses the stored one, so a
+// run with a large payload can be re-run from its page. The payload editor is
+// its own form.
+func TestRerunButtonsPostNoPayload(t *testing.T) {
+	skipWithoutShell(t)
+	s := newSite(t, fixtureSecrets, map[string]string{"big.yaml": "name: Big\non: {webhook: {path: /hooks/big}}\nsteps:\n  - name: one\n    command: {argv: [echo, hi]}\n"})
+	path := s.fire(t, "big", `{"blob":"`+strings.Repeat("a", 400<<10)+`"}`)
+	_, page, _ := s.get(t, path)
+	start := strings.Index(page, `<div class="rerun-form">`)
+	if start < 0 {
+		t.Fatal("no re-run group")
+	}
+	group := page[start:]
+	plain := group[:strings.Index(group, "</form>")]
+	if strings.Contains(plain, `name="payload"`) {
+		t.Fatal("the re-run buttons' form posts a payload")
+	}
+	editor := group[strings.Index(group, `<details class="rerun-payload">`):]
+	editor = editor[:strings.Index(editor, "</details>")]
+	if !strings.Contains(editor, `<form method="post"`) || !strings.Contains(editor, `name="payload"`) || !strings.Contains(editor, "Re-run with this payload") {
+		t.Fatal("the payload editor is not its own form")
+	}
+	// Post what the plain Re-run button sends.
+	tok := s.token(t, path)
+	code, loc, body := s.post(t, path+"/rerun", url.Values{"csrf": {tok}, "all": {"true"}}, nil)
+	if code != http.StatusSeeOther || !strings.HasPrefix(loc, "/runs/") {
+		t.Fatalf("re-run of a 400 KB payload: %d %q\n%.300s", code, loc, body)
+	}
+}
+
+// A dry run with a small payload redirects to a GET address; a larger one is
+// previewed from the POST, so the payload never sits in a long URL.
+func TestDryRunPayloadCapInURL(t *testing.T) {
+	skipWithoutShell(t)
+	s := newSite(t, fixtureSecrets, nil)
+	tok := s.token(t, "/workflows/early-stop")
+	small := `{"note":"` + strings.Repeat("s", 1000) + `"}`
+	code, loc, _ := s.post(t, "/workflows/early-stop/dry-run", url.Values{"csrf": {tok}, "payload": {small}}, nil)
+	if code != http.StatusSeeOther || !strings.Contains(loc, "dry_run=1") || !strings.Contains(loc, "payload=") {
+		t.Fatalf("small payload: %d %q", code, loc)
+	}
+	big := `{"note":"` + strings.Repeat("b", dryRunURLMax) + `"}`
+	code, loc, body := s.post(t, "/workflows/early-stop/dry-run", url.Values{"csrf": {tok}, "payload": {big}}, nil)
+	if code != http.StatusOK || loc != "" || !strings.Contains(body, "Dry-run preview") {
+		t.Fatalf("large payload: %d %q, want the preview from the POST", code, loc)
+	}
+}
+
+// Settings counts a secret config.yaml or serve reads as used; the ask page
+// says what stops working; a name not in the file has no ask page, and
+// deleting it says nothing was removed.
+func TestSecretUsedByConfigAndAbsentDelete(t *testing.T) {
+	dir := t.TempDir()
+	secretPath := filepath.Join(dir, "secrets")
+	sf, err := secrets.OpenFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"sign_key", "gh_token", "web_password"} {
+		if err := sf.Set(n, "a-value-long-enough-"+n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ONQ_SECRET_ENV_ONLY", "env-only-value-1234")
+	srv := httptest.NewServer(New(Options{
+		History: &fakeHistory{}, Workflows: fakeWorkflows{}, Runner: noRunner{},
+		Redactor: secrets.NewRedactor(secrets.Map{}),
+		Settings: Settings{
+			DataDir: dir, SecretPath: secretPath,
+			SecretNames:   func() []string { return []string{"env_only", "gh_token", "sign_key", "web_password"} },
+			Notifications: []config.Notification{{URL: "https://abc123secret.m.pipedream.net/x", SecretRef: "sign_key"}},
+			MCPServers:    map[string]config.MCPServer{"github": {Command: []string{"gh-mcp"}, Env: map[string]string{"GITHUB_TOKEN": "${secrets.gh_token}"}}},
+		},
+	}))
+	defer srv.Close()
+	c := newClient(srv.URL)
+	_, body := c.do(t, "GET", "/settings", nil, nil)
+	for _, want := range []string{"<th scope=\"col\">Used by</th>", "notifications", "MCP server github", "web login (web_password)", "https://••••.m.pipedream.net"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/settings lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "abc123secret") {
+		t.Error("/settings shows the notification host's secret label")
+	}
+	_, ask := c.do(t, "GET", "/settings/secrets/sign_key/delete", nil, nil)
+	if !strings.Contains(ask, "notifications") || !strings.Contains(ask, "will not start") {
+		t.Errorf("the ask page does not say what stops working:\n%s", ask)
+	}
+	for _, name := range []string{"nope", "env_only"} {
+		if resp, _ := c.do(t, "GET", "/settings/secrets/"+name+"/delete", nil, nil); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("ask page for %s not in the file: %d, want 404", name, resp.StatusCode)
+		}
+	}
+	tok := tokenRE.FindStringSubmatch(body)[1]
+	resp, _ := c.do(t, "POST", "/settings/secrets", url.Values{"csrf": {tok}, "action": {"delete"}, "name": {"nope"}}, nil)
+	_, body = c.do(t, "GET", resp.Header.Get("Location"), nil, nil)
+	if !strings.Contains(body, "Nothing to remove: nope is not in the secrets file.") || strings.Contains(body, "Secret removed") {
+		t.Errorf("deleting a name not in the file: wrong notice")
+	}
+}
+
+func TestNotificationTargetAndSortKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://hooks.example.com/x?t=1":     "https://••••.example.com",
+		"https://example.com/x":               "https://example.com",
+		"http://10.0.0.5:8080/x":              "http://10.0.0.5:8080",
+		"https://a.b.example.com:8443/secret": "https://••••.b.example.com:8443",
+	} {
+		if got := notificationTarget(in); got != want {
+			t.Errorf("notificationTarget(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if !(sortKey("émile") < sortKey("Zeta")) || !(sortKey("Emma") < sortKey("Éric")) {
+		t.Error("accented names do not sort with their base letter")
 	}
 }
