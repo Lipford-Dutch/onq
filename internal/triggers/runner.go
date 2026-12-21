@@ -72,6 +72,7 @@ type firing struct {
 	kind      string
 	payload   any
 	rec       *store.Recorder
+	red       *secrets.Redactor // secrets + this run's masked webhook values
 	id        int64
 	responder *syncResponder // non-nil for synchronous webhooks
 }
@@ -157,7 +158,12 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		meta.WorkflowYAML = wf.YAML
 	}
 	stored, maskedVals := storedWebhookPayload(kind, payload)
-	rec := r.db.Recorder(secrets.NewRedactor(r.sec).WithValues(maskedVals...), meta)
+	secRed := secrets.NewRedactor(r.sec)
+	runRed := secRed.WithValues(maskedVals...)
+	// Trigger payload is already masked field-by-field; use secRed when storing
+	// the initial run row so sender-chosen values cannot blank unrelated fields,
+	// then switch rec to runRed for step input, output, errors and events.
+	rec := r.db.Recorder(secRed, meta)
 	b := r.busy[wf.Slug]
 	if b == nil {
 		b = &busy{}
@@ -202,7 +208,8 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		if err != nil {
 			return Fired{}, err
 		}
-		f := &firing{meta: meta, wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
+		rec.SetRedactor(runRed)
+		f := &firing{meta: meta, wf: wf, kind: kind, payload: payload, rec: rec, red: runRed, id: id, responder: resp}
 		b.queue = append(b.queue, f)
 		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
 		return Fired{ID: id, Status: Queued}, nil
@@ -211,7 +218,8 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 	if err != nil {
 		return Fired{}, err
 	}
-	f := &firing{meta: meta, wf: wf, kind: kind, payload: payload, rec: rec, id: id, responder: resp}
+	rec.SetRedactor(runRed)
+	f := &firing{meta: meta, wf: wf, kind: kind, payload: payload, rec: rec, red: runRed, id: id, responder: resp}
 	b.active++
 	r.start(f)
 	return Fired{ID: id, Status: out.Running}, nil
@@ -287,7 +295,7 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 		r.abandonWithReason(f, sec, "onq stopped before the run started")
 		return
 	}
-	execCtx := runCtx
+	execCtx := notify.WithRedactor(runCtx, f.red)
 	if f.responder != nil {
 		execCtx = steps.WithResponder(execCtx, f.responder)
 	}
@@ -297,11 +305,11 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 	}
 	kv := []any{"workflow", f.wf.Slug, "run", f.id, "status", res.Status, "duration", res.Finished.Sub(res.Started)}
 	if res.Error != "" {
-		kv = append(kv, "error", res.Error)
+		kv = append(kv, "error", f.red.String(res.Error))
 	}
 	r.log.Log("finished", kv...)
 	if err := f.rec.Err(); err != nil {
-		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
+		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", f.red.String(err.Error()))
 	}
 	r.notifyFinished(f.wf, f.kind, res)
 }
@@ -358,14 +366,14 @@ func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) 
 		}
 		engine.RunOnFailure(failCtx, f.wf, res, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
 	}
-	notify.Publish(r.ctx, sec, notify.Event{Type: "run.failed", Workflow: f.wf.Slug, RunID: f.id, Status: out.Failed, Error: reason, Started: now, Finished: &now})
+	notify.Publish(notify.WithRedactor(r.ctx, f.red), sec, notify.Event{Type: "run.failed", Workflow: f.wf.Slug, RunID: f.id, Status: out.Failed, Error: reason, Started: now, Finished: &now})
 	if err := f.rec.Abandon(now, reason); err != nil {
-		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
+		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", f.red.String(err.Error()))
 	}
 	if f.responder != nil {
 		f.responder.Finish(res)
 	}
-	r.log.Log("finished", "workflow", f.wf.Slug, "run", f.id, "status", out.Failed, "error", reason)
+	r.log.Log("finished", "workflow", f.wf.Slug, "run", f.id, "status", out.Failed, "error", f.red.String(reason))
 	r.notifyFinished(f.wf, f.kind, res)
 }
 

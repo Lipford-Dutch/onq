@@ -2,14 +2,22 @@ package triggers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/notify"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
 func TestWebhookDedupeByBody(t *testing.T) {
@@ -825,7 +833,7 @@ on:
     path: /hooks/cred2
 steps:
   - name: use
-    if: ${trigger.headers['x-api-key'] == 'key-98765' && trigger.query.token == 'qtok-123456'}
+    if: ${trigger.headers['x-api-key'].startsWith('key-') && size(trigger.headers['x-api-key']) == 9 && trigger.query.token.startsWith('qtok-') && size(trigger.query.token) == 11}
     stop: "used ${trigger.headers['x-api-key']} and ${trigger.query.token}"
 `,
 	})
@@ -886,5 +894,141 @@ steps:
 		if strings.Contains(string(wholeRun), leaked) {
 			t.Errorf("stored run leaked %q: %s", leaked, wholeRun)
 		}
+	}
+}
+
+func TestWebhookMaskedValueRedactedInLogsAndNotification(t *testing.T) {
+	gotNotify := make(chan string, 1)
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		select {
+		case gotNotify <- string(b):
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer sink.Close()
+
+	// A closed server gives a deterministic dial error whose message includes the URL (and query key).
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+
+	sec := secrets.Map{"notify_sig": "whsec_dGVzdC1zaWduaW5nLWtleS0zMi1ieXRlcw=="}
+	cfg := config.Config{
+		Notifications: []config.Notification{{
+			URL:       sink.URL,
+			SecretRef: "notify_sig",
+			Events:    []string{"run.failed"},
+		}},
+	}
+	base, err := notify.With(context.Background(), cfg, sec)
+	if err != nil {
+		t.Fatalf("notify.With: %v", err)
+	}
+
+	wfYAML := fmt.Sprintf(`
+name: Boom hook
+on:
+  webhook:
+    path: /hooks/boom
+steps:
+  - name: boom
+    http:
+      url: "%s/x?k=${trigger.headers['x-api-key']}"
+`, deadURL)
+	f := newFixture(t, map[string]string{"hk.yaml": wfYAML})
+	f.svc = New(Options{
+		Dir:       filepath.Join(f.dir, "workflows"),
+		DB:        f.db,
+		MCP:       mcp.NewManager(nil, sec),
+		Log:       NewLogger(f.log, secrets.NewRedactor(sec)),
+		Secrets:   sec,
+		Clock:     f.clock,
+		ScanEvery: time.Hour,
+		Base:      base,
+	})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	req := httptest.NewRequest(http.MethodPost, "/hooks/boom", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Api-Key", "key-98765XYZ")
+	rec := httptest.NewRecorder()
+	f.svc.Hooks().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	f.waitRuns("hk", 1)
+
+	var body string
+	select {
+	case body = <-gotNotify:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for run.failed notification")
+	}
+	notify.Wait(base)
+
+	if strings.Contains(f.log.String(), "key-98765XYZ") {
+		t.Errorf("serve log leaked masked header value:\n%s", f.log.String())
+	}
+	if !strings.Contains(f.log.String(), "•••• (not stored)") {
+		t.Errorf("serve log missing placeholder:\n%s", f.log.String())
+	}
+	if strings.Contains(body, "key-98765XYZ") {
+		t.Errorf("notification body leaked masked header value:\n%s", body)
+	}
+	if !strings.Contains(body, "•••• (not stored)") {
+		t.Errorf("notification body missing placeholder:\n%s", body)
+	}
+}
+
+func TestWebhookMaskedHeaderDoesNotBlankUnrelatedPayload(t *testing.T) {
+	f := newFixture(t, map[string]string{
+		"app.yaml": `
+name: Unrelated payload
+on:
+  webhook:
+    path: /hooks/app
+steps:
+  - name: ok
+    stop: done
+`,
+	})
+	f.svc.Start()
+	defer f.svc.Stop(time.Second)
+
+	req := httptest.NewRequest(http.MethodPost, "/hooks/app", strings.NewReader(`{"a":"application form"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Api-Key", "application")
+	rec := httptest.NewRecorder()
+	f.svc.Hooks().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var fired Fired
+	if err := json.NewDecoder(rec.Body).Decode(&fired); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	f.waitRuns("app", 1)
+
+	run, err := f.db.Get(fired.ID)
+	if err != nil {
+		t.Fatalf("db.Get: %v", err)
+	}
+	p := run.Payload.(map[string]any)
+	hdrs := p["headers"].(map[string]any)
+	bodyMap := p["body"].(map[string]any)
+	if hdrs["x-api-key"] != "•••• (not stored)" {
+		t.Errorf("x-api-key = %q, want masked", hdrs["x-api-key"])
+	}
+	if hdrs["content-type"] != "application/json" {
+		t.Errorf("content-type = %q, want application/json", hdrs["content-type"])
+	}
+	if bodyMap["a"] != "application form" {
+		t.Errorf("body.a = %q, want application form", bodyMap["a"])
+	}
+	if p["raw_body"] != `{"a":"application form"}` {
+		t.Errorf("raw_body = %q, want untouched JSON", p["raw_body"])
 	}
 }

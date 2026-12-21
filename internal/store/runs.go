@@ -79,6 +79,13 @@ func (d *DB) Recorder(red *secrets.Redactor, meta Meta) *Recorder {
 	return &Recorder{db: d, red: red, meta: meta}
 }
 
+// SetRedactor replaces the redactor used for subsequent step and run records.
+func (r *Recorder) SetRedactor(red *secrets.Redactor) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.red = red
+}
+
 // Err is the first error writing the run, if any.
 func (r *Recorder) Err() error {
 	r.mu.Lock()

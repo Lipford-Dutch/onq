@@ -33,6 +33,17 @@ type Event struct {
 }
 
 type contextKey struct{}
+type redactorKey struct{}
+
+// WithRedactor attaches a run-specific Redactor to ctx so Publish also hides
+// masked trigger values alongside configured secrets.
+func WithRedactor(ctx context.Context, red *secrets.Redactor) context.Context {
+	if red == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, redactorKey{}, red)
+}
+
 type sender struct {
 	targets []config.Notification
 	client  http.Client
@@ -81,7 +92,10 @@ func Publish(ctx context.Context, sec secrets.Store, e Event) {
 	if s == nil || e.RunID == 0 {
 		return
 	}
-	red := secrets.NewRedactor(sec)
+	red, _ := ctx.Value(redactorKey{}).(*secrets.Redactor)
+	if red == nil {
+		red = secrets.NewRedactor(sec)
+	}
 	e.Workflow, e.FailedStep = red.String(e.Workflow), red.String(e.FailedStep)
 	e.Error = red.String(e.Error)
 	if r := []rune(e.Error); len(r) > 512 {
