@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -96,6 +97,7 @@ func TestC1LocalOnlyCommandsRefuseRemote(t *testing.T) {
 		{"init", []string{"init", initTarget}, "onq init", "", initTarget},
 		{"serve", []string{"serve"}, "onq serve", "", filepath.Join(data, "onq.db")},
 		{"mcp serve", []string{"mcp", "serve"}, "onq mcp serve", "", filepath.Join(data, "onq.db")},
+		{"rerun --check", []string{"rerun", "1", "--check"}, "onq rerun --check", "", filepath.Join(data, "onq.db")},
 	}
 
 	modes := []struct {
@@ -608,6 +610,13 @@ steps:
 	}
 
 	// 4. Network error after run id is known names the run id.
+	origInit, origMax, origAttempts := sseReconnectInitial, sseReconnectMaxDelay, sseReconnectMaxAttempts
+	sseReconnectInitial = 10 * time.Millisecond
+	sseReconnectMaxDelay = 20 * time.Millisecond
+	sseReconnectMaxAttempts = 2
+	defer func() {
+		sseReconnectInitial, sseReconnectMaxDelay, sseReconnectMaxAttempts = origInit, origMax, origAttempts
+	}()
 	var dropSrv *httptest.Server
 	dropSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -673,12 +682,15 @@ steps:
 
 	runRemote := func(args ...string) (int, string, string) {
 		var o, e bytes.Buffer
-		code := Run(append([]string{"--data", localData, "--url", baseURL}, args...), Env{
+		code := Run(append([]string{"--url", baseURL}, args...), Env{
 			Stdout: &o,
 			Stderr: &e,
 			Getenv: func(k string) string {
-				if k == "ONQ_TOKEN" {
+				switch k {
+				case "ONQ_TOKEN":
 					return tok
+				case "ONQ_DATA":
+					return localData
 				}
 				return ""
 			},
@@ -1159,5 +1171,513 @@ steps:
 	}
 	if ran < 15 {
 		t.Fatalf("expected at least 15 command lines in docs/REMOTE.md, ran %d", ran)
+	}
+}
+
+// TestR1CancelledRunRemoteAndLocal verifies merge reconciliation with PR #79:
+// cancelled run exits 5 remotely, show --json carries cancelled_by, runs and
+// show match local width/wording, and --status cancelled works remotely.
+func TestR1CancelledRunRemoteAndLocal(t *testing.T) {
+	dataDir := t.TempDir()
+	wfDir := filepath.Join(dataDir, "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wfYAML := "name: Slow Cancel\non:\n  webhook:\n    path: /hooks/sc\nsteps:\n  - name: s\n    command:\n      argv: [echo, hi]\n"
+	if err := os.WriteFile(filepath.Join(wfDir, "sc.yaml"), []byte(wfYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := db.Recorder(nil, store.Meta{Trigger: "manual"})
+	if _, err := rec.Reserve("sc", map[string]any{}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Cancel(time.Now().UTC(), "keith"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	baseURL, tok, stop := startTestAPIServer(t, dataDir, secrets.Map{}, nil, nil)
+	defer stop()
+
+	runLocal := func(args ...string) (int, string, string) {
+		var o, e bytes.Buffer
+		code := Run(append([]string{"--data", dataDir}, args...), Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+		return code, o.String(), e.String()
+	}
+	runRemote := func(args ...string) (int, string, string) {
+		var o, e bytes.Buffer
+		code := Run(append([]string{"--url", baseURL}, args...), Env{Stdout: &o, Stderr: &e, Getenv: func(k string) string {
+			if k == "ONQ_TOKEN" {
+				return tok
+			}
+			return ""
+		}, Version: "test"})
+		return code, o.String(), e.String()
+	}
+
+	// show --json keys match including cancelled_by
+	lc, lShowJSON, le := runLocal("show", "1", "--json")
+	rc, rShowJSON, re := runRemote("show", "1", "--json")
+	if lc != exit.OK || rc != exit.OK {
+		t.Fatalf("show --json: local=%d (%s) remote=%d (%s)", lc, le, rc, re)
+	}
+	if !reflect.DeepEqual(jsonKeys(t, lShowJSON), jsonKeys(t, rShowJSON)) {
+		t.Errorf("cancelled show --json keys differ:\n  local:  %v\n  remote: %v", jsonKeys(t, lShowJSON), jsonKeys(t, rShowJSON))
+	}
+	if !strings.Contains(rShowJSON, `"cancelled_by":"keith"`) {
+		t.Errorf("remote show --json missing cancelled_by: %s", rShowJSON)
+	}
+
+	// show text matches local: "by keith" and no "error" line
+	_, lShowTxt, _ := runLocal("show", "1")
+	_, rShowTxt, _ := runRemote("show", "1")
+	if !strings.Contains(rShowTxt, "cancelled by keith") {
+		t.Errorf("remote show text %q missing 'cancelled by keith'", rShowTxt)
+	}
+	if strings.Contains(rShowTxt, "\nerror ") {
+		t.Errorf("remote show text %q should hide error line for cancelled run (local=%q)", rShowTxt, lShowTxt)
+	}
+
+	// runs --status cancelled matches local header width
+	_, lRunsTxt, _ := runLocal("runs", "--status", "cancelled")
+	rc, rRunsTxt, re := runRemote("runs", "--status", "cancelled")
+	if rc != exit.OK {
+		t.Fatalf("remote runs --status cancelled: code=%d err=%s", rc, re)
+	}
+	if strings.Split(lRunsTxt, "\n")[0] != strings.Split(rRunsTxt, "\n")[0] {
+		t.Errorf("cancelled runs header differs:\n  local:  %q\n  remote: %q", strings.Split(lRunsTxt, "\n")[0], strings.Split(rRunsTxt, "\n")[0])
+	}
+
+	// Remote run ending cancelled exits 5
+	cancelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			w.Write([]byte(`{"run_id":5,"workflow":"sc","status":"running"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"id":5,"workflow":"sc","trigger":"api","status":"cancelled","cancelled_by":"keith","started":"2026-12-21T00:00:00Z","duration_ms":10,"error":"","steps":[]}`))
+	}))
+	defer cancelSrv.Close()
+	var co, ce bytes.Buffer
+	cc := Run([]string{"--url", cancelSrv.URL, "run", "sc"}, Env{Stdout: &co, Stderr: &ce, Getenv: func(string) string { return "" }, Version: "test"})
+	if cc != exit.RunFailed {
+		t.Errorf("remote cancelled run: exit %d, want 5 (stdout=%q stderr=%q)", cc, co.String(), ce.String())
+	}
+}
+
+// TestR1TargetPrecedenceAndDefaultProfile verifies Finding #1:
+// flags > env > default_profile; --data means local and beats ONQ_URL and
+// default_profile; --data + --url/--profile is exit 2; default_profile never
+// blocks local-only commands.
+func TestR1TargetPrecedenceAndDefaultProfile(t *testing.T) {
+	srvDir := t.TempDir()
+	wfDir := filepath.Join(srvDir, "workflows")
+	os.MkdirAll(wfDir, 0o755)
+	os.WriteFile(filepath.Join(wfDir, "remote-only.yaml"), []byte("name: Remote\non:\n  webhook:\n    path: /hooks/r\nsteps:\n  - name: s\n    command:\n      argv: [echo, r]\n"), 0o644)
+	baseURL, tok, stop := startTestAPIServer(t, srvDir, secrets.Map{}, nil, nil)
+	defer stop()
+
+	localDir := t.TempDir()
+	os.MkdirAll(filepath.Join(localDir, "workflows"), 0o755)
+	os.WriteFile(filepath.Join(localDir, "workflows", "local-only.yaml"), []byte("name: Local\non:\n  webhook:\n    path: /hooks/l\nsteps:\n  - name: s\n    command:\n      argv: [echo, l]\n"), 0o644)
+
+	cfgHome := t.TempDir()
+	os.MkdirAll(filepath.Join(cfgHome, "onq"), 0o700)
+	profYAML := "default_profile: prod\nprofiles:\n  prod:\n    url: " + baseURL + "\n    token_env: P_TOK\n"
+	os.WriteFile(filepath.Join(cfgHome, "onq", "config.yaml"), []byte(profYAML), 0o600)
+
+	runWith := func(env map[string]string, args ...string) (int, string, string) {
+		var o, e bytes.Buffer
+		code := Run(args, Env{
+			Stdout: &o, Stderr: &e,
+			Getenv:  func(k string) string { return env[k] },
+			Version: "test",
+		})
+		return code, o.String(), e.String()
+	}
+
+	baseEnv := map[string]string{"XDG_CONFIG_HOME": cfgHome, "P_TOK": tok}
+
+	// 1. --data with --url or --profile -> exit 2.
+	for _, args := range [][]string{
+		{"--data", localDir, "--url", baseURL, "list"},
+		{"--data", localDir, "--profile", "prod", "list"},
+		{"list", "--data", localDir, "--url", baseURL},
+	} {
+		code, _, stderr := runWith(baseEnv, args...)
+		if code != exit.Usage || !strings.Contains(stderr, "--data") {
+			t.Errorf("%v: exit %d stderr=%q, want exit 2 mentioning --data", args, code, stderr)
+		}
+	}
+
+	// 2. default_profile alone: remote-capable command goes remote.
+	code, outStr, errStr := runWith(baseEnv, "list", "--json")
+	if code != exit.OK || !strings.Contains(outStr, `"remote-only"`) {
+		t.Errorf("default_profile list: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+
+	// 3. default_profile + --data: local wins for list and run!
+	code, outStr, errStr = runWith(baseEnv, "--data", localDir, "list", "--json")
+	if code != exit.OK || !strings.Contains(outStr, `"local-only"`) || strings.Contains(outStr, `"remote-only"`) {
+		t.Errorf("--data vs default_profile list: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+	code, outStr, errStr = runWith(baseEnv, "--data", localDir, "run", "local-only", "--json")
+	if code != exit.OK || !strings.Contains(outStr, `"local-only"`) {
+		t.Errorf("--data vs default_profile run: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+
+	// 4. default_profile + ONQ_DATA: local wins for list.
+	envWithData := map[string]string{"XDG_CONFIG_HOME": cfgHome, "P_TOK": tok, "ONQ_DATA": localDir}
+	code, outStr, errStr = runWith(envWithData, "list", "--json")
+	if code != exit.OK || !strings.Contains(outStr, `"local-only"`) {
+		t.Errorf("ONQ_DATA vs default_profile list: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+
+	// 5. default_profile never blocks local-only commands (init, serve, users).
+	initDir := filepath.Join(t.TempDir(), "fresh")
+	code, _, errStr = runWith(baseEnv, "init", initDir)
+	if code != exit.OK {
+		t.Errorf("init with default_profile: code=%d err=%q, want 0", code, errStr)
+	}
+	// serve on empty dir without workflows/ fails with exit 3 (not found), NOT exit 2 (local-only refusal).
+	code, _, errStr = runWith(baseEnv, "--data", t.TempDir(), "serve")
+	if code != exit.NotFound {
+		t.Errorf("serve --data with default_profile: code=%d err=%q, want 3 (not refused as remote)", code, errStr)
+	}
+
+	// 6. ONQ_URL + --data: local wins (even for local-only commands!).
+	envWithURL := map[string]string{"ONQ_URL": baseURL, "ONQ_TOKEN": tok}
+	code, outStr, errStr = runWith(envWithURL, "--data", localDir, "list", "--json")
+	if code != exit.OK || !strings.Contains(outStr, `"local-only"`) {
+		t.Errorf("--data vs ONQ_URL list: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+	code, _, errStr = runWith(envWithURL, "--data", localDir, "users", "list")
+	if code != exit.OK {
+		t.Errorf("--data vs ONQ_URL users list: code=%d err=%q, want 0", code, errStr)
+	}
+
+	// 7. ONQ_URL without --data: local-only refuses and mentions --data <dir> and unset ONQ_URL.
+	code, _, errStr = runWith(envWithURL, "users", "list")
+	if code != exit.Usage || !strings.Contains(errStr, "--data") || !strings.Contains(errStr, "unset ONQ_URL") {
+		t.Errorf("ONQ_URL users list: code=%d err=%q", code, errStr)
+	}
+}
+
+// TestR1PushPulledUnderOtherName verifies Finding #2:
+// pull hello --out loc/h.yaml, edit, push loc/h.yaml updates hello (with If-Match)
+// and does not create a second workflow named h.
+func TestR1PushPulledUnderOtherName(t *testing.T) {
+	srvDir := t.TempDir()
+	wfDir := filepath.Join(srvDir, "workflows")
+	os.MkdirAll(wfDir, 0o755)
+	v1 := "name: Hello\non:\n  webhook:\n    path: /hooks/hello\nsteps:\n  - name: s\n    command:\n      argv: [echo, v1]\n"
+	os.WriteFile(filepath.Join(wfDir, "hello.yaml"), []byte(v1), 0o644)
+	baseURL, tok, stop := startTestAPIServer(t, srvDir, secrets.Map{}, nil, nil)
+	defer stop()
+
+	runRemote := func(args ...string) (int, string, string) {
+		var o, e bytes.Buffer
+		code := Run(append([]string{"--url", baseURL}, args...), Env{
+			Stdout: &o, Stderr: &e,
+			Getenv: func(k string) string {
+				if k == "ONQ_TOKEN" {
+					return tok
+				}
+				return ""
+			},
+			Version: "test",
+		})
+		return code, o.String(), e.String()
+	}
+
+	renamed := filepath.Join(t.TempDir(), "h.yaml")
+	if code, _, errStr := runRemote("pull", "hello", "--out", renamed); code != exit.OK {
+		t.Fatalf("pull: code=%d err=%s", code, errStr)
+	}
+	v2 := strings.ReplaceAll(v1, "v1", "v2")
+	os.WriteFile(renamed, []byte(v2), 0o644)
+
+	code, outStr, errStr := runRemote("push", renamed)
+	if code != exit.OK {
+		t.Fatalf("push renamed: code=%d err=%s", code, errStr)
+	}
+	if !strings.Contains(outStr, "Pushed workflow hello.") {
+		t.Errorf("push stdout %q should say Pushed workflow hello.", outStr)
+	}
+	// Verify no second workflow "h" was created on the server.
+	if _, err := os.Stat(filepath.Join(wfDir, "h.yaml")); err == nil {
+		t.Fatal("push created duplicate workflow h.yaml instead of updating hello.yaml")
+	}
+	got, _ := os.ReadFile(filepath.Join(wfDir, "hello.yaml"))
+	if string(got) != v2 {
+		t.Errorf("hello.yaml was not updated: got %q", string(got))
+	}
+}
+
+// TestR1RemoteLogsOver500Events verifies Finding #3:
+// remote logs returns the newest events even when there are more than 500.
+func TestR1RemoteLogsOver500Events(t *testing.T) {
+	dataDir := t.TempDir()
+	os.MkdirAll(filepath.Join(dataDir, "workflows"), 0o755)
+	db, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 550; i++ {
+		if _, err := db.AppendEvent("run.finished", "alpha", int64(i), nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	baseURL, tok, stop := startTestAPIServer(t, dataDir, secrets.Map{}, nil, nil)
+	defer stop()
+
+	var o, e bytes.Buffer
+	code := Run([]string{"--url", baseURL, "logs", "--limit", "20", "--json"}, Env{
+		Stdout: &o, Stderr: &e,
+		Getenv: func(k string) string {
+			if k == "ONQ_TOKEN" {
+				return tok
+			}
+			return ""
+		},
+		Version: "test",
+	})
+	if code != exit.OK {
+		t.Fatalf("remote logs >500: code=%d err=%q", code, e.String())
+	}
+	var parsed struct {
+		Events []store.Event `json:"events"`
+	}
+	if err := json.Unmarshal(o.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Events) != 20 || parsed.Events[0].Seq != 531 || parsed.Events[19].Seq != 550 {
+		t.Errorf("got %d events (%d..%d), want 20 events (531..550)", len(parsed.Events), parsed.Events[0].Seq, parsed.Events[len(parsed.Events)-1].Seq)
+	}
+}
+
+// TestR1CtrlCAndPollBackoff verifies Findings #4 and #5:
+// - Ctrl-C while waiting exits 130 and says run continues on server.
+// - Transient poll errors are retried with backoff before succeeding.
+func TestR1CtrlCAndPollBackoff(t *testing.T) {
+	// Finding #4: Ctrl-C exits 130.
+	hangSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			w.Write([]byte(`{"run_id":42,"workflow":"slow","status":"running"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"id":42,"workflow":"slow","trigger":"api","status":"running","started":"2026-12-21T00:00:00Z","steps":[]}`))
+	}))
+	defer hangSrv.Close()
+
+	origNotify := notifySignalContext
+	notifySignalContext = func(parent context.Context, _ ...os.Signal) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(parent)
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			cancel()
+		}()
+		return ctx, cancel
+	}
+	defer func() { notifySignalContext = origNotify }()
+
+	var o, e bytes.Buffer
+	code := Run([]string{"--url", hangSrv.URL, "run", "slow"}, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+	if code != exit.Interrupted {
+		t.Errorf("Ctrl-C wait: exit %d, want 130 (stdout=%q stderr=%q)", code, o.String(), e.String())
+	}
+	if !strings.Contains(o.String(), "stopped waiting; run 42 continues on the server: onq show 42") {
+		t.Errorf("Ctrl-C stdout %q missing expected message", o.String())
+	}
+	notifySignalContext = origNotify
+
+	// Finding #5: transient poll errors retry with backoff and finish ok.
+	origInit, origMax, origAttempts := sseReconnectInitial, sseReconnectMaxDelay, sseReconnectMaxAttempts
+	sseReconnectInitial = 10 * time.Millisecond
+	sseReconnectMaxDelay = 20 * time.Millisecond
+	sseReconnectMaxAttempts = 4
+	defer func() {
+		sseReconnectInitial, sseReconnectMaxDelay, sseReconnectMaxAttempts = origInit, origMax, origAttempts
+	}()
+	polls := 0
+	flakySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			w.Write([]byte(`{"run_id":88,"workflow":"w","status":"running"}`))
+			return
+		}
+		polls++
+		if polls <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"status":503,"detail":"restarting"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"id":88,"workflow":"w","trigger":"api","status":"ok","started":"2026-12-21T00:00:00Z","duration_ms":5,"steps":[]}`))
+	}))
+	defer flakySrv.Close()
+
+	o.Reset()
+	e.Reset()
+	code = Run([]string{"--url", flakySrv.URL, "run", "w"}, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+	if code != exit.OK {
+		t.Errorf("poll retry: exit %d, want 0 (polls=%d stdout=%q stderr=%q)", code, polls, o.String(), e.String())
+	}
+	if polls < 3 {
+		t.Errorf("expected >=3 polls, got %d", polls)
+	}
+}
+
+// TestR1HealthcheckSubcommandHelpJSONErrorsAndRedaction verifies Findings #6, #7, #8, #9, #10.
+func TestR1HealthcheckSubcommandHelpJSONErrorsAndRedaction(t *testing.T) {
+	// Finding #6: healthcheck honours ONQ_URL, --profile, default_profile.
+	hzSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"ok":true,"version":"0.4.0-test"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer hzSrv.Close()
+
+	cfgHome := t.TempDir()
+	os.MkdirAll(filepath.Join(cfgHome, "onq"), 0o700)
+	os.WriteFile(filepath.Join(cfgHome, "onq", "config.yaml"), []byte("default_profile: h\nprofiles:\n  h:\n    url: "+hzSrv.URL+"\n"), 0o600)
+
+	for name, env := range map[string]map[string]string{
+		"ONQ_URL":         {"ONQ_URL": hzSrv.URL},
+		"default_profile": {"XDG_CONFIG_HOME": cfgHome},
+	} {
+		var o, e bytes.Buffer
+		code := Run([]string{"healthcheck"}, Env{Stdout: &o, Stderr: &e, Getenv: func(k string) string { return env[k] }, Version: "test"})
+		if code != exit.OK || !strings.Contains(o.String(), "healthy: onq 0.4.0-test") {
+			t.Errorf("healthcheck via %s: code=%d out=%q err=%q", name, code, o.String(), e.String())
+		}
+	}
+	{
+		var o, e bytes.Buffer
+		code := Run([]string{"--profile", "h", "healthcheck"}, Env{Stdout: &o, Stderr: &e, Getenv: func(k string) string {
+			if k == "XDG_CONFIG_HOME" {
+				return cfgHome
+			}
+			return ""
+		}, Version: "test"})
+		if code != exit.OK || !strings.Contains(o.String(), "healthy: onq 0.4.0-test") {
+			t.Errorf("healthcheck via --profile: code=%d out=%q err=%q", code, o.String(), e.String())
+		}
+	}
+
+	// Finding #7: secrets set/rm and mcp serve hide remote flags in help; remote secrets list empty wording.
+	for _, args := range [][]string{
+		{"secrets", "set", "-h"},
+		{"secrets", "rm", "-h"},
+		{"mcp", "serve", "-h"},
+	} {
+		var o, e bytes.Buffer
+		code := Run(args, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+		if code != exit.OK {
+			t.Errorf("%v: exit %d, want 0", args, code)
+		}
+		if strings.Contains(o.String()+e.String(), "-url") || strings.Contains(o.String()+e.String(), "-profile") {
+			t.Errorf("%v help should not list remote flags: %q", args, o.String()+e.String())
+		}
+	}
+	{
+		srvDir := t.TempDir()
+		baseURL, tok, stop := startTestAPIServer(t, srvDir, secrets.Map{}, nil, nil)
+		defer stop()
+		var o, e bytes.Buffer
+		code := Run([]string{"--url", baseURL, "secrets", "list"}, Env{Stdout: &o, Stderr: &e, Getenv: func(k string) string {
+			if k == "ONQ_TOKEN" {
+				return tok
+			}
+			return ""
+		}, Version: "test"})
+		if code != exit.OK || !strings.Contains(o.String(), "on the server") {
+			t.Errorf("empty remote secrets list: code=%d out=%q err=%q", code, o.String(), e.String())
+		}
+		// Finding #10: empty logs prints "No events yet."
+		o.Reset()
+		e.Reset()
+		code = Run([]string{"--url", baseURL, "logs"}, Env{Stdout: &o, Stderr: &e, Getenv: func(k string) string {
+			if k == "ONQ_TOKEN" {
+				return tok
+			}
+			return ""
+		}, Version: "test"})
+		if code != exit.OK || !strings.Contains(o.String(), "No events yet.") {
+			t.Errorf("empty remote logs: code=%d out=%q err=%q", code, o.String(), e.String())
+		}
+		o.Reset()
+		e.Reset()
+		code = Run([]string{"--data", srvDir, "logs"}, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+		if code != exit.OK || !strings.Contains(o.String(), "No events yet.") {
+			t.Errorf("empty local logs: code=%d out=%q err=%q", code, o.String(), e.String())
+		}
+	}
+
+	// Finding #8: uniform --json error object locally and for invalid URL (no status when non-HTTP).
+	{
+		d := t.TempDir()
+		var o, e bytes.Buffer
+		code := Run([]string{"--data", d, "--json", "show", "9999"}, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+		if code != exit.NotFound {
+			t.Errorf("local --json show 9999: code=%d, want 3", code)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(e.String())), &obj); err != nil {
+			t.Errorf("local --json show 9999 stderr not JSON: %q (%v)", e.String(), err)
+		} else {
+			if _, hasStatus := obj["status"]; hasStatus {
+				t.Errorf("local error should omit status: %v", obj)
+			}
+			if obj["code"] != "NOT_FOUND" || obj["detail"] == "" {
+				t.Errorf("unexpected local error object: %v", obj)
+			}
+		}
+
+		o.Reset()
+		e.Reset()
+		code = Run([]string{"--url", "not-a-url", "--json", "list"}, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+		if code != exit.Usage {
+			t.Errorf("invalid URL --json: code=%d, want 2", code)
+		}
+		obj = nil
+		if err := json.Unmarshal([]byte(strings.TrimSpace(e.String())), &obj); err != nil {
+			t.Errorf("invalid URL --json stderr not JSON: %q (%v)", e.String(), err)
+		} else if _, hasStatus := obj["status"]; hasStatus {
+			t.Errorf("invalid URL error should omit status: %v", obj)
+		}
+	}
+
+	// Finding #9: credentials in URL are redacted in errors.
+	{
+		htmlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte("<html>nope</html>"))
+		}))
+		defer htmlSrv.Close()
+		credURL := strings.Replace(htmlSrv.URL, "http://", "http://user:TOPSECRET99@", 1)
+		var o, e bytes.Buffer
+		code := Run([]string{"--url", credURL, "list"}, Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
+		if code != exit.Error {
+			t.Errorf("credURL list: code=%d, want 1", code)
+		}
+		if strings.Contains(e.String(), "TOPSECRET99") {
+			t.Errorf("URL password leaked in error: %q", e.String())
+		}
 	}
 }

@@ -62,7 +62,16 @@ type mcpArgument struct {
 // itself as an MCP server over stdio.
 func runMCP(c *Context) int {
 	const line = "mcp list [<server>] [--json] | mcp serve"
-	args, err := c.Parse("mcp", nil)
+	parseName := "mcp"
+	if len(c.Args) > 0 && (c.Args[0] == "serve" || c.Args[0] == "list") {
+		parseName = "mcp " + c.Args[0]
+		if c.Args[0] == "serve" && !hasHelpFlag(c.Args[1:]) {
+			if code, refused := c.refuseRemoteForArgs(parseName, c.Args[1:]); refused {
+				return code
+			}
+		}
+	}
+	args, err := c.Parse(parseName, nil)
 	if err != nil || len(args) < 1 {
 		return usage(c, line)
 	}

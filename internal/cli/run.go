@@ -32,7 +32,7 @@ func runRun(c *Context) int {
 		fs.StringVar(&payloadFile, "payload", "", "a JSON file to use as the trigger payload")
 		fs.BoolVar(&dryRun, "dry-run", false, "preview resolved expressions and conditions without executing steps")
 		fs.BoolVar(&noWait, "no-wait", false, "start a remote run, print its id, and return at once")
-		fs.DurationVar(&timeout, "timeout", 0, "how long to wait for a remote run to finish (0 waits until it ends)")
+		fs.DurationVar(&timeout, "timeout", 0, "how long to wait for a remote run to finish (0 waits until it ends; Ctrl-C stops waiting without cancelling, use onq cancel <id>)")
 	})
 	if err != nil || len(args) != 1 || timeout < 0 {
 		return usage(c, "run <workflow> [--payload <file>] [--dry-run] [--no-wait] [--timeout <duration>]")

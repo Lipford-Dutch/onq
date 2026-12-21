@@ -119,32 +119,37 @@ func runPush(c *Context) int {
 		return code
 	}
 	if !isRemote {
-		c.writeCLIError(exit.Usage, "REMOTE_REQUIRED", "push requires a remote server (--url, ONQ_URL, or --profile)")
+		c.writeCLIError(0, "REMOTE_REQUIRED", "push requires a remote server (--url, ONQ_URL, --profile, or default_profile)")
 		return exit.Usage
 	}
 	src := args[0]
 	srcPath := src
 	var data []byte
+	fromFile := false
 	if b, err := os.ReadFile(src); err == nil {
 		data = b
-		if slug == "" {
-			slug = strings.TrimSuffix(filepath.Base(src), ".yaml")
-		}
+		fromFile = true
 	} else {
 		p := filepath.Join(c.DataDir(), workflowsDir, src+".yaml")
 		b, err2 := os.ReadFile(p)
 		if err2 != nil {
-			c.writeCLIError(exit.NotFound, "NOT_FOUND", err.Error())
+			c.writeCLIError(0, "NOT_FOUND", err.Error())
 			return exit.NotFound
 		}
 		srcPath = p
 		data = b
-		if slug == "" {
-			slug = src
-		}
 	}
 
 	sc, hasSidecar := readSidecar(srcPath)
+	if slug == "" {
+		if hasSidecar && sc.Slug != "" {
+			slug = sc.Slug
+		} else if fromFile {
+			slug = strings.TrimSuffix(filepath.Base(src), ".yaml")
+		} else {
+			slug = src
+		}
+	}
 	useIfMatch := !force && hasSidecar && sc.Slug == slug && sc.Hash != ""
 
 	var resp *http.Response
@@ -213,7 +218,7 @@ func runPull(c *Context) int {
 		return code
 	}
 	if !isRemote {
-		c.writeCLIError(exit.Usage, "REMOTE_REQUIRED", "pull requires a remote server (--url, ONQ_URL, or --profile)")
+		c.writeCLIError(0, "REMOTE_REQUIRED", "pull requires a remote server (--url, ONQ_URL, --profile, or default_profile)")
 		return exit.Usage
 	}
 	slug := args[0]
@@ -241,21 +246,21 @@ func runPull(c *Context) int {
 			localHash := sha256Hex(existing)
 			sc, hasSidecar := readSidecar(outPath)
 			if localHash != wf.Hash && (!hasSidecar || localHash != sc.Hash) {
-				c.writeCLIError(exit.Error, "LOCAL_MODIFIED",
+				c.writeCLIError(0, "LOCAL_MODIFIED",
 					fmt.Sprintf("local file %s differs from what was last pulled; pass --force to overwrite", outPath))
 				return exit.Error
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
-			c.writeCLIError(exit.Error, "IO_ERROR", err.Error())
+			c.writeCLIError(0, "IO_ERROR", err.Error())
 			return exit.Error
 		}
 	}
 	if err := writeFileAtomic(outPath, []byte(wf.Text), 0o644); err != nil {
-		c.writeCLIError(exit.Error, "IO_ERROR", err.Error())
+		c.writeCLIError(0, "IO_ERROR", err.Error())
 		return exit.Error
 	}
 	if err := writeSidecar(outPath, slug, wf.Hash); err != nil {
-		c.writeCLIError(exit.Error, "IO_ERROR", err.Error())
+		c.writeCLIError(0, "IO_ERROR", err.Error())
 		return exit.Error
 	}
 	if c.JSON {
@@ -406,7 +411,7 @@ func runLogs(c *Context) int {
 		}
 	}
 	if err != nil {
-		c.writeCLIError(exit.Error, "HISTORY_ERROR", fmt.Sprintf("history: %v", err))
+		c.writeCLIError(0, "HISTORY_ERROR", fmt.Sprintf("history: %v", err))
 		return exit.Error
 	}
 	if events == nil {
@@ -415,6 +420,10 @@ func runLogs(c *Context) int {
 	if c.JSON && !follow {
 		c.writeJSON(map[string]any{"events": events})
 		c.printLogsHint(len(events), hasOlder, hasMore, lastEventSeq(events))
+		return exit.OK
+	}
+	if !follow && len(events) == 0 {
+		fmt.Fprintln(c.Env.Stdout, "No events yet.")
 		return exit.OK
 	}
 	cursor := after
@@ -464,6 +473,8 @@ func (c *Context) runRemoteLogs(rc *remoteClient, wf string, after int64, limit 
 			}
 			if c.JSON {
 				c.writeJSON(map[string]any{"events": events})
+			} else if len(events) == 0 {
+				fmt.Fprintln(c.Env.Stdout, "No events yet.")
 			} else {
 				for _, ev := range events {
 					printEventLine(c, ev)
@@ -495,6 +506,8 @@ func (c *Context) runRemoteLogs(rc *remoteClient, wf string, after int64, limit 
 		}
 		if c.JSON {
 			c.writeJSON(map[string]any{"events": parsed.Events})
+		} else if len(parsed.Events) == 0 {
+			fmt.Fprintln(c.Env.Stdout, "No events yet.")
 		} else {
 			for _, ev := range parsed.Events {
 				printEventLine(c, ev)
@@ -636,8 +649,10 @@ func fetchNewestLocalEvents(db *store.DB, wf string, limit int) ([]store.Event, 
 }
 
 func (c *Context) fetchNewestRemoteEvents(rc *remoteClient, wf string, limit int) ([]store.Event, bool, int) {
-	const pageSize = 500
-	const maxPages = 100
+	// Ask for pages of 200 (below the server's 500 cap) and page until a short
+	// or empty page arrives, without relying on has_more.
+	const pageSize = 200
+	const maxPages = 500
 	var cursor int64
 	var tail []store.Event
 	hasOlder := false
@@ -655,8 +670,7 @@ func (c *Context) fetchNewestRemoteEvents(rc *remoteClient, wf string, limit int
 			return nil, false, c.remoteErr(resp, data, err)
 		}
 		var parsed struct {
-			Events  []store.Event `json:"events"`
-			HasMore bool          `json:"has_more"`
+			Events []store.Event `json:"events"`
 		}
 		if err := json.Unmarshal(data, &parsed); err != nil {
 			c.writeCLIError(0, "DECODE_ERROR", err.Error())
@@ -671,7 +685,7 @@ func (c *Context) fetchNewestRemoteEvents(rc *remoteClient, wf string, limit int
 			hasOlder = true
 			tail = tail[len(tail)-limit:]
 		}
-		if !parsed.HasMore {
+		if len(parsed.Events) < pageSize {
 			break
 		}
 	}

@@ -99,28 +99,42 @@ func (c *Context) loadProfile(name string) (cliProfile, error) {
 	return prof, nil
 }
 
+// checkTargetConflict refuses --data combined with --url or --profile.
+func (c *Context) checkTargetConflict(args []string) (int, bool) {
+	hasData := strings.TrimSpace(c.DataFlag) != "" || argsHaveFlag(args, "data")
+	hasRemoteFlag := strings.TrimSpace(c.URLFlag) != "" || argsHaveFlag(args, "url") ||
+		strings.TrimSpace(c.ProfileFlag) != "" || argsHaveFlag(args, "profile")
+	if hasData && hasRemoteFlag {
+		c.writeCLIError(0, "USAGE", "cannot use --data together with --url or --profile; pick local (--data) or remote (--url/--profile)")
+		return exit.Usage, true
+	}
+	return exit.OK, false
+}
+
 // refuseRemote refuses a local-only command when a remote target (--url,
-// --profile, ONQ_URL, or default_profile) is in effect.
+// --profile, or ONQ_URL without --data) is in effect. default_profile never
+// blocks local-only commands.
 func (c *Context) refuseRemote(cmd string) (int, bool) {
 	return c.refuseRemoteForArgs(cmd, nil)
 }
 
 func (c *Context) refuseRemoteForArgs(cmd string, args []string) (int, bool) {
-	var hint string
+	if code, bad := c.checkTargetConflict(args); bad {
+		return code, true
+	}
+	hasData := strings.TrimSpace(c.DataFlag) != "" || argsHaveFlag(args, "data")
+	var msg string
 	switch {
 	case strings.TrimSpace(c.URLFlag) != "" || argsHaveFlag(args, "url"):
-		hint = "omit --url"
+		msg = fmt.Sprintf("`onq %s` works only on the machine OnQ runs on; omit --url or run it there", cmd)
 	case strings.TrimSpace(c.ProfileFlag) != "" || argsHaveFlag(args, "profile"):
-		hint = "omit --profile"
-	case strings.TrimSpace(c.Env.Getenv("ONQ_URL")) != "":
-		hint = "unset ONQ_URL"
-	case c.hasDefaultProfile():
-		hint = "unset default_profile"
+		msg = fmt.Sprintf("`onq %s` works only on the machine OnQ runs on; omit --profile or run it there", cmd)
+	case !hasData && strings.TrimSpace(c.Env.Getenv("ONQ_URL")) != "":
+		msg = fmt.Sprintf("`onq %s` works only on the machine OnQ runs on; pass `--data <dir>` to work on this machine, or unset ONQ_URL", cmd)
 	default:
 		return exit.OK, false
 	}
-	msg := fmt.Sprintf("`onq %s` works only on the machine OnQ runs on; %s or run it there", cmd, hint)
-	c.writeCLIError(exit.Usage, "LOCAL_ONLY", msg)
+	c.writeCLIError(0, "LOCAL_ONLY", msg)
 	return exit.Usage, true
 }
 
@@ -137,35 +151,50 @@ func argsHaveFlag(args []string, name string) bool {
 	return false
 }
 
-func (c *Context) hasDefaultProfile() bool {
-	p := c.profileConfigPath()
-	if p == "" {
-		return false
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return false
-	}
-	var cfg cliConfig
-	if err := yaml.Unmarshal(b, &cfg); err != nil {
-		return false
-	}
-	return strings.TrimSpace(cfg.DefaultProfile) != ""
+type cliErrorJSON struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+	Status int    `json:"status,omitempty"`
 }
 
-func (c *Context) writeCLIError(status int, code, detail string) {
+func (c *Context) writeCLIError(httpStatus int, code, detail string) {
 	if c.JSON {
-		b, err := json.Marshal(map[string]any{
-			"status": status,
-			"code":   code,
-			"detail": detail,
-		})
+		obj := cliErrorJSON{
+			Code:   code,
+			Detail: detail,
+		}
+		if httpStatus >= 100 {
+			obj.Status = httpStatus
+		}
+		b, err := json.Marshal(obj)
 		if err == nil {
 			fmt.Fprintln(c.Env.Stderr, string(b))
 			return
 		}
 	}
 	fmt.Fprintf(c.Env.Stderr, "onq: %s\n", detail)
+}
+
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid URL>"
+	}
+	return u.Redacted()
+}
+
+func redactErrURL(err error, rawURL string) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	u, parseErr := url.Parse(rawURL)
+	if parseErr == nil && u.User != nil {
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			msg = strings.ReplaceAll(msg, pw, "xxxxx")
+		}
+	}
+	return msg
 }
 
 func (c *Context) loadDefaultProfile() (cliProfile, bool, error) {
@@ -209,10 +238,18 @@ func (c *Context) loadDefaultProfile() (cliProfile, bool, error) {
 	return prof, true, nil
 }
 
-// remoteClient returns a configured remote API client when --url, ONQ_URL,
-// --profile, or default_profile is set. Otherwise it returns (nil, false, exit.OK)
-// for local mode.
+// remoteClient returns a configured remote API client according to target
+// precedence: flags beat environment, environment beats default_profile.
+// An explicit --data flag means local (and conflicts with --url/--profile).
+// default_profile applies only when no --url, --profile, --data, ONQ_URL, or
+// ONQ_DATA is given.
 func (c *Context) remoteClient() (*remoteClient, bool, int) {
+	if code, bad := c.checkTargetConflict(nil); bad {
+		return nil, true, code
+	}
+	if strings.TrimSpace(c.DataFlag) != "" {
+		return nil, false, exit.OK
+	}
 	baseURL := strings.TrimSpace(c.URLFlag)
 	tokenEnv := strings.TrimSpace(c.TokenEnvFlag)
 	var inlineToken string
@@ -220,7 +257,7 @@ func (c *Context) remoteClient() (*remoteClient, bool, int) {
 	if c.ProfileFlag != "" {
 		prof, err := c.loadProfile(c.ProfileFlag)
 		if err != nil {
-			c.writeCLIError(exit.Error, "PROFILE_ERROR", err.Error())
+			c.writeCLIError(0, "PROFILE_ERROR", err.Error())
 			return nil, true, exit.Error
 		}
 		if baseURL == "" {
@@ -234,10 +271,10 @@ func (c *Context) remoteClient() (*remoteClient, bool, int) {
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(c.Env.Getenv("ONQ_URL"))
 	}
-	if baseURL == "" && c.ProfileFlag == "" {
+	if baseURL == "" && c.ProfileFlag == "" && strings.TrimSpace(c.Env.Getenv("ONQ_DATA")) == "" {
 		prof, ok, err := c.loadDefaultProfile()
 		if err != nil {
-			c.writeCLIError(exit.Error, "PROFILE_ERROR", err.Error())
+			c.writeCLIError(0, "PROFILE_ERROR", err.Error())
 			return nil, true, exit.Error
 		}
 		if ok {
@@ -253,7 +290,7 @@ func (c *Context) remoteClient() (*remoteClient, bool, int) {
 	}
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		fmt.Fprintf(c.Env.Stderr, "onq: invalid remote URL %q\n", baseURL)
+		c.writeCLIError(0, "INVALID_URL", fmt.Sprintf("invalid remote URL %q", redactURL(baseURL)))
 		return nil, true, exit.Usage
 	}
 	if tokenEnv == "" {
@@ -327,7 +364,7 @@ func (rc *remoteClient) doWithClient(ctx context.Context, client *http.Client, m
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.New(redactErrURL(err, rc.baseURL))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -339,16 +376,16 @@ func (rc *remoteClient) doWithClient(ctx context.Context, client *http.Client, m
 		if ct == "" {
 			ct = "redirect"
 		}
-		return resp, nil, &nonAPIError{url: rc.baseURL, contentType: ct, status: resp.StatusCode}
+		return resp, nil, &nonAPIError{url: redactURL(rc.baseURL), contentType: ct, status: resp.StatusCode}
 	}
 	if ct != "application/json" && ct != "application/problem+json" {
 		if ct == "" {
 			ct = "no Content-Type"
 		}
-		return resp, nil, &nonAPIError{url: rc.baseURL, contentType: ct, status: resp.StatusCode}
+		return resp, nil, &nonAPIError{url: redactURL(rc.baseURL), contentType: ct, status: resp.StatusCode}
 	}
 	if !json.Valid(data) {
-		return resp, nil, &nonAPIError{url: rc.baseURL, contentType: ct + " (invalid JSON)", status: resp.StatusCode}
+		return resp, nil, &nonAPIError{url: redactURL(rc.baseURL), contentType: ct + " (invalid JSON)", status: resp.StatusCode}
 	}
 	return resp, data, nil
 }
@@ -385,18 +422,11 @@ func (c *Context) remoteErr(resp *http.Response, data []byte, err error) int {
 		msg = fmt.Sprintf("remote returned %s", resp.Status)
 	}
 	if c.JSON {
-		if hasProb {
-			if prob.Status == 0 {
-				prob.Status = resp.StatusCode
-			}
-			if b, err := json.Marshal(prob); err == nil {
-				fmt.Fprintln(c.Env.Stderr, string(b))
-			} else {
-				c.writeCLIError(resp.StatusCode, "REMOTE_ERROR", msg)
-			}
-		} else {
-			c.writeCLIError(resp.StatusCode, "REMOTE_ERROR", msg)
+		code := "REMOTE_ERROR"
+		if hasProb && prob.Code != "" {
+			code = prob.Code
 		}
+		c.writeCLIError(resp.StatusCode, code, msg)
 	} else {
 		fmt.Fprintf(c.Env.Stderr, "onq: %s\n", msg)
 	}
@@ -654,6 +684,8 @@ func (c *Context) remoteRun(rc *remoteClient, slug string, payload any, wait boo
 	return c.finishRemoteRun(rc, slug, outRes, wait, timeout)
 }
 
+var notifySignalContext = signal.NotifyContext
+
 func (c *Context) finishRemoteRun(rc *remoteClient, slug string, startRes apiRunResponse, wait bool, timeout time.Duration) int {
 	if !wait || (startRes.Completed && startRes.Run != nil) {
 		return c.formatRemoteRunResult(slug, startRes)
@@ -661,32 +693,79 @@ func (c *Context) finishRemoteRun(rc *remoteClient, slug string, startRes apiRun
 	if !c.JSON {
 		fmt.Fprintf(c.Env.Stderr, "run %d started\n", startRes.RunID)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := notifySignalContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	waitCtx := sigCtx
 	var cancel context.CancelFunc
 	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		waitCtx, cancel = context.WithTimeout(sigCtx, timeout)
 		defer cancel()
+	}
+	onDone := func() int {
+		if sigCtx.Err() != nil {
+			if c.JSON {
+				c.writeCLIError(0, "INTERRUPTED", fmt.Sprintf("stopped waiting; run %d continues on the server: onq show %d", startRes.RunID, startRes.RunID))
+			} else {
+				fmt.Fprintf(c.Env.Stdout, "stopped waiting; run %d continues on the server: onq show %d\n", startRes.RunID, startRes.RunID)
+			}
+			return exit.Interrupted
+		}
+		_ = c.formatRemoteRunResult(slug, startRes)
+		return exit.TimedOut
 	}
 	pollClient := noRedirectClient(0)
 	pollPath := "/api/v1/runs/" + strconv.FormatInt(startRes.RunID, 10)
 	delay := 100 * time.Millisecond
+	pollFailures := 0
+	errDelay := sseReconnectInitial
 	for {
-		resp, data, err := rc.doWithClient(ctx, pollClient, http.MethodGet, pollPath, nil, nil)
-		if ctx.Err() != nil {
-			_ = c.formatRemoteRunResult(slug, startRes)
-			return exit.TimedOut
+		resp, data, err := rc.doWithClient(waitCtx, pollClient, http.MethodGet, pollPath, nil, nil)
+		if waitCtx.Err() != nil {
+			return onDone()
 		}
 		if err != nil {
+			var na *nonAPIError
+			if !errors.As(err, &na) && pollFailures < sseReconnectMaxAttempts {
+				pollFailures++
+				t := time.NewTimer(errDelay)
+				select {
+				case <-waitCtx.Done():
+					t.Stop()
+					return onDone()
+				case <-t.C:
+				}
+				errDelay *= 2
+				if errDelay > sseReconnectMaxDelay {
+					errDelay = sseReconnectMaxDelay
+				}
+				continue
+			}
 			msg := fmt.Sprintf("run %d was started, but checking its status failed: %v; check it with: onq show %d", startRes.RunID, err, startRes.RunID)
 			c.writeCLIError(0, "REMOTE_ERROR", msg)
 			return exit.Error
 		}
 		if resp.StatusCode != http.StatusOK {
+			if resp.StatusCode >= 500 && pollFailures < sseReconnectMaxAttempts {
+				pollFailures++
+				t := time.NewTimer(errDelay)
+				select {
+				case <-waitCtx.Done():
+					t.Stop()
+					return onDone()
+				case <-t.C:
+				}
+				errDelay *= 2
+				if errDelay > sseReconnectMaxDelay {
+					errDelay = sseReconnectMaxDelay
+				}
+				continue
+			}
 			msg := fmt.Sprintf("run %d was started, but checking its status returned %s; check it with: onq show %d", startRes.RunID, resp.Status, startRes.RunID)
 			c.writeCLIError(resp.StatusCode, "REMOTE_ERROR", msg)
 			return exit.Error
 		}
+		pollFailures = 0
+		errDelay = sseReconnectInitial
 		var d showJSON
 		if err := json.Unmarshal(data, &d); err != nil {
 			msg := fmt.Sprintf("run %d was started, but decoding its status failed: %v; check it with: onq show %d", startRes.RunID, err, startRes.RunID)
@@ -708,10 +787,9 @@ func (c *Context) finishRemoteRun(rc *remoteClient, slug string, startRes apiRun
 		}
 		timer := time.NewTimer(delay)
 		select {
-		case <-ctx.Done():
+		case <-waitCtx.Done():
 			timer.Stop()
-			_ = c.formatRemoteRunResult(slug, startRes)
-			return exit.TimedOut
+			return onDone()
 		case <-timer.C:
 		}
 		if delay < time.Second {
@@ -954,7 +1032,7 @@ func (c *Context) remoteSecretsList(rc *remoteClient) int {
 		return exit.OK
 	}
 	if len(parsed.Secrets) == 0 {
-		fmt.Fprintln(c.Env.Stdout, "No secrets yet. Add one with: onq secrets set <name>")
+		fmt.Fprintln(c.Env.Stdout, "No secrets yet. Set them on the server with: onq secrets set <name>")
 		return exit.OK
 	}
 	for _, n := range parsed.Secrets {
@@ -1139,7 +1217,7 @@ func (rc *remoteClient) streamSSE(ctx context.Context, path string, lastID int64
 		if ctx.Err() != nil {
 			return nil
 		}
-		return err
+		return errors.New(redactErrURL(err, rc.baseURL))
 	}
 	defer resp.Body.Close()
 	ct := parseMediaType(resp.Header.Get("Content-Type"))
@@ -1147,7 +1225,7 @@ func (rc *remoteClient) streamSSE(ctx context.Context, path string, lastID int64
 		if ct == "" {
 			ct = "redirect"
 		}
-		return &nonAPIError{url: rc.baseURL, contentType: ct, status: resp.StatusCode}
+		return &nonAPIError{url: redactURL(rc.baseURL), contentType: ct, status: resp.StatusCode}
 	}
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
@@ -1175,7 +1253,7 @@ func (rc *remoteClient) streamSSE(ctx context.Context, path string, lastID int64
 		if ct == "" {
 			ct = "no Content-Type"
 		}
-		return &nonAPIError{url: rc.baseURL, contentType: ct, status: resp.StatusCode}
+		return &nonAPIError{url: redactURL(rc.baseURL), contentType: ct, status: resp.StatusCode}
 	}
 	if onConnect != nil {
 		onConnect()

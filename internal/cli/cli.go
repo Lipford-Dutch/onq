@@ -3,12 +3,15 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/out"
@@ -97,10 +100,7 @@ func (c *Context) Parse(name string, define func(*flag.FlagSet)) ([]string, erro
 	var jsonFlag bool
 	fs.StringVar(&dataFlag, "data", "", "data folder")
 	fs.BoolVar(&jsonFlag, "json", false, "machine-readable output")
-	switch {
-	case name == "healthcheck":
-		fs.StringVar(&urlFlag, "url", "", "remote OnQ server URL")
-	case commandAcceptsRemote(name):
+	if commandAcceptsRemote(name) {
 		fs.StringVar(&urlFlag, "url", "", "remote OnQ server URL (default: $ONQ_URL)")
 		fs.StringVar(&tokenEnvFlag, "token-env", "", "env var holding bearer token (default: ONQ_TOKEN)")
 		fs.StringVar(&profileFlag, "profile", "", "named connection profile in ~/.config/onq/config.yaml")
@@ -146,10 +146,15 @@ func (c *Context) Parse(name string, define func(*flag.FlagSet)) ([]string, erro
 }
 
 func commandAcceptsRemote(name string) bool {
-	if name == "runs prune" {
+	switch name {
+	case "runs prune", "secrets set", "secrets rm", "mcp serve":
 		return false
 	}
-	sp, ok := commandSpec(name)
+	base := name
+	if i := strings.IndexByte(name, ' '); i >= 0 {
+		base = name[:i]
+	}
+	sp, ok := commandSpec(base)
 	return ok && sp.remote == modeRemote
 }
 
@@ -167,6 +172,20 @@ func (c *Context) flagSet(name string) *flag.FlagSet {
 
 // Run dispatches args (without the program name) and returns the exit code.
 func Run(args []string, env Env) int {
+	origStderr := env.Stderr
+	var errBuf bytes.Buffer
+	captureErr := hasJSONFlag(args)
+	if captureErr {
+		env.Stderr = &errBuf
+	}
+	code := runDispatch(args, env)
+	if captureErr {
+		flushJSONStderr(origStderr, errBuf.String(), code)
+	}
+	return code
+}
+
+func runDispatch(args []string, env Env) int {
 	c := &Context{Env: env}
 	fs := c.flagSet("onq")
 	fs.SetOutput(io.Discard)
@@ -174,7 +193,7 @@ func Run(args []string, env Env) int {
 		if err == flag.ErrHelp {
 			return runHelp(c)
 		}
-		fmt.Fprintf(env.Stderr, "onq: %v\nRun \"onq help\" for usage.\n", err)
+		c.writeCLIError(0, "USAGE", fmt.Sprintf("%v; run \"onq help\" for usage", err))
 		return exit.Usage
 	}
 	rest := fs.Args()
@@ -185,20 +204,82 @@ func Run(args []string, env Env) int {
 	c.Args = rest[1:]
 	sp, ok := commandSpec(name)
 	if !ok {
-		fmt.Fprintf(env.Stderr, "onq: unknown command %q\nRun \"onq help\" for the commands.\n", name)
+		c.writeCLIError(0, "USAGE", fmt.Sprintf("unknown command %q; run \"onq help\" for the commands", name))
 		return exit.Usage
 	}
-	if sp.remote == modeLocalOnly && !hasHelpFlag(c.Args) {
-		if code, refused := c.refuseRemoteForArgs(name, c.Args); refused {
+	if !hasHelpFlag(c.Args) {
+		if code, bad := c.checkTargetConflict(c.Args); bad {
 			return code
+		}
+		if sp.remote == modeLocalOnly {
+			if code, refused := c.refuseRemoteForArgs(name, c.Args); refused {
+				return code
+			}
 		}
 	}
 	run, ok := implemented[name]
 	if !ok {
-		fmt.Fprintf(env.Stderr, "onq: %s: not implemented yet\n", name)
+		c.writeCLIError(0, "NOT_IMPLEMENTED", fmt.Sprintf("%s: not implemented yet", name))
 		return exit.Error
 	}
 	return run(c)
+}
+
+func hasJSONFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--json" || a == "-json" || a == "--json=true" || a == "-json=true" {
+			return true
+		}
+	}
+	return false
+}
+
+func flushJSONStderr(w io.Writer, raw string, code int) {
+	if w == nil || raw == "" {
+		return
+	}
+	trimmed := strings.TrimSpace(raw)
+	if code == exit.OK {
+		_, _ = io.WriteString(w, raw)
+		return
+	}
+	// If already a single JSON object (e.g. from writeCLIError or remoteErr), pass through.
+	if strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
+		_, _ = io.WriteString(w, trimmed+"\n")
+		return
+	}
+	detail := strings.TrimPrefix(trimmed, "onq: ")
+	b, err := json.Marshal(cliErrorJSON{
+		Code:   exitCodeName(code),
+		Detail: detail,
+	})
+	if err != nil {
+		_, _ = io.WriteString(w, raw)
+		return
+	}
+	_, _ = io.WriteString(w, string(b)+"\n")
+}
+
+func exitCodeName(code int) string {
+	switch code {
+	case exit.Usage:
+		return "USAGE"
+	case exit.NotFound:
+		return "NOT_FOUND"
+	case exit.Invalid:
+		return "INVALID"
+	case exit.RunFailed:
+		return "RUN_FAILED"
+	case exit.TimedOut:
+		return "TIMED_OUT"
+	case exit.Interrupted:
+		return "INTERRUPTED"
+	default:
+		return "ERROR"
+	}
 }
 
 func hasHelpFlag(args []string) bool {

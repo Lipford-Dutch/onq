@@ -6,11 +6,18 @@ and table matches local mode.
 
 ## Connect to a server
 
-Point `onq` at a server in one of three ways, in order of precedence:
+Flags beat environment variables, and environment variables beat the profile
+file's `default_profile`:
 
-1. `--url <url>` on the command line.
-2. `ONQ_URL` in the environment.
-3. `--profile <name>`, or `default_profile` in the profile file.
+| Given | Target |
+|---|---|
+| `--data <dir>` together with `--url` or `--profile` | Usage error (exit 2) |
+| `--data <dir>` | Local (beats `ONQ_URL` and `default_profile`) |
+| `--url <url>` or `--profile <name>` | Remote |
+| `ONQ_URL` | Remote (local-only commands refuse with exit 2 unless `--data` is passed) |
+| `ONQ_DATA` | Local (beats `default_profile`) |
+| `default_profile` in profile file | Remote for remote-capable commands only; local-only commands still run locally |
+| None of the above | Local default data folder |
 
 Authentication uses a scoped bearer token from `ONQ_TOKEN` by default, or from
 another variable named by `--token-env <var>`. Create tokens on the server with
@@ -45,8 +52,10 @@ profiles:
     token: onq_tk_...
 ```
 
-- `default_profile` is used automatically when no `--profile`, `--url` or
-  `ONQ_URL` is given.
+- `default_profile` is used automatically by commands that can work remotely
+  when no `--profile`, `--url`, `--data`, `ONQ_URL` or `ONQ_DATA` is given.
+  Local-only commands (`serve`, `init`, `mcp serve`, `users`, `secrets set|rm`,
+  `runs prune`, `rerun --check`) never fail because of `default_profile` alone.
 - `token_env` names an environment variable holding the bearer token
   (recommended). `token` stores the token inline.
 - **File permissions (0600 rule):** if any profile stores an inline `token`,
@@ -61,23 +70,24 @@ onq --profile prod list
 
 ## Remote vs. local-only commands
 
-When `--url`, `ONQ_URL`, `--profile` or `default_profile` is in effect,
+When `--url`, `--profile`, or `ONQ_URL` (without `--data`) is in effect,
 local-only commands refuse with exit 2 and touch nothing on the local machine.
+Pass `--data <dir>` to override `ONQ_URL` and run locally.
 
 | Command | Mode | Notes |
 |---|---|---|
 | `list`, `validate`, `runs`, `show`, `logs` | Local or remote | Same `--json` shapes and columns in both modes |
-| `run`, `rerun` | Local or remote | Remote supports `--no-wait` and `--timeout` |
+| `run`, `rerun` | Local or remote | Remote supports `--no-wait` and `--timeout` (`rerun --check` is local-only) |
 | `pause`, `resume` | Local or remote | Toggles `enabled` on the workflow |
 | `tokens create\|list\|revoke` | Local or remote | Remote requires `admin` scope |
 | `secrets list` | Local or remote | Names only; values are never returned |
 | `mcp list`, `agents list` | Local or remote | Configured servers, tools and agents |
-| `push`, `pull`, `cancel` | Remote only | Require `--url`, `ONQ_URL` or `--profile` |
-| `healthcheck` | Local or `--url` | Honours `--url` explicitly; ignores `ONQ_URL` |
-| `secrets set`, `secrets rm` | Local only | Refused with exit 2 when remote is active |
-| `users add\|list\|rm\|passwd\|role` | Local only | Refused with exit 2 when remote is active |
-| `runs prune` | Local only | Refused with exit 2 when remote is active |
-| `init`, `serve`, `mcp serve` | Local only | Refused with exit 2 when remote is active |
+| `push`, `pull`, `cancel` | Remote only | Require `--url`, `ONQ_URL`, `--profile`, or `default_profile` |
+| `healthcheck` | Local or remote | Follows the target rule above (`--listen` forces local) |
+| `secrets set`, `secrets rm` | Local only | Refused with exit 2 under `--url`/`--profile`/`ONQ_URL` |
+| `users add\|list\|rm\|passwd\|role` | Local only | Refused with exit 2 under `--url`/`--profile`/`ONQ_URL` |
+| `runs prune` | Local only | Refused with exit 2 under `--url`/`--profile`/`ONQ_URL` |
+| `init`, `serve`, `mcp serve` | Local only | Refused with exit 2 under `--url`/`--profile`/`ONQ_URL` |
 | `version`, `help` | Indifferent | Always work regardless of remote settings |
 
 Run `onq <command> --help` or `-h` (exit 0) to see the exact flags a command
@@ -91,9 +101,11 @@ the pulled hash beside it in a hidden sidecar (`.<file>.onq-sync`) that
 
 - `pull` refuses to overwrite a local file that differs from what was last
   pulled unless `--force` is given.
-- `push` sends `If-Match` with the hash from the sidecar. If the remote
-  workflow changed since the last pull, the server answers 412 and `push`
-  refuses without `--force`.
+- `push` uses the sidecar's slug as the default target when `--slug` is not
+  given (even if the file was pulled under another filename) and sends
+  `If-Match` with the hash from the sidecar. If the remote workflow changed
+  since the last pull, the server answers 412 and `push` refuses without
+  `--force`.
 - If there is no sidecar for the target slug, `push` creates the workflow when
   the slug does not exist on the server, and refuses without `--force` when it
   already exists.
@@ -117,9 +129,13 @@ the wait you ask for.
 - `--no-wait` prints the run id and exits 0 immediately.
 - `--timeout <duration>` bounds how long to wait. If the run is still running
   when the timeout ends, `onq` prints `run <id> is still running: onq show <id>`
-  and exits 6 (never 5; exit 5 is only for a run that finished failed).
-- If the network drops after the run id is known, the error names the run id so
-  you can inspect it with `onq show <id>` instead of starting a duplicate.
+  and exits 6 (never 5; exit 5 is only for a run that finished failed or
+  cancelled).
+- Pressing **Ctrl-C** while waiting stops waiting and exits 130 without
+  cancelling the run on the server (`onq cancel <id>` cancels it).
+- Transient network errors during polling are retried with backoff; if polling
+  still fails after retries, the error names the run id so you can inspect it
+  with `onq show <id>` instead of starting a duplicate.
 
 ```text
 onq run hello
@@ -162,12 +178,15 @@ onq tokens revoke ci-runner
 
 ### Token scopes
 
+Read access comes with every scope (`run`, `edit` and `admin` all include
+`read`).
+
 | Scope | Allowed operations |
 |---|---|
 | `read` | `list`, `validate`, `runs`, `show`, `logs`, `pull`, `secrets list`, `mcp list`, `agents list`, `run --dry-run` |
-| `run` | `run`, `rerun`, `cancel` (combine with `read` to poll status and inspect runs) |
-| `edit` | `push`, `pause`, `resume`, creating/editing/deleting workflows |
-| `admin` | `tokens create`, `tokens list`, `tokens revoke`, plus all of the above |
+| `run` | Everything in `read`, plus `run`, `rerun`, `cancel` |
+| `edit` | Everything in `read`, plus `push`, `pause`, `resume`, creating/editing/deleting workflows |
+| `admin` | Everything above, plus `tokens create`, `tokens list`, `tokens revoke` |
 
 A `--workflows` allow-list restricts which workflow slugs a token may access.
 
@@ -177,11 +196,12 @@ A `--workflows` allow-list restricts which workflow slugs a token may access.
 |---|---|
 | 0 | ok (including `--no-wait`, `help`, and `--help` / `-h`) |
 | 1 | error (network, auth, conflict, non-OnQ API, or I/O failure) |
-| 2 | usage (bad flag/argument, local-only command with remote active, past `--expires`) |
+| 2 | usage (bad flag/argument, `--data` with `--url`/`--profile`, local-only command under remote, past `--expires`) |
 | 3 | not found (workflow, run, token or MCP server) |
 | 4 | validation failed |
-| 5 | run finished with status `failed` |
+| 5 | run finished with status `failed` or `cancelled` |
 | 6 | timed out waiting for a remote run (`--timeout` ended while still running) |
+| 130 | interrupted while waiting (Ctrl-C / SIGINT; the remote run keeps going) |
 
 See [INSTALL.md](INSTALL.md) for running `onq serve`, [FORMAT.md](FORMAT.md)
 for the workflow file format, and [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the
