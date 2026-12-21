@@ -133,11 +133,11 @@ steps:
 		t.Fatalf("remote run: code=%d out=%s err=%s", code, outStr, errStr)
 	}
 	var runResp struct {
-		RunID int64 `json:"run_id"`
+		ID int64 `json:"id"`
 	}
 	_ = json.Unmarshal([]byte(outStr), &runResp)
-	if runResp.RunID <= 0 {
-		t.Fatalf("expected run_id > 0, got %s", outStr)
+	if runResp.ID <= 0 {
+		t.Fatalf("expected id > 0, got %s", outStr)
 	}
 
 	if code, outStr, errStr = runCLI("--profile", "prod", "runs", "--json"); code != exit.OK || !strings.Contains(outStr, `"rhello"`) {

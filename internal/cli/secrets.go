@@ -17,7 +17,16 @@ const secretsUsage = "secrets set <name> | secrets list | secrets rm <name>"
 // runSecrets manages the secrets file. A value is read from standard input,
 // never from an argument, so it stays out of shell history and ps.
 func runSecrets(c *Context) int {
-	args, err := c.Parse("secrets", nil)
+	parseName := "secrets"
+	if len(c.Args) > 0 && (c.Args[0] == "set" || c.Args[0] == "rm" || c.Args[0] == "list") {
+		parseName = "secrets " + c.Args[0]
+		if (c.Args[0] == "set" || c.Args[0] == "rm") && !hasHelpFlag(c.Args[1:]) {
+			if code, refused := c.refuseRemoteForArgs(parseName, c.Args[1:]); refused {
+				return code
+			}
+		}
+	}
+	args, err := c.Parse(parseName, nil)
 	if err != nil || len(args) == 0 {
 		return usage(c, secretsUsage)
 	}
@@ -33,6 +42,9 @@ func runSecrets(c *Context) int {
 }
 
 func secretsSet(c *Context, name string) int {
+	if code, refused := c.refuseRemote("secrets set"); refused {
+		return code
+	}
 	path := c.secretsPath()
 	if _, err := secrets.OpenFile(path); err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: %v\n", err)
@@ -104,6 +116,9 @@ func secretsList(c *Context) int {
 }
 
 func secretsRemove(c *Context, name string) int {
+	if code, refused := c.refuseRemote("secrets rm"); refused {
+		return code
+	}
 	path := c.secretsPath()
 	ok, err := secrets.RemoveFromFile(path, name)
 	if err != nil {

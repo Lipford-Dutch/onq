@@ -2,8 +2,9 @@
 
 OnQ is one binary, `onq`. This guide takes you from nothing to a workflow
 that a webhook fires, then covers secrets, MCP servers, running it as a
-service, putting it on the internet, backups and upgrades. The file format
-is in [FORMAT.md](FORMAT.md); ready-made workflows are in
+service, putting it on the internet, backups and upgrades. To control a
+running server from another machine, see [REMOTE.md](REMOTE.md). The file
+format is in [FORMAT.md](FORMAT.md); ready-made workflows are in
 [`examples/`](https://github.com/Lipford-Dutch/onq/tree/main/examples).
 
 ## Get `onq`

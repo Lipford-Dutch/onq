@@ -36,6 +36,9 @@ func runPrune(c *Context) int {
 	if err != nil || len(args) != 0 {
 		return usage(c, line)
 	}
+	if code, refused := c.refuseRemote("runs prune"); refused {
+		return code
+	}
 	if keep == 0 || keep < -1 {
 		fmt.Fprintln(c.Env.Stderr, "onq: --keep: must be 1 or more")
 		return exit.Usage
