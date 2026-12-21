@@ -17,7 +17,7 @@ func (h *Handler) Metrics() http.Handler {
 		totals := runner.Completed()
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		fmt.Fprintln(w, "# TYPE onq_runs_total counter")
-		for _, status := range []string{out.OK, out.Failed, out.Skipped} {
+		for _, status := range []string{out.OK, out.Failed, out.Cancelled, out.Skipped} {
 			fmt.Fprintf(w, "onq_runs_total{status=%q} %d\n", status, totals[status])
 		}
 		gauge := func(name string, value int) {

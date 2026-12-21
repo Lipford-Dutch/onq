@@ -26,7 +26,7 @@ var specs = []spec{
 	{"run", "run <workflow> [--payload <file>]", "fire a workflow by hand", modeRemote},
 	{"runs", "runs [<workflow>] [--limit <n>] | prune", "list runs, newest first, or delete old ones", modeRemote},
 	{"show", "show <run-id> [--json]", "show one run and its steps", modeRemote},
-	{"rerun", "rerun <run-id> [--from <step> | --all] [--payload <file>]", "resume a failed run or run again", modeRemote},
+	{"rerun", "rerun <run-id> [--from <step> | --all] [--payload <file>] [--check]", "resume a failed or cancelled run, or run again", modeRemote},
 	{"cancel", "cancel <run-id>", "cancel a running or queued run (remote)", modeRemote},
 	{"pause", "pause <workflow>", "pause a workflow (enabled: false)", modeRemote},
 	{"resume", "resume <workflow>", "resume a paused workflow (enabled: true)", modeRemote},

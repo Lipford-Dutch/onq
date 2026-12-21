@@ -37,6 +37,27 @@ var metadata = []netip.Addr{
 }
 var shared = netip.MustParsePrefix("100.64.0.0/10")
 
+// IPv6 prefixes that carry an IPv4 address: NAT64 (RFC 6052) holds it in
+// the last four bytes, 6to4 (RFC 3056) in bytes 2 to 5.
+var (
+	nat64  = netip.MustParsePrefix("64:ff9b::/96")
+	sixTo4 = netip.MustParsePrefix("2002::/16")
+)
+
+// embeddedIPv4 is the IPv4 address a NAT64 or 6to4 address reaches.
+func embeddedIPv4(ip netip.Addr) (netip.Addr, bool) {
+	b := ip.As16()
+	switch {
+	case !ip.Is6():
+		return netip.Addr{}, false
+	case nat64.Contains(ip):
+		return netip.AddrFrom4([4]byte(b[12:16])), true
+	case sixTo4.Contains(ip):
+		return netip.AddrFrom4([4]byte(b[2:6])), true
+	}
+	return netip.Addr{}, false
+}
+
 func containsIP(prefixes []netip.Prefix, ip netip.Addr) bool {
 	for _, p := range prefixes {
 		if p.Contains(ip) || (ip.Is4() && p.Addr().Is4In6() && p.Contains(netip.AddrFrom16(ip.As16()))) {
@@ -48,7 +69,17 @@ func containsIP(prefixes []netip.Prefix, ip netip.Addr) bool {
 
 func (n Network) permits(ip netip.Addr) bool {
 	ip = ip.WithZone("").Unmap()
+	// The IPv4 address inside a NAT64 or 6to4 address must pass as if it
+	// were dialed itself.
+	if v4, ok := embeddedIPv4(ip); ok && !n.permits(v4) {
+		return false
+	}
 	if n.BlockMetadata == nil || *n.BlockMetadata {
+		// All of link-local: cloud metadata and credential services live
+		// there (169.254.169.254, 169.254.170.2), as well as the fixed list.
+		if ip.IsLinkLocalUnicast() {
+			return false
+		}
 		for _, addr := range metadata {
 			if addr == ip {
 				return false

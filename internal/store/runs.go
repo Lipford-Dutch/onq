@@ -30,6 +30,7 @@ type Run struct {
 	Error        string
 	RerunOf      int64     // the run this one re-ran; 0 if none
 	FiredBy      string    // the account that fired it by hand; "" for triggers and the CLI
+	CancelledBy  string    // who cancelled it: an account or token:<name>; filled by Get only
 	Steps        []Attempt // every attempt, in order; filled by Get only
 }
 
@@ -135,6 +136,35 @@ func (r *Recorder) Abandon(at time.Time, reason string) error {
 		}, r.red)
 	}
 	return err
+}
+
+// Cancel marks a reserved or queued run that never started as cancelled by who.
+func (r *Recorder) Cancel(at time.Time, by string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	reason := engine.Cancelled{By: by}.Error()
+	_, err := r.db.db.Exec(`UPDATE runs SET status = 'cancelled', finished = ?, error = ?, cancelled_by = ? WHERE id = ?`,
+		formatTime(at), r.text(reason), nullText(by), r.id)
+	if err == nil && r.id != 0 {
+		var wf string
+		_ = r.db.db.QueryRow(`SELECT workflow FROM runs WHERE id = ?`, r.id).Scan(&wf)
+		_, _ = r.db.AppendEvent("run.finished", wf, r.id, map[string]any{
+			"status":       out.Cancelled,
+			"error":        r.text(reason),
+			"cancelled_by": nullText(by),
+			"trigger":      r.meta.Trigger,
+			"fired_by":     r.meta.FiredBy,
+		}, r.red)
+	}
+	return err
+}
+
+// nullText is s, or SQL null for "".
+func nullText(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 // snapshotYAML redacts and bounds a workflow YAML snapshot so no secret
@@ -289,19 +319,27 @@ func (r *Recorder) RunFinished(res *engine.Result) {
 	if r.err != nil || res.ID == 0 {
 		return
 	}
-	_, err := r.db.db.Exec(`UPDATE runs SET status = ?, finished = ?, error = ? WHERE id = ?`,
-		res.Status, formatTime(res.Finished), r.text(res.Error), res.ID)
+	var by any
+	if res.Status == out.Cancelled {
+		by = nullText(res.CancelledBy)
+	}
+	_, err := r.db.db.Exec(`UPDATE runs SET status = ?, finished = ?, error = ?, cancelled_by = ? WHERE id = ?`,
+		res.Status, formatTime(res.Finished), r.text(res.Error), by, res.ID)
 	if err != nil {
 		r.err = fmt.Errorf("history: %v", err)
 		return
 	}
-	_, _ = r.db.AppendEvent("run.finished", res.Workflow, res.ID, map[string]any{
+	data := map[string]any{
 		"status":      res.Status,
 		"error":       r.text(res.Error),
 		"duration_ms": res.Finished.Sub(res.Started).Milliseconds(),
 		"trigger":     r.meta.Trigger,
 		"fired_by":    r.meta.FiredBy,
-	}, r.red)
+	}
+	if res.Status == out.Cancelled {
+		data["cancelled_by"] = nullText(res.CancelledBy)
+	}
+	_, _ = r.db.AppendEvent("run.finished", res.Workflow, res.ID, data, r.red)
 }
 
 // encode redacts v, truncates it and returns it as JSON.
@@ -519,7 +557,7 @@ func (d *DB) List(f Filter) ([]Run, error) {
 
 // Get returns one run with every attempt of its steps, or ErrNotFound.
 func (d *DB) Get(id int64) (*Run, error) {
-	row := d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by, workflow_hash, workflow_yaml FROM runs WHERE id = ?`, id)
+	row := d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by, workflow_hash, workflow_yaml, cancelled_by FROM runs WHERE id = ?`, id)
 	r, err := scanRunWithYAML(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -531,7 +569,7 @@ func (d *DB) Get(id int64) (*Run, error) {
 		if err := d.reap(time.Now()); err != nil {
 			return nil, err
 		}
-		row = d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by, workflow_hash, workflow_yaml FROM runs WHERE id = ?`, id)
+		row = d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by, workflow_hash, workflow_yaml, cancelled_by FROM runs WHERE id = ?`, id)
 		if r, err = scanRunWithYAML(row); err != nil {
 			return nil, err
 		}
@@ -609,10 +647,11 @@ func scanRunWithYAML(s scanner) (Run, error) {
 	var started, payload string
 	var finished sql.NullString
 	var rerun sql.NullInt64
-	if err := s.Scan(&r.ID, &r.Workflow, &r.Trigger, &r.Status, &started, &finished, &payload, &r.Error, &rerun, &r.FiredBy, &r.WorkflowHash, &r.WorkflowYAML); err != nil {
+	var by sql.NullString
+	if err := s.Scan(&r.ID, &r.Workflow, &r.Trigger, &r.Status, &started, &finished, &payload, &r.Error, &rerun, &r.FiredBy, &r.WorkflowHash, &r.WorkflowYAML, &by); err != nil {
 		return r, err
 	}
-	r.Started, r.RerunOf, r.Payload = parseTime(started), rerun.Int64, decode(payload)
+	r.Started, r.RerunOf, r.Payload, r.CancelledBy = parseTime(started), rerun.Int64, decode(payload), by.String
 	if finished.Valid {
 		r.Finished = parseTime(finished.String)
 	}

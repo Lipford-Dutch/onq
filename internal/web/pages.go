@@ -68,7 +68,7 @@ const (
 )
 
 // statuses are the run statuses in the order the filter offers them.
-var statuses = []string{out.Queued, out.Running, out.OK, out.Failed, out.Skipped}
+var statuses = []string{out.Queued, out.Running, out.OK, out.Failed, out.Cancelled, out.Skipped}
 
 // runRow is one run as a table row or a run's header shows it.
 type runRow struct {
@@ -751,12 +751,13 @@ type runsPage struct {
 }
 
 var statusLabels = map[string]string{
-	"":          "All",
-	out.Queued:  "Queued",
-	out.Running: "Running",
-	out.OK:      "OK",
-	out.Failed:  "Failed",
-	out.Skipped: "Skipped",
+	"":            "All",
+	out.Queued:    "Queued",
+	out.Running:   "Running",
+	out.OK:        "OK",
+	out.Failed:    "Failed",
+	out.Skipped:   "Skipped",
+	out.Cancelled: "Cancelled",
 }
 
 // runs is GET /runs: newest first, filtered by ?status=, ?workflow=, ?q=,
@@ -768,7 +769,7 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 	toRaw := strings.TrimSpace(q.Get("to"))
 	f := store.Filter{Workflow: q.Get("workflow"), Status: q.Get("status"), Query: query, Limit: runsPerPage + 1}
 	if f.Status != "" && status(f.Status) != f.Status {
-		s.fail(w, r, http.StatusBadRequest, "Bad filter", fmt.Sprintf("%q is not a run status; a run is running, ok, failed or skipped.", f.Status), nil)
+		s.fail(w, r, http.StatusBadRequest, "Bad filter", fmt.Sprintf("%q is not a run status; a run is queued, running, ok, failed, cancelled or skipped.", f.Status), nil)
 		return
 	}
 	if fromRaw != "" {
@@ -897,6 +898,8 @@ type stepView struct {
 
 type runPage struct {
 	FailedStep, EditPayload string
+	ResumeRefused           string // why a resume from FailedStep would be refused; "" when it would start
+	Cancelled               string // "cancelled by keith" for a cancelled run
 	base
 	Run            runRow
 	Error          string
@@ -1032,10 +1035,19 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.clean(run.Error),
 		Payload: s.pretty(run.Payload), EmptyPayload: isEmptyPayload(run.Payload),
 	}
-	if run.Status == out.Failed {
-		p.FailedStep = run.Rerun("", false).FromStep
+	if run.Status == out.Failed || run.Status == out.Cancelled {
+		m := run.Rerun("", false)
+		p.FailedStep = m.FromStep
+		if err := engine.CheckReuse(m.FromStep, m.Prior); err != nil {
+			p.ResumeRefused = s.clean(strings.TrimPrefix(engine.ForRun(err.Error(), run.ID), "cannot resume: "))
+		}
 		b, _ := json.MarshalIndent(s.Redactor.Value(run.Payload), "", "  ")
 		p.EditPayload = string(b)
+	}
+	if run.Status == out.Cancelled {
+		// Not a problem to show in red: someone chose to stop it.
+		p.Error = ""
+		p.Cancelled = s.clean(engine.Cancelled{By: run.CancelledBy}.Error())
 	}
 	if run.WorkflowHash != "" {
 		p.WorkflowHash = s.clean(run.WorkflowHash)
@@ -1051,7 +1063,7 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 	p.Steps = s.stepViews(run.Steps)
 	stopped := len(p.Steps) > 0 && p.Steps[len(p.Steps)-1].Stopped != ""
 	p.IsActive = p.Run.Status == out.Running || p.Run.Status == out.Queued
-	if p.IsActive || p.Run.Status == out.Failed || stopped {
+	if p.IsActive || p.Run.Status == out.Failed || p.Run.Status == out.Cancelled || stopped {
 		p.NotReached = s.notReached(run, p.Steps)
 	}
 	if p.IsActive {
@@ -1077,7 +1089,7 @@ func (s *server) cancelRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c, ok := s.Runner.(Canceller); ok {
-		c.Cancel(id)
+		c.Cancel(id, s.who(r).account)
 	}
 	http.Redirect(w, r, "/runs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 }

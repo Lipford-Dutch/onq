@@ -8,12 +8,13 @@ import (
 
 // Status words, exactly as the UI and --json spell them.
 const (
-	Queued  = "queued"
-	Running = "running"
-	OK      = "ok"
-	Failed  = "failed"
-	Reused  = "reused"
-	Skipped = "skipped"
+	Queued    = "queued"
+	Running   = "running"
+	OK        = "ok"
+	Failed    = "failed"
+	Reused    = "reused"
+	Skipped   = "skipped"
+	Cancelled = "cancelled"
 )
 
 // Options say where output goes and whether color is allowed there.
@@ -42,11 +43,12 @@ func (p *Printer) Writer() io.Writer { return p.w }
 
 // SGR codes for the terminal's own 16 colors: blue, green, red, dim.
 var statusCode = map[string]string{
-	Queued:  "34",
-	Running: "34",
-	OK:      "32",
-	Failed:  "31",
-	Skipped: "2",
+	Queued:    "34",
+	Running:   "34",
+	OK:        "32",
+	Failed:    "31",
+	Skipped:   "2",
+	Cancelled: "2",
 }
 
 // Status returns the status word, colored beside the word when allowed.

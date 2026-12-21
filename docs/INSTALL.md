@@ -136,9 +136,13 @@ see Secrets below and `examples/forward-webhook.yaml`.
 ### Outbound connections
 
 By default, workflows can call local services, including Ollama on loopback
-and hosts on a private LAN or Tailscale. OnQ blocks four cloud service
-addresses by default even on those networks: `169.254.169.254`, `fd00:ec2::254`,
-`100.100.100.200` and `168.63.129.16`.
+and hosts on a private LAN or Tailscale. OnQ blocks cloud metadata and
+credential services by default even on those networks: all of link-local
+(`169.254.0.0/16`, which holds `169.254.169.254` and the ECS credentials
+address `169.254.170.2`, and `fe80::/10`), `fd00:ec2::254`,
+`100.100.100.200` and `168.63.129.16`. An IPv6 address that carries an IPv4
+one, NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`), must pass every rule for
+the IPv4 address too, as if that were dialed.
 
 To restrict private access, add this to `config.yaml` and restart `onq serve`.
 This example permits the LAN except for its gateway.
@@ -152,8 +156,10 @@ network:
   deny_cidrs: [192.168.1.1/32]
 ```
 
-- `block_metadata` defaults to `true` and takes priority over every exception.
-  Setting it to `false` leaves the other rules in effect.
+- `block_metadata` defaults to `true` and takes priority over every exception,
+  `allow_cidrs` included. Setting it to `false` leaves the other rules in
+  effect; to reach a link-local device, set it to `false` and list the
+  metadata addresses in `deny_cidrs`.
 - `deny_cidrs` blocks matching addresses even if `allow_cidrs` includes them.
   Both lists accept IPv4 and IPv6 prefixes. An invalid prefix stops config loading.
 - `allow_private` defaults to `true`. With `false`, only public unicast
@@ -179,7 +185,7 @@ Like the REST API, an open loopback server also accepts direct local requests
 without a token. The Prometheus text response contains aggregate values only.
 
 - `onq_runs_total` counts runs completed by this server since startup by
-  status (`ok`, `failed`, `skipped`). Pruning history leaves these counts intact.
+  status (`ok`, `failed`, `cancelled`, `skipped`). Pruning history leaves these counts intact.
 - `onq_runs_in_progress`, `onq_workflows_loaded`, `onq_workflows_invalid`
   and `onq_poll_errors` show current counts. A workflow with an invalid edit
   can still run its last valid version and count toward both workflow gauges.
@@ -257,9 +263,11 @@ by its base64 key material. Add targets to `config.yaml` and restart serve.
     notifications:
       - url: https://example.org/onq
         secret_ref: lifecycle_key
-        events: [run.failed, run.succeeded, run.started]
+        events: [run.failed, run.succeeded, run.started, run.cancelled]
 
-Omit `events` for failures only. Each JSON POST includes `type`, `workflow`,
+Omit `events` for failures only. A run a person or a token cancels sends
+`run.cancelled`, never `run.failed`, so it pages nobody unless a target
+lists `run.cancelled`; its error says who, like `cancelled by keith`. Each JSON POST includes `type`, `workflow`,
 `run_id`, `status` and `started`. Completed runs include `finished`. Failures
 include a redacted error summary and the failed step when known. Trigger
 payloads and step inputs and outputs stay out of the message.

@@ -535,3 +535,33 @@ func TestPollKeyErrors(t *testing.T) {
 		}
 	}
 }
+
+// D7: parse_json keeps whole numbers exact, as trigger.body does.
+func TestParseJSONKeepsIntegers(t *testing.T) {
+	sc := stepScope()
+	vars := Vars{Trigger: map[string]any{"body": map[string]any{"raw": `{"id": 1234567890123456789, "f": 1.5, "big": 123456789012345678901234567890}`}}}
+	for src, want := range map[string]any{
+		`${string(parse_json(trigger.body.raw).id)}`: "1234567890123456789",
+		`${parse_json(trigger.body.raw).id}`:         int64(1234567890123456789),
+		`${parse_json(trigger.body.raw).f}`:          1.5,
+		`${parse_json(trigger.body.raw).big}`:        1.2345678901234568e+29,
+	} {
+		tmpl, _, msgs := compileString(src, sc)
+		if len(msgs) > 0 {
+			t.Fatalf("%s: %v", src, msgs)
+		}
+		got, err := Resolve(context.Background(), &steps.Node{Expr: tmpl}, vars)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %#v, %v; want %#v", src, got, err, want)
+		}
+	}
+	for _, bad := range []string{`${parse_json("{")}`, `${parse_json("1 2")}`, `${parse_json("")}`} {
+		tmpl, _, msgs := compileString(bad, sc)
+		if len(msgs) > 0 {
+			t.Fatalf("%s: %v", bad, msgs)
+		}
+		if _, err := Resolve(context.Background(), &steps.Node{Expr: tmpl}, vars); err == nil || !strings.Contains(err.Error(), "parse_json") {
+			t.Errorf("%s: error %v", bad, err)
+		}
+	}
+}

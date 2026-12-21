@@ -625,13 +625,13 @@ func (c *Context) formatRemoteRunResult(slug string, res apiRunResponse) int {
 			}
 			width = max(width, len(s.Name))
 		}
-		printSteps(p, lines, nil, width)
+		printSteps(p, lines, nil, width, statusWidth(lines))
 		dur := time.Duration(j.DurationMS) * time.Millisecond
 		fmt.Fprintf(p.Writer(), "run %s: %s in %s (onq show %d)\n", j.Workflow, p.Status(j.Status), out.Duration(dur), j.ID)
 	} else {
 		fmt.Fprintf(c.Env.Stdout, "run %d is still running: onq show %d\n", j.ID, j.ID)
 	}
-	if j.Status == out.Failed {
+	if j.Status == out.Failed || j.Status == out.Cancelled {
 		return exit.RunFailed
 	}
 	return exit.OK
@@ -782,6 +782,9 @@ func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from
 	if parsed.Runs == nil {
 		parsed.Runs = []runSummary{}
 	}
+	for i := range parsed.Runs {
+		parsed.Runs[i].CancelledBy = nil
+	}
 	if c.JSON {
 		c.writeJSON(map[string]any{"runs": parsed.Runs})
 		return exit.OK
@@ -797,12 +800,13 @@ func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from
 		return exit.OK
 	}
 	p := c.Out()
-	idw, wfw := len("RUN"), len("WORKFLOW")
+	idw, wfw, sw := len("RUN"), len("WORKFLOW"), len(out.Skipped)
 	for _, r := range parsed.Runs {
 		idw = max(idw, len(strconv.FormatInt(r.ID, 10)))
 		wfw = max(wfw, len(r.Workflow))
+		sw = max(sw, len(r.Status))
 	}
-	head := fmt.Sprintf("%-7s  %*s  %-*s  %-19s  %6s  %s", "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
+	head := fmt.Sprintf("%-*s  %*s  %-*s  %-19s  %6s  %s", sw, "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
 	fmt.Fprintln(p.Writer(), head)
 	for _, r := range parsed.Runs {
 		took := ""
@@ -820,7 +824,7 @@ func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from
 		if r.RerunOf != nil && *r.RerunOf != 0 {
 			trigger += fmt.Sprintf(", rerun of %d", *r.RerunOf)
 		}
-		pad := strings.Repeat(" ", max(len("skipped")-len(r.Status), 0))
+		pad := strings.Repeat(" ", max(sw-len(r.Status), 0))
 		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, r.Workflow, started, took, trigger)
 	}
 	return exit.OK
@@ -839,13 +843,23 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 	if d.Steps == nil {
 		d.Steps = []attemptJSON{}
 	}
+	if d.Status == out.Cancelled && len(d.CancelledBy) == 0 {
+		d.CancelledBy = json.RawMessage("null")
+	}
 	if c.JSON {
 		c.writeJSON(d)
 		return exit.OK
 	}
 	p := c.Out()
 	w := p.Writer()
-	fmt.Fprintf(w, "run %d  %s  %s\n", d.ID, d.Workflow, p.Status(d.Status))
+	by := ""
+	if d.Status == out.Cancelled && len(d.CancelledBy) > 0 {
+		var who string
+		if json.Unmarshal(d.CancelledBy, &who) == nil && who != "" {
+			by = " by " + who
+		}
+	}
+	fmt.Fprintf(w, "run %d  %s  %s%s\n", d.ID, d.Workflow, p.Status(d.Status), by)
 	trigger := d.Trigger
 	if d.FiredBy != "" {
 		trigger += ", by " + d.FiredBy
@@ -869,7 +883,7 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 	if d.DurationMS != nil {
 		fmt.Fprintf(w, "took     %s\n", out.Duration(time.Duration(*d.DurationMS)*time.Millisecond))
 	}
-	if d.Error != "" {
+	if d.Error != "" && d.Status != out.Cancelled {
 		fmt.Fprintf(w, "error    %s\n", oneLine(d.Error))
 	}
 	fmt.Fprintf(w, "payload  %s\n", brief(d.Payload))
@@ -877,12 +891,10 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 		fmt.Fprintln(w)
 	}
 	width := 0
-	for _, a := range d.Steps {
+	lines := make([]stepLine, len(d.Steps))
+	for i, a := range d.Steps {
 		width = max(width, len(a.Name))
-	}
-	indent := strings.Repeat(" ", len("skipped")+2)
-	for _, a := range d.Steps {
-		line := stepLine{
+		lines[i] = stepLine{
 			name:     a.Name,
 			status:   a.Status,
 			attempt:  a.Attempt,
@@ -891,9 +903,13 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 			err:      a.Error,
 		}
 		if m, ok := a.Output.(map[string]any); ok && a.Stopped {
-			line.stopped = fmt.Sprint(m["reason"])
+			lines[i].stopped = fmt.Sprint(m["reason"])
 		}
-		printSteps(p, []stepLine{line}, nil, width)
+	}
+	sw := statusWidth(lines)
+	indent := strings.Repeat(" ", sw+2)
+	for i, a := range d.Steps {
+		printSteps(p, lines[i:i+1], nil, width, sw)
 		if a.Input != nil {
 			fmt.Fprintf(w, "%sinput   %s\n", indent, brief(a.Input))
 		}
