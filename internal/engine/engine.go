@@ -345,7 +345,7 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 	}
 	sr := StepResult{Name: st.Name, Kind: st.Kind, Started: clock.Now()}
 	finish := func(status string, err error) StepResult {
-		status, err = cancelled(ctx, status, err)
+		status, err = asCancel(ctx, status, err)
 		sr.Status = status
 		if err != nil {
 			sr.Error = err.Error()
@@ -456,9 +456,9 @@ func (p *forEachPrior) reuse(items []any) []any {
 	return p.results
 }
 
-// cancelled turns a failure into a cancel when a person or a token
+// asCancel turns a failure into a cancel when a person or a token
 // stopped the run.
-func cancelled(ctx context.Context, status string, err error) (string, error) {
+func asCancel(ctx context.Context, status string, err error) (string, error) {
 	if status == out.Failed {
 		if c, ok := CancelCause(ctx); ok {
 			return out.Cancelled, c
@@ -485,7 +485,7 @@ func runForEachStep(
 	emit func(StepResult),
 ) StepResult {
 	finish := func(status string, err error) StepResult {
-		status, err = cancelled(ctx, status, err)
+		status, err = asCancel(ctx, status, err)
 		sr.Status = status
 		if err != nil {
 			sr.Error = err.Error()
