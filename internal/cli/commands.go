@@ -40,7 +40,7 @@ var specs = []spec{
 	{"agents", "agents list [--json]", "list the agents agent steps may ask", modeRemote},
 	{"healthcheck", "healthcheck [--listen <addr> | --url <server-url>]", "ask a running serve on this machine whether it is healthy", modeRemote},
 	{"version", "version", "print the version", modeIndifferent},
-	{"help", "help", "print this text", modeIndifferent},
+	{"help", "help [<command>]", "print this text, or one command's usage", modeIndifferent},
 }
 
 func commandSpec(name string) (spec, bool) {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 
@@ -9,9 +10,12 @@ import (
 
 func init() { Register("help", runHelp) }
 
-// runHelp prints the usage text.
+// runHelp prints the usage text, or with a command name that command's.
 func runHelp(c *Context) int {
 	w := c.Env.Stdout
+	if len(c.Args) > 0 && !strings.HasPrefix(c.Args[0], "-") {
+		return commandHelp(c, c.Args[0])
+	}
 	fmt.Fprintln(w, "OnQ: self-hosted workflow automation. When this happens, do that.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Usage: onq [--data <dir>] [--json] <command> [arguments]")
@@ -53,4 +57,31 @@ func exitCodes() string {
 		parts[i] = fmt.Sprintf("%d %s", c.n, c.what)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// commandHelp prints one command's usage line, its summary and its flags.
+func commandHelp(c *Context, name string) int {
+	sp, ok := commandSpec(name)
+	if !ok {
+		c.writeCLIError(0, "USAGE", fmt.Sprintf("unknown command %q; run \"onq help\" for the commands", name))
+		return exit.Usage
+	}
+	w := c.Env.Stdout
+	fmt.Fprintf(w, "Usage: onq %s\n\n%s\n", sp.usage, sp.summary)
+	if name == "help" || name == "version" {
+		return exit.OK
+	}
+	// The command's own --help lists its flags; drop its first line.
+	var flags bytes.Buffer
+	env := c.Env
+	env.Stdout, env.Stderr = &flags, &flags
+	Run([]string{name, "--help"}, env)
+	text := flags.String()
+	if i := strings.IndexByte(text, '\n'); i >= 0 && strings.HasPrefix(text, "Usage of ") {
+		text = text[i+1:]
+	}
+	if strings.TrimSpace(text) != "" {
+		fmt.Fprintf(w, "\nFlags:\n%s", text)
+	}
+	return exit.OK
 }

@@ -35,3 +35,17 @@ func TestSecretsSetRefusedCreatesNothing(t *testing.T) {
 		}
 	}
 }
+
+// `onq help <command>` prints that command's usage, not the general help.
+func TestHelpCommand(t *testing.T) {
+	code, stdout, _ := run(t, nil, false, "help", "tokens")
+	if code != exit.OK || !strings.HasPrefix(stdout, "Usage: onq tokens create|list|revoke") || !strings.Contains(stdout, "-scopes") {
+		t.Errorf("help tokens: exit %d\n%s", code, stdout)
+	}
+	if strings.Contains(stdout, "Commands:") {
+		t.Errorf("help tokens printed the general help:\n%s", stdout)
+	}
+	if code, _, stderr := run(t, nil, false, "help", "nope"); code != exit.Usage || !strings.Contains(stderr, `unknown command "nope"`) {
+		t.Errorf("help nope: exit %d %s", code, stderr)
+	}
+}
