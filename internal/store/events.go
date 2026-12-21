@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -116,10 +118,9 @@ type EventFilter struct {
 // one more, so a caller can tell whether there are more.
 const MaxEventsPage = 500
 
-// ListEvents returns events with seq > f.After in ascending seq order.
-func (d *DB) ListEvents(f EventFilter) ([]Event, error) {
-	q := `SELECT seq, type, workflow, run_id, created_at, data FROM events WHERE seq > ?`
-	args := []any{f.After}
+// eventWhere is the WHERE clause of f, without its cursor.
+func eventWhere(f EventFilter) (string, []any) {
+	q, args := ` WHERE 1 = 1`, []any{}
 	if f.Workflow != "" {
 		q += ` AND workflow = ?`
 		args = append(args, f.Workflow)
@@ -130,6 +131,26 @@ func (d *DB) ListEvents(f EventFilter) ([]Event, error) {
 			args = append(args, w)
 		}
 	}
+	return q, args
+}
+
+// TailCursor is the cursor that the newest n events f selects follow: a
+// page after it holds them. It is 0 when f selects n events or fewer.
+func (d *DB) TailCursor(f EventFilter, n int) (int64, error) {
+	where, args := eventWhere(f)
+	var seq int64
+	err := d.db.QueryRow(`SELECT seq FROM events`+where+` ORDER BY seq DESC LIMIT 1 OFFSET ?`, append(args, n)...).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return seq, err
+}
+
+// ListEvents returns events with seq > f.After in ascending seq order.
+func (d *DB) ListEvents(f EventFilter) ([]Event, error) {
+	where, args := eventWhere(f)
+	q := `SELECT seq, type, workflow, run_id, created_at, data FROM events` + where + ` AND seq > ?`
+	args = append(args, f.After)
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 100

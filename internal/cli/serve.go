@@ -158,6 +158,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	})
 	servedBackend.SetMCP(m)
 	servedBackend.SetAgents(cfg.Agents)
+	servedBackend.SetDocsURL(cfg.Docs())
 	if cfg.GitCommitOnSave {
 		servedBackend.Files().EnableGit(c.Env.Stderr)
 		if warn := servedBackend.Files().GitSecretsWarning(context.Background()); warn != "" {
@@ -191,6 +192,7 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	})
 	apiHandler := api.New(api.Options{
 		Version:      c.Env.Version,
+		DocsURL:      cfg.Docs(),
 		DB:           db,
 		Service:      svc,
 		Files:        servedBackend.Files(),

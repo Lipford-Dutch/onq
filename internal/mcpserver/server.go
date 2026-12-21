@@ -15,7 +15,9 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
@@ -39,7 +41,8 @@ type Backend interface {
 	Files() *wfiles.Store
 	ListWorkflows(ctx context.Context) ([]WorkflowSummary, error)
 	AfterChange()
-	RunWorkflow(ctx context.Context, slug string, payload any, rerunOf int64) (RunResult, error)
+	RunWorkflow(ctx context.Context, slug string, payload any, rerun *Rerun) (RunResult, error)
+	DryRun(ctx context.Context, slug string, payload any) (*engine.DryRunResult, error)
 	ListRuns(f store.Filter) ([]store.Run, error)
 	GetRun(id int64) (*store.Run, error)
 	Redactor() (*secrets.Redactor, error)
@@ -51,6 +54,7 @@ type Backend interface {
 	ListMCPTools(ctx context.Context, server string) ([]mcp.Tool, error)
 	Agents() (map[string]config.Agent, error)
 	Health(version string) HealthInfo
+	DocsURL() string
 }
 
 // WorkflowSummary matches `onq list --json`.
@@ -110,6 +114,7 @@ type AttemptSummary struct {
 type RunDetail struct {
 	RunSummary
 	WorkflowYAML string           `json:"workflow_yaml,omitempty"`
+	CancelledBy  any              `json:"cancelled_by,omitempty"` // a cancelled run only: who, or null when nobody is known
 	Payload      any              `json:"payload,omitempty"`
 	Steps        []AttemptSummary `json:"steps"`
 }
@@ -136,7 +141,7 @@ type readWorkflowOutput struct {
 type validateWorkflowInput struct {
 	Slug   string `json:"slug,omitempty" jsonschema:"Optional workflow slug used in error messages (without .yaml)"`
 	Text   string `json:"text" jsonschema:"Workflow YAML text to validate"`
-	Online bool   `json:"online,omitempty" jsonschema:"When true, also check MCP server tools and argument schemas online"`
+	Online bool   `json:"online,omitempty" jsonschema:"When true, also check MCP server tools and argument schemas online; this starts the servers and needs the run scope"`
 }
 
 type validateWorkflowOutput struct {
@@ -153,9 +158,10 @@ type writeWorkflowInput struct {
 }
 
 type writeWorkflowOutput struct {
-	Slug string `json:"slug"`
-	File string `json:"file"`
-	Hash string `json:"hash"`
+	Slug string            `json:"slug"`
+	File string            `json:"file"`
+	Hash string            `json:"hash"`
+	Git  *wfiles.GitResult `json:"git,omitempty" jsonschema:"What git_commit_on_save did (committed with hash, skipped or failed with reason); absent when it is off"`
 }
 
 type deleteWorkflowInput struct {
@@ -163,8 +169,9 @@ type deleteWorkflowInput struct {
 }
 
 type deleteWorkflowOutput struct {
-	Slug    string `json:"slug"`
-	Deleted bool   `json:"deleted"`
+	Slug    string            `json:"slug"`
+	Deleted bool              `json:"deleted"`
+	Git     *wfiles.GitResult `json:"git,omitempty" jsonschema:"What git_commit_on_save did; absent when it is off"`
 }
 
 type toggleWorkflowInput struct {
@@ -172,9 +179,10 @@ type toggleWorkflowInput struct {
 }
 
 type toggleWorkflowOutput struct {
-	Slug    string `json:"slug"`
-	Enabled bool   `json:"enabled"`
-	Hash    string `json:"hash"`
+	Slug    string            `json:"slug"`
+	Enabled bool              `json:"enabled"`
+	Hash    string            `json:"hash"`
+	Git     *wfiles.GitResult `json:"git,omitempty" jsonschema:"What git_commit_on_save did; absent when it is off"`
 }
 
 type runWorkflowInput struct {
@@ -185,9 +193,14 @@ type runWorkflowInput struct {
 	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key (24h TTL) to prevent duplicate runs"`
 }
 
+type dryRunInput struct {
+	Slug    string `json:"slug" jsonschema:"Workflow slug (file name without .yaml)"`
+	Payload any    `json:"payload,omitempty" jsonschema:"Optional JSON trigger payload (defaults to {})"`
+}
+
 type listRunsInput struct {
 	Workflow string `json:"workflow,omitempty" jsonschema:"Filter by workflow slug"`
-	Status   string `json:"status,omitempty" jsonschema:"Filter by status: queued, running, ok, failed or skipped"`
+	Status   string `json:"status,omitempty" jsonschema:"Filter by status: queued, running, ok, failed, skipped or cancelled"`
 	FiredBy  string `json:"fired_by,omitempty" jsonschema:"Filter by who fired the run (e.g. token:name or account name)"`
 	Before   int64  `json:"before,omitempty" jsonschema:"Only return runs with id less than this"`
 	Cursor   string `json:"cursor,omitempty" jsonschema:"Pagination cursor from previous list_runs response"`
@@ -207,6 +220,9 @@ type readRunInput struct {
 
 type rerunInput struct {
 	ID             int64  `json:"id" jsonschema:"Run ID to rerun"`
+	FromStep       string `json:"from_step,omitempty" jsonschema:"Step to start at, reusing the stored outputs of the steps before it (default: the step that failed or was cancelled)"`
+	All            bool   `json:"all,omitempty" jsonschema:"When true, run every step again (not with from_step)"`
+	Payload        any    `json:"payload,omitempty" jsonschema:"Optional JSON payload to use instead of the run's stored (redacted) payload"`
 	Wait           bool   `json:"wait,omitempty" jsonschema:"When true, wait for the rerun to complete"`
 	WaitTimeoutMS  int    `json:"wait_timeout_ms,omitempty" jsonschema:"Maximum wait time in milliseconds when wait=true"`
 	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key (24h TTL)"`
@@ -297,6 +313,15 @@ func checkAccess(ctx context.Context, need tokens.Scope, slug string) error {
 	return nil
 }
 
+// checkOnline refuses a token without the scope that starts configured MCP
+// servers, saying why, in REST's words.
+func checkOnline(ctx context.Context, why string) error {
+	if p := principalFor(ctx); !p.HasScope(api.OnlineScope) {
+		return codedError("FORBIDDEN", api.LacksScope(p, api.OnlineScope, why))
+	}
+	return nil
+}
+
 // checkWorkflow is checkAccess for a tool or resource that names one
 // workflow: a workflow outside the token's list is not found, in the words
 // used for one that does not exist; a missing scope is still forbidden.
@@ -316,7 +341,7 @@ func codedError(code, msg string) error {
 
 func boolPtr(v bool) *bool { return &v }
 
-// NewServer constructs an MCP server wired to b with all 18 OnQ tools,
+// NewServer constructs an MCP server wired to b with all 19 OnQ tools,
 // 5 resources/templates, and 2 prompts registered.
 func NewServer(b Backend, version string) *sdk.Server {
 	if version == "" {
@@ -394,6 +419,11 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err := checkWorkflow(ctx, tokens.ScopeRead, in.Slug); err != nil {
 			return nil, validateWorkflowOutput{}, err
 		}
+		if in.Online {
+			if err := checkOnline(ctx, api.WhyOnlineNeedRun); err != nil {
+				return nil, validateWorkflowOutput{}, err
+			}
+		}
 		v, err := b.Files().ValidateOnline(ctx, in.Slug, in.Text, in.Online)
 		if err != nil {
 			return nil, validateWorkflowOutput{}, err
@@ -418,12 +448,15 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err := checkWorkflow(ctx, tokens.ScopeEdit, in.Slug); err != nil {
 			return nil, writeWorkflowOutput{}, err
 		}
+		if msg := api.RunTriggerOutside(principalFor(ctx), in.Text); msg != "" {
+			return nil, writeWorkflowOutput{}, codedError("FORBIDDEN", msg)
+		}
 		f, err := b.Files().Save(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug, in.Text, in.ExpectedHash)
 		if err != nil {
 			return nil, writeWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
 		b.AfterChange()
-		return nil, writeWorkflowOutput{Slug: f.Slug, File: f.File, Hash: f.Hash}, nil
+		return nil, writeWorkflowOutput{Slug: f.Slug, File: f.File, Hash: f.Hash, Git: api.GitOutcome(f.Git)}, nil
 	})
 
 	// 5. delete_workflow
@@ -435,11 +468,12 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err := checkWorkflow(ctx, tokens.ScopeEdit, in.Slug); err != nil {
 			return nil, deleteWorkflowOutput{}, err
 		}
-		if err := b.Files().DeleteContext(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug); err != nil {
+		g, err := b.Files().DeleteResult(wfiles.WithActor(ctx, principalFor(ctx).FiredBy()), in.Slug)
+		if err != nil {
 			return nil, deleteWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
 		b.AfterChange()
-		return nil, deleteWorkflowOutput{Slug: in.Slug, Deleted: true}, nil
+		return nil, deleteWorkflowOutput{Slug: in.Slug, Deleted: true, Git: api.GitOutcome(g)}, nil
 	})
 
 	// 6. run_workflow
@@ -455,10 +489,10 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, RunResult{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
 		}
-		scope := "mcp:run:" + in.Slug
+		scope := api.IdempotencyScope("mcp:run:"+in.Slug, principalFor(ctx))
 		fp := store.Fingerprint(scope, map[string]any{"payload": payload})
 		res, err := idempotentRun(ctx, b, scope, in.IdempotencyKey, fp, RunResult{Workflow: in.Slug}, in.Wait, in.WaitTimeoutMS, func() (RunResult, error) {
-			res, err := b.RunWorkflow(ctx, in.Slug, payload, 0)
+			res, err := b.RunWorkflow(ctx, in.Slug, payload, nil)
 			if err != nil {
 				return RunResult{}, friendlyRunError(in.Slug, err)
 			}
@@ -477,7 +511,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, listRunsOutput{}, err
 		}
 		if in.Status != "" && !validStatus(in.Status) {
-			return nil, listRunsOutput{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("unknown status %q; use queued, running, ok, failed or skipped", in.Status))
+			return nil, listRunsOutput{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("unknown status %q; use queued, running, ok, failed, skipped or cancelled", in.Status))
 		}
 		before := in.Before
 		if before == 0 && in.Cursor != "" {
@@ -558,7 +592,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 	// 9. rerun
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "rerun",
-		Description: "Start a new run of a past run's workflow using its stored (redacted) payload.",
+		Description: "Re-run a past run, as REST and `onq rerun` do: by default it resumes from the step that failed or was cancelled and reuses the stored outputs of the steps before it; from_step starts at another step, all runs every step. It refuses, with the reason, when a reused output was redacted or cut or the steps changed.",
 		Annotations: executing,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in rerunInput) (*sdk.CallToolResult, RunResult, error) {
 		if err := checkAccess(ctx, tokens.ScopeRun, ""); err != nil {
@@ -574,10 +608,19 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, RunResult{}, err
 		}
-		scope := fmt.Sprintf("mcp:rerun:%d", in.ID)
-		fp := store.Fingerprint(scope, map[string]any{"id": in.ID})
+		if in.All && in.FromStep != "" {
+			return nil, RunResult{}, codedError("INVALID_ARGUMENT", api.ErrRerunOptions.Error())
+		}
+		payload := old.Payload
+		if in.Payload != nil {
+			if payload, err = decodePayload(in.Payload); err != nil {
+				return nil, RunResult{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
+			}
+		}
+		scope := api.IdempotencyScope(fmt.Sprintf("mcp:rerun:%d", in.ID), principalFor(ctx))
+		fp := store.Fingerprint(scope, map[string]any{"id": in.ID, "from_step": in.FromStep, "all": in.All, "payload": in.Payload})
 		res, err := idempotentRun(ctx, b, scope, in.IdempotencyKey, fp, RunResult{Workflow: old.Workflow, RerunOf: &old.ID}, in.Wait, in.WaitTimeoutMS, func() (RunResult, error) {
-			res, err := b.RunWorkflow(ctx, old.Workflow, old.Payload, old.ID)
+			res, err := b.RunWorkflow(ctx, old.Workflow, payload, &Rerun{Old: old, From: in.FromStep, All: in.All})
 			if err != nil {
 				return RunResult{}, friendlyRunError(old.Workflow, err)
 			}
@@ -604,7 +647,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
 		b.AfterChange()
-		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: false, Hash: saved.Hash}, nil
+		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: false, Hash: saved.Hash, Git: api.GitOutcome(saved.Git)}, nil
 	})
 
 	// 11. resume_workflow
@@ -625,7 +668,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, toggleWorkflowOutput{}, friendlyFileError(in.Slug, err)
 		}
 		b.AfterChange()
-		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: true, Hash: saved.Hash}, nil
+		return nil, toggleWorkflowOutput{Slug: saved.Slug, Enabled: true, Hash: saved.Hash, Git: api.GitOutcome(saved.Git)}, nil
 	})
 
 	// 12. cancel_run
@@ -756,10 +799,10 @@ func NewServer(b Backend, version string) *sdk.Server {
 	// 16. list_mcp_tools
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "list_mcp_tools",
-		Description: "List tools and input schemas exposed by a configured MCP server.",
+		Description: "List tools and input schemas exposed by a configured MCP server. It starts the server, so it needs the run scope.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in listMCPToolsInput) (*sdk.CallToolResult, listMCPToolsOutput, error) {
-		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
+		if err := checkOnline(ctx, api.WhyToolsNeedRun); err != nil {
 			return nil, listMCPToolsOutput{}, err
 		}
 		if strings.TrimSpace(in.Server) == "" {
@@ -835,6 +878,26 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, HealthInfo{}, err
 		}
 		return nil, b.Health(version), nil
+	})
+
+	// 19. dry_run_workflow
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "dry_run_workflow",
+		Description: "Preview a run of a workflow without running it: which steps would run, their resolved inputs (secrets redacted) and the if conditions, as REST POST /api/v1/workflows/{slug}/dry-run answers. Nothing is sent and no run is recorded.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in dryRunInput) (*sdk.CallToolResult, *engine.DryRunResult, error) {
+		if err := checkWorkflow(ctx, tokens.ScopeRead, in.Slug); err != nil {
+			return nil, nil, err
+		}
+		payload, err := decodePayload(in.Payload)
+		if err != nil {
+			return nil, nil, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
+		}
+		res, err := b.DryRun(ctx, in.Slug, payload)
+		if err != nil {
+			return nil, nil, friendlyFileError(in.Slug, err)
+		}
+		return nil, res, nil
 	})
 
 	registerResources(s, b, version)
@@ -936,21 +999,13 @@ func registerResources(s *sdk.Server, b Backend, version string) {
 	s.AddResource(&sdk.Resource{
 		URI:         "onq://format",
 		Name:        "format",
-		Description: "OnQ workflow YAML format and CEL expression quick reference",
+		Description: "The OnQ workflow format: every trigger, step kind and key, expressions and run statuses, with a link to the full format",
 		MIMEType:    "text/markdown",
 	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
 		if err := checkAccess(ctx, tokens.ScopeRead, ""); err != nil {
 			return nil, err
 		}
-		text := `# OnQ Workflow Format Quick Reference
-
-A workflow is a YAML file in ` + "`<data>/workflows/<slug>.yaml`" + `.
-
-- Top-level keys: ` + "`name`" + `, ` + "`enabled`" + ` (default true), ` + "`overlap`" + ` (skip|queue|allow), ` + "`on`" + `, ` + "`steps`" + `, ` + "`on_failure`" + `.
-- Triggers (` + "`on:`" + `): ` + "`schedule`" + ` (` + "`cron`" + `, ` + "`tz`" + `), ` + "`webhook`" + ` (` + "`path`" + `, ` + "`secret`" + `, ` + "`verify`" + `), ` + "`poll`" + ` (` + "`every`" + `, ` + "`url`" + `, ` + "`items`" + `, ` + "`key`" + `), ` + "`run`" + ` (` + "`status`" + `, ` + "`workflows`" + `).
-- Step kinds: ` + "`http`" + `, ` + "`command`" + `, ` + "`mcp`" + ` (` + "`server`" + `, ` + "`tool`" + `, ` + "`arguments`" + `, ` + "`allow_failure`" + `), ` + "`agent`" + ` (` + "`use`" + `, ` + "`prompt`" + `, ` + "`system`" + `, ` + "`input`" + `, ` + "`json`" + `, ` + "`schema`" + `, ` + "`model`" + `, ` + "`temperature`" + `, ` + "`max_tokens`" + `), ` + "`stop`" + `.
-- Expressions: ` + "`${trigger.body.field}`" + `, ` + "`${steps.<name>.<field>}`" + `, ` + "`${secrets.<name>}`" + `, ` + "`${run.id}`" + `, ` + "`parse_json()`" + `, ` + "`to_json()`" + `, ` + "`now()`" + `.
-`
+		text := "# OnQ workflow format\n\n" + api.FormatGuide(b.DocsURL())
 		return &sdk.ReadResourceResult{
 			Contents: []*sdk.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: text}},
 		}, nil
@@ -1038,6 +1093,9 @@ func registerPrompts(s *sdk.Server, b Backend) {
 			return nil, err
 		}
 		runID := req.Params.Arguments["run_id"]
+		if id, err := strconv.ParseInt(runID, 10, 64); err != nil || id <= 0 {
+			return nil, codedError("INVALID_ARGUMENT", fmt.Sprintf("run_id %q is not a run id; give the number of a run, as list_runs lists them", runID))
+		}
 		msg := fmt.Sprintf("Debug failed OnQ run #%s. Call read_run(id=%s) and read_workflow on its workflow slug, identify the failing step and root cause, and propose a validated YAML fix using validate_workflow.", runID, runID)
 		return &sdk.GetPromptResult{
 			Description: "Failed run debugging instructions",
@@ -1139,7 +1197,7 @@ func decodePayload(v any) (any, error) {
 
 func validStatus(s string) bool {
 	switch s {
-	case out.Queued, out.Running, out.OK, out.Failed, out.Skipped:
+	case out.Queued, out.Running, out.OK, out.Failed, out.Skipped, out.Cancelled:
 		return true
 	}
 	return false
@@ -1181,6 +1239,12 @@ func detailRun(run *store.Run, red *secrets.Redactor, includeIO bool) RunDetail 
 		RunSummary:   summarizeRun(*run, red),
 		WorkflowYAML: wfYAML,
 		Steps:        make([]AttemptSummary, 0, len(run.Steps)),
+	}
+	if run.Status == out.Cancelled {
+		d.CancelledBy = json.RawMessage("null")
+		if run.CancelledBy != "" {
+			d.CancelledBy = run.CancelledBy
+		}
 	}
 	if includeIO {
 		payload := run.Payload
@@ -1235,6 +1299,10 @@ func friendlyFileError(slug string, err error) error {
 func friendlyRunError(slug string, err error) error {
 	if errors.Is(err, triggers.ErrStopping) {
 		return codedError("UNAVAILABLE", "onq is stopping, so the run was not started")
+	}
+	var resume *api.ResumeError
+	if errors.As(err, &resume) {
+		return codedError("VALIDATION_FAILED", resume.Msg)
 	}
 	return friendlyFileError(slug, err)
 }

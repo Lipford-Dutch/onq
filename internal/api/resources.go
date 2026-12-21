@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
@@ -292,7 +293,10 @@ func (h *Handler) handleSkillMD(w http.ResponseWriter, _ *http.Request, p tokens
 	b.WriteString("- MCP Streamable HTTP: `POST /mcp`\n")
 	b.WriteString("- Event stream (pull or SSE): `GET /api/v1/events?after=<seq>`\n\n")
 
-	b.WriteString("## Workflows on This Instance\n")
+	b.WriteString("## Your Token\n")
+	writeTokenLimits(&b, p)
+
+	b.WriteString("\n## Workflows on This Instance\n")
 	loaded := h.opts.Service.Loaded()
 	wfCount := 0
 	for _, l := range loaded {
@@ -361,13 +365,32 @@ func (h *Handler) handleSkillMD(w http.ResponseWriter, _ *http.Request, p tokens
 		}
 	}
 
-	b.WriteString("\n## Workflow YAML & CEL Quick Reference\n")
-	b.WriteString("- Triggers (`on:`): `schedule` (`cron`, `tz`), `webhook` (`path`, `secret`, `verify`), `poll` (`every`, `url`, `items`, `key`), `run` (`status`, `workflows`).\n")
-	b.WriteString("- Step kinds: `http` (`url`, `method`, `headers`, `query`, one optional body from `json`, `form`, `raw_body`, `multipart`), `command`, `mcp` (`server`, `tool`, `arguments`, `allow_failure`), `agent` (`use`, `prompt`, `system`, `input`, `json`, `schema`, `model`, `temperature`, `max_tokens`), `stop`.\n")
-	b.WriteString("- Expressions: `${trigger.body.field}`, `${steps.<name>.<field>}`, `${secrets.<name>}`, `${run.id}`, `parse_json()`, `to_json()`, `now()`, CEL string functions.\n")
-	b.WriteString("- Always validate via `POST /api/v1/workflows/validate` before saving.\n")
+	b.WriteString("\n## Workflow Format\n\n")
+	b.WriteString(FormatGuide(h.docsURL()))
 
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(b.String()))
+}
+
+func (h *Handler) docsURL() string {
+	if h.opts.DocsURL == "" {
+		return config.DefaultDocsURL
+	}
+	return h.opts.DocsURL
+}
+
+// writeTokenLimits says what p may do, and what a workflow list limits.
+func writeTokenLimits(b *strings.Builder, p tokens.Principal) {
+	scopes := make([]string, len(p.Scopes))
+	for i, s := range p.Scopes {
+		scopes[i] = string(s)
+	}
+	fmt.Fprintf(b, "- Scopes: %s. `read` reads and validates; `run` also runs, reruns and cancels, and starts configured MCP servers (`GET /api/v1/mcp-servers/{name}/tools`, validating with `online: true`); `edit` also writes, deletes, pauses and resumes workflows; `admin` also manages tokens.\n", code(scopes))
+	list := p.WorkflowFilter()
+	if list == nil {
+		b.WriteString("- Workflows: all.\n")
+		return
+	}
+	fmt.Fprintf(b, "- Workflows: only %s. Any other workflow, and its runs, answers 404 as if it did not exist; lists and the event stream leave them out (events of no workflow stay). Creating a workflow outside the list is refused (403), and so is writing an `on.run` trigger that watches a workflow outside it, or every workflow.\n", code(list))
 }

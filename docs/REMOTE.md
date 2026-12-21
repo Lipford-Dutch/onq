@@ -81,7 +81,7 @@ Pass `--data <dir>` to override `ONQ_URL` and run locally.
 | `pause`, `resume` | Local or remote | Toggles `enabled` on the workflow |
 | `tokens create\|list\|revoke` | Local or remote | Remote requires `admin` scope |
 | `secrets list` | Local or remote | Names only; values are never returned |
-| `mcp list`, `agents list` | Local or remote | Configured servers, tools and agents |
+| `mcp list`, `agents list` | Local or remote | Configured servers, tools and agents; a server's tools need `run` remotely |
 | `push`, `pull`, `cancel` | Remote only | Require `--url`, `ONQ_URL`, `--profile`, or `default_profile` |
 | `healthcheck` | Local or remote | Follows the target rule above (`--listen` forces local) |
 | `secrets set`, `secrets rm` | Local only | Refused with exit 2 under `--url`/`--profile`/`ONQ_URL` |
@@ -185,8 +185,8 @@ Read access comes with every scope (`run`, `edit` and `admin` all include
 
 | Scope | Allowed operations |
 |---|---|
-| `read` | `list`, `validate`, `runs`, `show`, `logs`, `pull`, `secrets list`, `mcp list`, `agents list`, `run --dry-run` |
-| `run` | Everything in `read`, plus `run`, `rerun`, `cancel` |
+| `read` | `list`, `validate`, `runs`, `show`, `logs`, `pull`, `secrets list`, `mcp list` (servers only), `agents list`, `run --dry-run` |
+| `run` | Everything in `read`, plus `run`, `rerun`, `cancel`, `mcp list <server>` and `validate --online` (both start the configured MCP servers) |
 | `edit` | Everything in `read`, plus `push`, `pause`, `resume`, creating/editing/deleting workflows |
 | `admin` | Everything above, plus `tokens create`, `tokens list`, `tokens revoke` |
 

@@ -32,6 +32,7 @@ const TriggerAPI = "api"
 // Options wires the REST API to serve's live components.
 type Options struct {
 	Version      string
+	DocsURL      string // where the full docs are; empty: config.DefaultDocsURL
 	DB           *store.DB
 	Service      *triggers.Service
 	Files        *wfiles.Store
@@ -87,42 +88,63 @@ func New(opts Options) *Handler {
 	return h
 }
 
+// route is one /api/v1 route: its pattern, the least scope it needs ("" for
+// none: no token is asked for), and its handler. openapi.json documents
+// every route, with its scope as x-onq-scope (TestOpenAPIMatchesRoutes).
+type route struct {
+	pattern string
+	scope   tokens.Scope
+	handle  func(http.ResponseWriter, *http.Request, tokens.Principal)
+}
+
+// whyScope says, for a route whose scope is not plain from what it does,
+// why it needs it, in the 403 a weaker token gets.
+var whyScope = map[string]string{
+	"GET /api/v1/mcp-servers/{name}/tools": WhyToolsNeedRun,
+}
+
+func (h *Handler) routes() []route {
+	return []route{
+		{"GET /api/v1/openapi.json", "", func(w http.ResponseWriter, r *http.Request, _ tokens.Principal) { h.handleOpenAPI(w, r) }},
+		{"GET /api/v1/health", tokens.ScopeRead, h.handleHealth},
+		{"GET /api/v1/skill.md", tokens.ScopeRead, h.handleSkillMD},
+		{"GET /api/v1/workflows", tokens.ScopeRead, h.handleListWorkflows},
+		{"POST /api/v1/workflows", tokens.ScopeEdit, h.handleCreateWorkflow},
+		{"POST /api/v1/workflows/validate", tokens.ScopeRead, h.handleValidateWorkflow},
+		{"GET /api/v1/workflows/{slug}", tokens.ScopeRead, h.handleGetWorkflow},
+		{"PUT /api/v1/workflows/{slug}", tokens.ScopeEdit, h.handlePutWorkflow},
+		{"DELETE /api/v1/workflows/{slug}", tokens.ScopeEdit, h.handleDeleteWorkflow},
+		{"POST /api/v1/workflows/{slug}/validate", tokens.ScopeRead, h.handleValidateWorkflow},
+		{"POST /api/v1/workflows/{slug}/dry-run", tokens.ScopeRead, h.handleDryRunWorkflow},
+		{"POST /api/v1/workflows/{slug}/run", tokens.ScopeRun, h.handleRunWorkflow},
+		{"POST /api/v1/workflows/{slug}/runs", tokens.ScopeRun, h.handleRunWorkflow},
+		{"POST /api/v1/workflows/{slug}/pause", tokens.ScopeEdit, h.handlePauseWorkflow},
+		{"POST /api/v1/workflows/{slug}/resume", tokens.ScopeEdit, h.handleResumeWorkflow},
+		{"GET /api/v1/runs", tokens.ScopeRead, h.handleListRuns},
+		{"GET /api/v1/runs/{id}", tokens.ScopeRead, h.handleGetRun},
+		{"POST /api/v1/runs/{id}/rerun", tokens.ScopeRun, h.handleRerun},
+		{"POST /api/v1/runs/{id}/cancel", tokens.ScopeRun, h.handleCancelRun},
+		{"GET /api/v1/events", tokens.ScopeRead, h.handleEvents},
+		{"GET /api/v1/secrets", tokens.ScopeRead, h.handleListSecrets},
+		{"GET /api/v1/mcp-servers", tokens.ScopeRead, h.handleListMCPServers},
+		{"GET /api/v1/mcp-servers/{name}/tools", OnlineScope, h.handleListMCPTools}, // it starts the server
+		{"GET /api/v1/agents", tokens.ScopeRead, h.handleListAgents},
+		{"GET /api/v1/tokens", tokens.ScopeAdmin, h.handleListTokens},
+		{"POST /api/v1/tokens", tokens.ScopeAdmin, h.handleCreateToken},
+		{"DELETE /api/v1/tokens/{id}", tokens.ScopeAdmin, h.handleRevokeToken},
+	}
+}
+
 func (h *Handler) registerRoutes() {
-	// OpenAPI spec is static, zero-PII, and safe to read without auth (or with any token).
-	h.mux.HandleFunc("GET /api/v1/openapi.json", h.handleOpenAPI)
-
-	// Authenticated routes.
-	h.mux.Handle("GET /api/v1/health", h.require(tokens.ScopeRead, h.handleHealth))
-	h.mux.Handle("GET /api/v1/skill.md", h.require(tokens.ScopeRead, h.handleSkillMD))
-
-	h.mux.Handle("GET /api/v1/workflows", h.require(tokens.ScopeRead, h.handleListWorkflows))
-	h.mux.Handle("POST /api/v1/workflows", h.require(tokens.ScopeEdit, h.handleCreateWorkflow))
-	h.mux.Handle("POST /api/v1/workflows/validate", h.require(tokens.ScopeRead, h.handleValidateWorkflow))
-	h.mux.Handle("GET /api/v1/workflows/{slug}", h.require(tokens.ScopeRead, h.handleGetWorkflow))
-	h.mux.Handle("PUT /api/v1/workflows/{slug}", h.require(tokens.ScopeEdit, h.handlePutWorkflow))
-	h.mux.Handle("DELETE /api/v1/workflows/{slug}", h.require(tokens.ScopeEdit, h.handleDeleteWorkflow))
-	h.mux.Handle("POST /api/v1/workflows/{slug}/validate", h.require(tokens.ScopeRead, h.handleValidateWorkflow))
-	h.mux.Handle("POST /api/v1/workflows/{slug}/dry-run", h.require(tokens.ScopeRead, h.handleDryRunWorkflow))
-	h.mux.Handle("POST /api/v1/workflows/{slug}/run", h.require(tokens.ScopeRun, h.handleRunWorkflow))
-	h.mux.Handle("POST /api/v1/workflows/{slug}/runs", h.require(tokens.ScopeRun, h.handleRunWorkflow))
-	h.mux.Handle("POST /api/v1/workflows/{slug}/pause", h.require(tokens.ScopeEdit, h.handlePauseWorkflow))
-	h.mux.Handle("POST /api/v1/workflows/{slug}/resume", h.require(tokens.ScopeEdit, h.handleResumeWorkflow))
-
-	h.mux.Handle("GET /api/v1/runs", h.require(tokens.ScopeRead, h.handleListRuns))
-	h.mux.Handle("GET /api/v1/runs/{id}", h.require(tokens.ScopeRead, h.handleGetRun))
-	h.mux.Handle("POST /api/v1/runs/{id}/rerun", h.require(tokens.ScopeRun, h.handleRerun))
-	h.mux.Handle("POST /api/v1/runs/{id}/cancel", h.require(tokens.ScopeRun, h.handleCancelRun))
-
-	h.mux.Handle("GET /api/v1/events", h.require(tokens.ScopeRead, h.handleEvents))
-
-	h.mux.Handle("GET /api/v1/secrets", h.require(tokens.ScopeRead, h.handleListSecrets))
-	h.mux.Handle("GET /api/v1/mcp-servers", h.require(tokens.ScopeRead, h.handleListMCPServers))
-	h.mux.Handle("GET /api/v1/mcp-servers/{name}/tools", h.require(tokens.ScopeRead, h.handleListMCPTools))
-	h.mux.Handle("GET /api/v1/agents", h.require(tokens.ScopeRead, h.handleListAgents))
-
-	h.mux.Handle("GET /api/v1/tokens", h.require(tokens.ScopeAdmin, h.handleListTokens))
-	h.mux.Handle("POST /api/v1/tokens", h.require(tokens.ScopeAdmin, h.handleCreateToken))
-	h.mux.Handle("DELETE /api/v1/tokens/{id}", h.require(tokens.ScopeAdmin, h.handleRevokeToken))
+	for _, rt := range h.routes() {
+		if rt.scope == "" {
+			// Static and free of instance data: safe to read without a token.
+			handle := rt.handle
+			h.mux.HandleFunc(rt.pattern, func(w http.ResponseWriter, r *http.Request) { handle(w, r, tokens.Principal{}) })
+			continue
+		}
+		h.mux.Handle(rt.pattern, h.requireWhy(rt.scope, whyScope[rt.pattern], rt.handle))
+	}
 
 	// Fallback for unknown /api/v1/* paths returns RFC 9457 404.
 	h.mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
@@ -140,14 +162,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Valid authenticated concurrent bursts NEVER hit lockout: only failed
 // auth attempts increment the IP lockout counter.
 func (h *Handler) require(scope tokens.Scope, next func(http.ResponseWriter, *http.Request, tokens.Principal)) http.Handler {
+	return h.requireWhy(scope, "", next)
+}
+
+// requireWhy is require, with why the route needs scope in its 403.
+func (h *Handler) requireWhy(scope tokens.Scope, why string, next func(http.ResponseWriter, *http.Request, tokens.Principal)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.authenticate(w, r)
 		if !ok {
 			return
 		}
 		if !p.HasScope(scope) {
-			writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden",
-				fmt.Sprintf("token %q lacks required scope %q", p.Name, scope), nil)
+			writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", LacksScope(p, scope, why), nil)
 			return
 		}
 		next(w, r.WithContext(wfiles.WithActor(r.Context(), p.FiredBy())), p)

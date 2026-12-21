@@ -12,8 +12,9 @@ server ([REMOTE.md](REMOTE.md)). Add
 
 ## The loop
 
-1. **Read FORMAT.md.** One trigger under `on` (`schedule`, `webhook` or
-   `poll`), then `steps` of kind `http`, `command`, `mcp`, `agent` or `stop`. Values
+1. **Read FORMAT.md.** One trigger under `on` (`schedule`, `webhook`,
+   `poll` or `run`), then `steps` of kind `http`, `command`, `mcp`, `agent`,
+   `respond` or `stop`. Values
    pass between steps by name: `${steps.lookup.body.name}`. Copy the nearest
    file in [`examples/`](https://github.com/Lipford-Dutch/onq/tree/main/examples) rather than starting from nothing.
 2. **Write the file** to `$ONQ_DATA/workflows/<slug>.yaml`. The slug is the
@@ -224,6 +225,73 @@ command = "onq"
 args = ["--data", "/path/to/onq-data", "mcp", "serve"]
 ```
 
-Tools: `list_workflows`, `read_workflow`, `validate_workflow`, `write_workflow`, `delete_workflow`, `run_workflow`, `list_runs`, `read_run`, `rerun` (redacted JSON; fixable mistakes return tool errors). `write_workflow` validates before atomically replacing `<slug>.yaml` (optional `expected_hash` prevents clobbering); `delete_workflow` keeps history. On `serve`, both reload before returning, runs record trigger `mcp`, and `/mcp` behind a proxy or tunnel needs `trust_proxy: true` (else 403 invalid Host).
+Tools answer redacted JSON; a mistake you can fix is a tool error saying
+what to change. On `serve`, writes reload before they return, runs record the
+trigger `mcp`, and `/mcp` behind a proxy needs `trust_proxy: true`. Scope is
+the least a token needs; stdio `onq mcp serve` has every scope.
 
-A token limited to some workflows (`onq tokens create <name> --workflows a,b`) sees only those: `list_runs` and `GET /api/v1/runs` and `/events` list only their runs and events, and a run or workflow outside the list answers "not found", as one that does not exist. The list limits a `read` or `run` token; an `edit` token can rewrite its workflows to read any secret, so the list does not keep secrets from it, and an `admin` token cannot have one. A revoked or changed token's open event stream ends.
+### Tools
+
+| Tool | Scope | What it does |
+|---|---|---|
+| `list_workflows` | read | Every workflow: slug, name, enabled, trigger, step count, valid. |
+| `read_workflow` | read | One workflow's YAML and its `hash`. |
+| `validate_workflow` | read | Checks YAML without saving it. `online: true` also asks the MCP servers, which starts them: that needs `run`. |
+| `write_workflow` | edit | Validates, then replaces `<slug>.yaml` atomically. `expected_hash` (from `read_workflow`) refuses if the file changed since. Refused when another workflow holds the webhook path, over stdio too. |
+| `delete_workflow` | edit | Deletes the file; its runs stay in history. |
+| `pause_workflow` | edit | Sets `enabled: false`. |
+| `resume_workflow` | edit | Sets `enabled: true`. |
+| `dry_run_workflow` | read | Previews a run with a sample `payload`: which steps would run, their inputs filled in (secrets as placeholders), the `if` results. Sends nothing and records nothing. The same answer as `POST /api/v1/workflows/{slug}/dry-run`. |
+| `run_workflow` | run | Starts a run with a `payload`; `wait: true` waits for it (up to `wait_timeout_ms`). |
+| `rerun` | run | Re-runs a run, as `onq rerun` does: by default from the step that failed or was cancelled, reusing the outputs of the steps before it. `from_step` starts at another step, `all: true` runs every step, `payload` replaces the stored one. It refuses, saying why, when a step it would reuse changed or its stored output was redacted or cut. |
+| `cancel_run` | run | Cancels a running or queued run; it ends `cancelled`, with `cancelled_by`. |
+| `test_trigger` | run | Checks a workflow's trigger and a sample payload, without running it. |
+| `list_runs` | read | Runs, newest first, by `workflow`, `status` (`queued`, `running`, `ok`, `failed`, `skipped`, `cancelled`) and `fired_by`, a page at a time (`cursor`). |
+| `read_run` | read | One run and every step attempt, with `cancelled_by` on a cancelled run. A `for_each` step's output holds each item's result and status. |
+| `list_secrets` | read | Secret names, never values. |
+| `list_mcp_servers` | read | The MCP servers in `config.yaml`. |
+| `list_mcp_tools` | run | One server's tools and argument schemas. It starts the server, so it needs `run`. |
+| `list_agents` | read | The agents in `config.yaml`. |
+| `get_health` | read | Version, workflow counts, running runs. |
+
+With `git_commit_on_save` on, `write_workflow`, `delete_workflow`,
+`pause_workflow` and `resume_workflow` (and REST's writes) answer with `git`:
+`{"status": "committed", "hash": "3f2a9c1"}`, or `skipped`/`failed` with a
+`reason`. The file change stands either way.
+
+`run_workflow` and `rerun` take an `idempotency_key`: a retry with the same
+key and arguments, within 24 hours, gets the first call's run instead of a
+second one. A key belongs to the token that sent it.
+
+### Resources
+
+| Resource | What it holds |
+|---|---|
+| `onq://workflows` | The workflow list, as `list_workflows`. |
+| `onq://workflows/{slug}` | One workflow's YAML. |
+| `onq://runs/{id}` | One run, as `read_run`. |
+| `onq://format` | The workflow format in short: every trigger, step kind and key, expressions and statuses, with a link to FORMAT.md. `GET /api/v1/skill.md` carries the same text. |
+| `onq://capabilities` | Secret names, MCP servers, agents and health. |
+
+### Prompts
+
+| Prompt | Arguments |
+|---|---|
+| `create_workflow` | `goal` (required), `trigger`. |
+| `debug_failed_run` | `run_id` (required): a run id, or it is an error. |
+
+### The same over REST
+
+`GET /api/v1/openapi.json` describes every endpoint and the scope it needs
+(`x-onq-scope`); `GET /api/v1/skill.md` is a handbook for the asking token.
+Send `Idempotency-Key` on `POST .../run` and `.../rerun` so a retry starts no
+second run (it replays the first, `Idempotency-Replayed: true`; another body
+gets 409). Send the `ETag` from `GET /api/v1/workflows/{slug}` as `If-Match`
+on `PUT` to get 412 instead of overwriting someone's change (`*`: only over
+an existing workflow). `POST /api/v1/runs/{id}/rerun` takes `from_step`,
+`all` and `payload` as the `rerun` tool does, refusing with a 422 in the same
+words. `POST /api/v1/workflows/{slug}/dry-run` previews a run, and
+`GET /api/v1/events?tail=50` gives the newest 50 (1 to 500; `has_more`
+says older ones exist; then `?after=<next_cursor>`).
+
+A token limited to some workflows (`onq tokens create <name> --workflows a,b`) sees only those: `list_runs` and `GET /api/v1/runs` and `/events` list only their runs and events, and a run or workflow outside the list answers "not found", as one that does not exist. It cannot write an `on.run` trigger that watches a workflow outside its list, or every workflow, since that run would read the watched run's error. The list limits a `read` or `run` token; an `edit` token can rewrite its workflows to read any secret, so the list does not keep secrets from it, and an `admin` token cannot have one. A revoked or changed token's open event stream ends.

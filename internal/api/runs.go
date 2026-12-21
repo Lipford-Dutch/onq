@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -193,9 +192,9 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	idemScope := fmt.Sprintf("rerun:%d", id)
+	idemScope := IdempotencyScope(fmt.Sprintf("rerun:%d", id), p)
 	if body.All && body.From != "" {
-		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Conflicting options", "choose all or from_step", nil)
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Conflicting options", ErrRerunOptions.Error(), nil)
 		return
 	}
 	if body.Payload != nil {
@@ -228,12 +227,12 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		return
 	}
 
-	meta := old.Rerun(body.From, body.All)
-	meta.Trigger, meta.FiredBy = TriggerAPI, p.FiredBy()
-	if err := engine.ValidateResume(target, meta.FromStep, meta.Prior); err != nil {
-		writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Cannot resume", engine.ForRun(err.Error(), old.ID), nil)
+	meta, err := PlanRerun(old, target, body.From, body.All)
+	if err != nil {
+		writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Cannot resume", err.Error(), nil)
 		return
 	}
+	meta.Trigger, meta.FiredBy = TriggerAPI, p.FiredBy()
 	fired, err := h.opts.Service.Runner().FireMeta(target, meta, old.Payload)
 	if err != nil {
 		if errors.Is(err, triggers.ErrStopping) {
