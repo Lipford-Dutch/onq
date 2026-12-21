@@ -35,7 +35,7 @@
       </td>
       {{- if .Active}}
       <td class="table__wrap wf-cell-trigger">
-        <span class="trigger" title="{{.Trigger}}">{{icon (triggerIcon .Kind)}}<span class="trigger__kind">{{.TriggerKind}}</span>{{if .TriggerDetail}} <span class="trigger__detail data">{{.TriggerDetail}}</span>{{end}}</span>
+        <span class="trigger" title="{{.Trigger}}">{{icon (triggerIcon .Kind)}}<span class="trigger__kind">{{.TriggerKind}}</span>{{if .TriggerDetail}} <span class="trigger__detail data{{if ne .Kind "poll"}} trigger__detail--whole{{end}}">{{.TriggerDetail}}</span>{{end}}</span>
         {{- if .NextFire}}<span class="table__slug muted">next {{.NextFire}}</span>{{end}}
         {{- if not .Valid}}{{template "problem" .}}{{end}}
       </td>

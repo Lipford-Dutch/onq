@@ -140,7 +140,7 @@ body {
 }
 
 h1, h2, h3, p { margin: 0; }
-h1 { font: 600 24px/32px var(--font-sans); letter-spacing: -0.025em; }
+h1 { font: 600 24px/32px var(--font-sans); letter-spacing: -0.025em; overflow-wrap: anywhere; }
 h2 { font: 600 16px/24px var(--font-sans); letter-spacing: -0.015em; }
 
 a {
@@ -317,7 +317,7 @@ code { font-size: 12px; line-height: 16px; }
 .step__body { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
 .step__body:empty { display: none; }
 .steps > *, .step__body > * { min-width: 0; }
-.step__error { color: var(--failed); font: 400 12px/18px var(--font-mono); }
+.step__error { color: var(--failed); font: 400 12px/18px var(--font-mono); overflow-wrap: anywhere; }
 
 /* Payloads: what a step took and gave. Scrolls sideways, never wraps. */
 .payload { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-300); }
@@ -383,6 +383,9 @@ code { font-size: 12px; line-height: 16px; }
 a.table__time { text-decoration-color: var(--line); }
 a.table__time:hover { color: var(--ink); text-decoration-color: var(--ink); }
 .table td.table__wrap { white-space: normal; overflow-wrap: anywhere; }
+/* A long name wraps without squeezing the trigger: its detail stays whole. */
+.table td.wf-cell-trigger { overflow-wrap: break-word; }
+.trigger__detail--whole { white-space: nowrap; }
 .table td.table__slug-cell { white-space: normal; overflow-wrap: break-word; min-width: 8em; }
 .table .status .icon, .table .chain .icon { margin-right: 0; color: inherit; }
 .page-heading__summary { color: var(--ink); font-weight: 500; }

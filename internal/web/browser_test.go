@@ -97,11 +97,25 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 		OnFailure: []*workflow.Step{{Name: "page", Kind: "command"}},
 	}
 	wfBad := &workflow.Workflow{Slug: "disk-alert", Name: "Disk alert"}
+	// One 300-character word, in a name, a run error and a step error.
+	longWord := strings.Repeat("W", 300)
+	wfWord := &workflow.Workflow{
+		Slug:    "word",
+		Name:    longWord,
+		Trigger: workflow.Trigger{Kind: workflow.Schedule, Cron: "0 3 * * *"},
+		Steps:   []*workflow.Step{{Name: "fetch", Kind: "command"}},
+	}
+	runs = append(runs, store.Run{
+		ID: 12, Workflow: "word", Trigger: "manual", Status: out.Failed, Started: t0, Finished: t0.Add(time.Second),
+		Payload: map[string]any{}, Error: `step "fetch": ` + longWord,
+		Steps: []store.Attempt{{Name: "fetch", Kind: "command", Status: out.Failed, Attempt: 1, Attempts: 1, Started: t0, Duration: time.Second, Error: longWord}},
+	})
 	files := []File{
 		{Path: "/data/workflows/a.yaml", Workflow: wfA, Active: true, Source: []byte("name: Alpha\n")},
 		{Path: "/data/workflows/" + longSlug + ".yaml", Workflow: wfLong, Active: true, Source: []byte("name: Long\n")},
 		{Path: "/data/workflows/long-pipeline.yaml", Workflow: wfTwelve, Active: true, Source: []byte("name: Long pipeline\n")},
 		{Path: "/data/workflows/backup.yaml", Workflow: wfBackup, Active: true, Source: []byte("name: Nightly backup\n")},
+		{Path: "/data/workflows/word.yaml", Workflow: wfWord, Active: true, Source: []byte("name: W\n")},
 		{Path: "/data/workflows/disk-alert.yaml", Workflow: wfBad, Active: false, Errors: []string{`disk-alert.yaml: step "alert": http.json.topic: secret "ntfy_topic" is not defined (line 24)`}},
 	}
 	tokDir := t.TempDir()
@@ -248,9 +262,28 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 		}
 	}
 
-	for _, p := range []string{"/", "/runs", "/workflows/a", "/runs/1", "/runs/11", "/settings", "/tokens"} {
+	for _, p := range []string{"/", "/runs", "/workflows/a", "/runs/1", "/runs/11", "/settings", "/tokens", "/workflows/word", "/runs/12"} {
 		checkPage(p, openSrv.URL+p)
 	}
+	// The long name does not squeeze the other columns: each row's trigger
+	// detail stays on one line.
+	checkTriggers := func(width int) {
+		t.Helper()
+		wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": openSrv.URL + "/"})
+		res := wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
+			"script": `const broken = [];
+				for (const d of document.querySelectorAll('.trigger__detail')) {
+					const lh = parseFloat(getComputedStyle(d).lineHeight) || 20;
+					if (d.getBoundingClientRect().height > lh * 1.5) broken.push(d.textContent);
+				}
+				return broken;`,
+			"args": []any{},
+		})
+		if broken, _ := res["value"].([]any); len(broken) > 0 {
+			t.Errorf("at %dpx a long name breaks the trigger column: %v", width, broken)
+		}
+	}
+	checkTriggers(360)
 
 	// Opened inputs and outputs scroll inside their step, never the page.
 	wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": openSrv.URL + "/runs/11"})
@@ -294,7 +327,8 @@ func TestNarrowViewportNoOverflow(t *testing.T) {
 
 	// Check 1280px desktop width: no page overflow and no table wider than its frame.
 	wdCall("POST", "/session/"+sid+"/window/rect", map[string]any{"width": 1280, "height": 900})
-	for _, p := range []string{"/", "/runs", "/runs/11", "/workflows/a", "/settings", "/tokens", "token created"} {
+	checkTriggers(1280)
+	for _, p := range []string{"/", "/runs", "/runs/11", "/workflows/a", "/settings", "/tokens", "/workflows/word", "/runs/12", "token created"} {
 		if p == "token created" {
 			wdCall("POST", "/session/"+sid+"/url", map[string]any{"url": openSrv.URL + "/tokens"})
 			wdCall("POST", "/session/"+sid+"/execute/sync", map[string]any{
