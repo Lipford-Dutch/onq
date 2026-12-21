@@ -39,7 +39,7 @@ A file has these keys:
 | `enabled` | no | `true` (default) or `false`. When `false`, the workflow is paused: schedules, polls and `on.run` do not fire, webhooks return `503 Service Unavailable`, and manual runs still work. |
 | `on` | yes | The one trigger that starts a run. |
 | `steps` | yes | The steps, run in order, one at a time. At least one. |
-| `on_failure` | no | Optional list of steps run once when the main steps fail, time out, or are cancelled (never recursive). |
+| `on_failure` | no | Optional list of steps run once when the main steps fail or time out, or the run is stopped because OnQ is stopping (never recursive). A run a person or a token cancels runs no `on_failure` steps. |
 | `overlap` | no | What happens when the workflow fires while a run of it is still going: `skip`, `queue` or `allow`. Default: `skip` for a schedule, `queue` for a webhook, poll or `run`. See Overlap and catch-up. |
 | `catch_up` | no | `true` asks a schedule for one run on start for the times it missed while OnQ was stopped. Default `false`. |
 
@@ -74,7 +74,7 @@ may use an expression except where the table says so. Whatever the trigger,
 | | `items` | yes | One expression that picks a list out of the response, like `${response.body.items}`. `response` has `status`, `headers`, `body` and `ok`, as an `http` step's output. Each item OnQ has not seen before starts one run. |
 | | `key` | no | An expression that tells one item from another, like `${item.id}`; it may use only `item`, and must give text, a number or true or false. Two items with the same key count as one. Default: the whole item, so that any change to it makes it new. See Polls below. |
 | | `cursor` | no | `{start, next, more}` for paginated or oldest-first feeds. `start` (optional text, default `""`) is the first cursor; `next` (required expression over `item` and/or `response`) gives the next cursor; `more` (optional boolean expression over `response`) fetches another page while `true` (up to 20 pages per poll). See Polls below. |
-| `run` | `status` | yes | Run status to match: `failed`, `ok` or `skipped`. Fires when another workflow's run finishes with that status. A run triggered by `on.run` never triggers `on.run` again. |
+| `run` | `status` | yes | Run status to match: `failed`, `ok`, `skipped` or `cancelled`. Fires when another workflow's run finishes with that status; a cancelled run does not match `failed`. A run triggered by `on.run` never triggers `on.run` again. |
 | | `workflows` | no | Optional list of workflow slugs to watch; omitted watches all other workflows. |
 
 A schedule fires at each minute its line matches, as a clock in its time
@@ -241,7 +241,7 @@ Every step is a map with a `name`, exactly one kind key, and optionally
 | `headers` | no | A map of header name to text. |
 | `json` | no | Any value; sent as JSON with `Content-Type: application/json`. |
 | `form` | no | A map of field name to text; sent as `application/x-www-form-urlencoded`. |
-| `query` | no | A map of names to text. OnQ URL-encodes each value, replaces matching parameters in `url` and keeps other parameters. |
+| `query` | no | A map of names to text. OnQ URL-encodes each value and puts it in place of the first parameter in `url` with that name (dropping later ones); names `url` does not have are added at the end, in name order. Every other parameter is kept as written: a bare `flag`, `%20`, the order, a `;`. |
 | `raw_body` | no | Exact text after template expansion. Set `Content-Type` in `headers` if needed. |
 | `multipart` | no | A map with optional `fields` (name to text) and `files` (name to file name). OnQ sets the multipart boundary and content type. |
 | `allow_failure` | no | `true` keeps a status outside 200 to 299 from failing the step; read `ok` and `status` instead. |
@@ -433,7 +433,19 @@ nesting. Inside the step's settings, `item` is the current element and
   cancelled).
 - A step with `for_each` produces two outputs: `results` (list of each
   item's output, in input order) and `count` (number of items). An empty
-  list succeeds with `results: []` and `count: 0`.
+  list succeeds with `results: []` and `count: 0`. With `retry`, the run
+  history also keeps `attempts`: how many tries each item took in this run
+  (`0` for an item not reached or kept from an earlier run).
+- When an item fails, or the run is cancelled, the step's stored output
+  keeps what the items did: `{count, results, failed_index}` (and
+  `attempts` with `retry`), where `results` holds each finished item's
+  output and `null` for the item that failed or was cancelled and for the
+  items never reached, and `failed_index` is the failing item's index.
+  `onq show` prints one line per item: index, `ok`, `failed`, `cancelled`
+  or `not reached`, and with `retry` the attempts. A resume of the step
+  (`onq rerun`) runs only the items whose result is `null` and keeps the
+  others, in input order, when the list gives the same items as before;
+  otherwise every item runs.
 
 ```text
 - name: notify
@@ -503,6 +515,9 @@ Names, the same in every field of every step:
   `base64.encode(bytes(s))`, `string(base64.decode(b64))`,
   `math.greatest(a, b)`, `math.floor(x)`, `parse_json(text)`,
   `to_json(val)`, and `now()` (current UTC time in RFC 3339).
+  `parse_json` reads numbers as `trigger.body` does: a whole number that
+  fits in 64 bits stays exact (`1234567890123456789`), any other is a
+  floating-point number.
 - An expression is stopped if it does too much work, so a mistake cannot
   hang a run.
 
@@ -647,7 +662,7 @@ nothing is started or contacted.
 `onq run <workflow> [--payload <file>] [--dry-run]` runs the steps in order. For each
 step: if its `if` is false it is `skipped`; otherwise its expressions are
 filled in and it runs, and it is `ok` or `failed`. The run stops at the
-first failed step or at a `stop` step.
+first failed step, at a `stop` step, or when it is cancelled.
 
 With `--dry-run` (or `POST /api/v1/workflows/<slug>/dry-run`, or the **Dry run**
 button on a workflow's page in the web UI), OnQ evaluates `if` conditions,
@@ -663,8 +678,13 @@ A run ends with one of these statuses:
 | Status | When |
 |---|---|
 | `ok` | No step failed and at least one step that is not `stop` ran. |
-| `failed` | A step failed. `onq run` exits 5. |
+| `failed` | A step failed, or OnQ stopped before the run ended. `onq run` exits 5. |
+| `cancelled` | A person or a token cancelled the run (web UI, `POST /api/v1/runs/<id>/cancel`, MCP `cancel_run`, `onq cancel`) while it ran or waited. The step in flight is `cancelled` with the error `cancelled by keith` (or `token:<name>`); later steps are not reached. No `on_failure` step runs and `on.run: {status: failed}` does not fire. `onq run` exits 5. |
 | `skipped` | Nothing was done: every step was skipped by its `if`, or a `stop` step ended the run before any other step ran. |
+
+While a run waits for its turn it is `queued`, and while it goes
+`running`. A step timeout is not a cancel: the step and the run are
+`failed`.
 
 ### Run history
 
@@ -678,7 +698,7 @@ ends with a note like `[cut at 64 KiB of 1.2 MiB]`.
 ```text
 onq runs [<workflow>] [--query <text>] [--from <date>] [--to <date>] [--status <status>] [--before <id>] [--limit 20] [--json]   newest first
 onq show <run-id> [--json]                    the run and every try of every step
-onq rerun <run-id> [--from <step> | --all] [--payload <file>]
+onq rerun <run-id> [--from <step> | --all] [--payload <file>] [--check]
 ```
 
 `--query` (and `?q=` on `/runs` and `GET /api/v1/runs`) matches the workflow
@@ -688,14 +708,25 @@ inclusive of the whole day) or RFC 3339 timestamps. All filters compose with
 keyset cursor pagination (`--before` / `?before=` / `?cursor=`).
 
 If step `send` failed after `charge` succeeded, `onq rerun 42` starts at
-`send`. Use `onq rerun 42 --from send --payload fixed.json` to choose the
+`send`; a cancelled run starts at the step that was cancelled. Use
+`onq rerun 42 --from send --payload fixed.json` to choose the
 first step and replace the trigger JSON. Earlier successful steps show as
 `reused` with their stored outputs and `ran` true. Skipped steps stay skipped.
-Only steps from the chosen point see the new payload. Check stored outputs
-for redaction or truncation before relying on them. The earlier step names,
+Only steps from the chosen point see the new payload. The earlier step names,
 order and kinds must match and successful outputs must be available.
 
-Use `--all` to start over. Runs without a failed step start over by default.
+A resume never passes on a value history did not keep whole. If the stored
+output of a step it would reuse holds a redacted secret
+(`•••• ${secrets.<name>}`) or a `[cut at ...]` note, the rerun is refused,
+naming the step: `onq rerun 42 --all` re-runs every step, and
+`--from <step>` re-runs from an earlier one. The CLI exits 4, REST answers
+`422`, and the run page shows the reason in place of its resume button.
+`onq rerun 42 --check` prints the plan (the steps it would reuse, the step
+it starts at, the `for_each` items it keeps, or why it is refused) and
+starts nothing: exit 0 when the rerun would start, 4 when it would be
+refused.
+
+Use `--all` to start over. Runs that did not fail and were not cancelled start over by default.
 The new run records `rerun_of`. The REST endpoint
 `POST /api/v1/runs/42/rerun` accepts the same options as JSON, for example
 `{"from_step":"send","payload":{"name":"Ada"}}` or `{"all":true}`.

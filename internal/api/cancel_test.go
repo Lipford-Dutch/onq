@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,6 +61,13 @@ steps:
 	}
 	if run.Status != "cancelled" || run.CancelledBy == nil || *run.CancelledBy != "token:admin-bot" || run.Error != "cancelled by token:admin-bot" {
 		t.Fatalf("run 1: %s", w.Body)
+	}
+	req := httptest.NewRequest("GET", "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+env.adminToken)
+	mw := httptest.NewRecorder()
+	env.handler.Metrics().ServeHTTP(mw, req)
+	if !strings.Contains(mw.Body.String(), `onq_runs_total{status="cancelled"} 1`) {
+		t.Fatalf("metrics: %d %s", mw.Code, mw.Body)
 	}
 	if w := env.do("GET", "/api/v1/runs?status=cancelled", env.adminToken, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"cancelled"`) {
 		t.Fatalf("filter: %d %s", w.Code, w.Body)

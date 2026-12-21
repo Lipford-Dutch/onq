@@ -44,11 +44,11 @@ a data folder (`onq init <dir>`, then `export ONQ_DATA=<dir>`). Add
 | 1 | error (a file or the data folder cannot be read or written) | stderr |
 | 2 | usage (wrong flag or arguments) | stderr |
 | 3 | not found (workflow, run or MCP server) | stderr |
-| 4 | validation failed | `errors` in `validate --json` |
-| 5 | the run failed | `status` and `error` in the run |
+| 4 | validation failed, or a rerun refused (`rerun --check` too) | `errors` in `validate --json`; stderr |
+| 5 | the run failed or was cancelled | `status` and `error` in the run |
 
-A run that ends `skipped` exits 0. A failed `run --json` still prints the
-run on standard output.
+A run that ends `skipped` exits 0. A failed or cancelled `run --json` still
+prints the run on standard output.
 
 ## What you will read
 
@@ -63,8 +63,14 @@ no one line. A message often names the fix: `unknown key "jsn" (did you
 mean "json"?)`. With `--online` it also asks MCP servers.
 
 `onq run <slug> --json` and `onq show <id> --json`: a run with its steps.
-Times are UTC; `duration_ms` is a number. Statuses are `running`, `ok`,
-`failed` and `skipped`.
+Times are UTC; `duration_ms` is a number. Statuses are `queued` (waiting
+for its turn), `running`, `ok`, `failed`, `cancelled` (a person or a token
+stopped it; `show --json` adds `cancelled_by`, like `"keith"` or
+`"token:ci"`) and `skipped`. A failed or cancelled `for_each` step's
+`output` is `{count, results, failed_index}`, `null` in `results` for each
+item that did not finish; a rerun runs only those. Before a rerun,
+`onq rerun <id> --check` says what it would reuse, or why it would be
+refused.
 
 ```json
 {"id":10,"rerun_of":null,"workflow":"f","status":"failed","error":"step \"boom\": exit code 3: oops","started":"2026-11-30T11:57:51Z","duration_ms":23,"payload":{},

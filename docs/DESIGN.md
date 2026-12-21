@@ -31,8 +31,10 @@ rules.
 - Use the plan's words: workflow, trigger, step, run, step result, attempt,
   secret, cursor. Trigger kinds: schedule, webhook, poll. Step kinds: HTTP,
   command, MCP tool.
-- Run statuses, exactly: **running, ok, failed, skipped**. Same words in the
-  UI, CLI output, `--json` and docs.
+- Run statuses, exactly: **queued, running, ok, failed, cancelled,
+  skipped**. Same words in the UI, CLI output, `--json` and docs. A run a
+  person or a token stops is `cancelled`, never `failed`, and says who:
+  `cancelled by keith`, `cancelled by token:ci`.
 - Errors name file, step and field, the same way `onq validate` does:
   `new-lead.yaml: step "post": url: secret "chat" is not defined`.
 - Redacted values read `••••` with the secret's name beside them:
@@ -84,7 +86,7 @@ with the licence beside them. Six styles, set in the component rules of
 - `title`: a workflow's name, a step's name in a run.
 - `body`: text and table cells.
 - `label`: table headers, form labels, disclosure summaries and sentence-case
-  status pills (`Running`, `Failed`, `Skipped`, and `OK` uppercase).
+  status pills (`Running`, `Failed`, `Cancelled`, `Skipped`, and `OK` uppercase).
 - `code` (mono): YAML, step input and output, errors, commands.
 - `data` (mono): run ids, durations, attempts, cron lines: anything compared
   down a column.
@@ -138,22 +140,24 @@ The components are the maintainers' delivered set, in the middle part of
 - **Who fired a run:** beside the trigger, `manual, by keith`, in the run
   list and on the run's page.
 - **Status pill (`.status`):** sentence-case word (`Running`, `Failed`,
-  `Skipped`, and `OK` uppercase), `radius-md`, soft semantic tint
-  (`*-surface`), 1px semantic border (`*-border`), and text plus status icon
-  (`loader` spinning while running, `circle-check`, `circle-x`,
-  `circle-slash`) in the status color. The word is always there; the icon is
-  extra.
+  `Cancelled`, `Skipped`, and `OK` uppercase), `radius-md`, soft semantic
+  tint (`*-surface`), 1px semantic border (`*-border`), and text plus status
+  icon (`loader` spinning while running, `circle-check`, `circle-x`,
+  `circle-stop` for cancelled, `circle-slash`) in the status color.
+  `Cancelled` uses the `skipped` tokens: a cancel is a choice, not a
+  problem. The word is always there; the icon is extra.
 - **Workflow page:** a 2-column `.workflow-grid` on desktop (`1fr` main column
   for Steps with condition badges and inline command/URL summaries, Recent
   runs, and collapsible YAML source; `340px` `.panel` sidebar for "Run it
   now"), collapsing to one column below `900px`.
-- **Runs page:** a segmented status filter (`.segmented`: All, Running, OK,
-  Failed, Skipped) beside the workflow selector.
+- **Runs page:** a segmented status filter (`.segmented`: All, Queued,
+  Running, OK, Failed, Cancelled, Skipped) beside the workflow selector.
 - **Run page: a clickable labeled chain above a step list.** Near the top, a
   horizontal `.chain--labeled`: the trigger's marker first (filled `cue`, the
   trigger kind's icon and label), then one 24px marker and mono label per
   step, filled with its status color and holding the step kind's icon, dashed
-  if skipped, outlined if not reached; each step node links to its `#step-*`
+  if skipped, square-cornered on a muted tint if cancelled (a solid muted
+  square in the small chain), outlined if not reached; each step node links to its `#step-*`
   card below and carries an `aria-label` with its name and status. Empty
   trigger payloads stay collapsed behind a disclosure. Below it, the `.steps`
   list on `surface-panel`: one `.step` per step with its name, kind (icon and
@@ -199,7 +203,14 @@ The components are the maintainers' delivered set, in the middle part of
 - **Focus:** 2px `cue-text` ring on every focusable control, never removed.
   One `:focus-visible` rule covers every element; a test fails if the
   stylesheet removes or recolors an outline.
-- **Not reached:** when a run failed or stopped early, the steps of the
+- **Cancelled:** the run's header says `cancelled by keith`; no red
+  problem banner. A cancelled run is not counted in "N failing" on
+  Workflows, and offers "Re-run from cancelled step" as a failed run
+  offers its own.
+- **Resume refused:** when a resume would pass on a stored output that
+  history redacted or cut, the run page shows why in place of "Re-run from
+  failed step"; "Re-run all steps" stays.
+- **Not reached:** when a run failed, was cancelled or stopped early, the steps of the
   workflow file after the last one reached show with an outlined marker and
   the words "not reached", as long as the file still starts with the steps
   the run reached.
@@ -212,7 +223,8 @@ The components are the maintainers' delivered set, in the middle part of
 
 The CLI is most people's main view of OnQ, so the same rules apply.
 
-- Status words match the UI: `running`, `ok`, `failed`, `skipped`.
+- Status words match the UI: `queued`, `running`, `ok`, `failed`,
+  `cancelled`, `skipped`. `cancelled` is dim, as `skipped`.
 - Color only when stdout is a terminal; none when `NO_COLOR` is set or with
   `--json`. Use the terminal's own 16 colors (blue, green, red, dim), not
   hex values. Color is always beside the word, never instead of it.
