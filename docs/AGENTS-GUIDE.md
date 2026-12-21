@@ -77,10 +77,8 @@ cancelled `for_each` step's `output` is
 item that did not finish and each item's end in `statuses` (`ok`,
 `failed`, `cancelled`, `not reached`); a rerun runs only the `null` ones. Before a rerun,
 `onq rerun <id> --check` says what it would reuse, or why it would be
-refused. A rerun with the stored payload refuses (or fails) a step whose
-input would hold a masked value (`•••• (not stored)` for a credential
-header, `•••• ${secrets.<name>}`): send the real value in `payload`
-(`--payload <file>` on the CLI).
+refused. A step whose input would hold a masked stored value (`•••• (not
+stored)`, `•••• ${secrets.<name>}`) never runs: rerun with `payload`.
 
 ```json
 {"id":10,"rerun_of":null,"workflow":"f","status":"failed","error":"step \"boom\": exit code 3: oops","started":"2026-11-30T11:57:51Z","duration_ms":23,"payload":{},
