@@ -35,6 +35,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": ["resources/**/*"]
+    "resources": {
+      "resources/bin/": "resources/bin/",
+      "../../LICENSE": "LICENSE",
+      "../../internal/web/static/fonts/OFL.txt": "licenses/OFL-Geist.txt",
+      "../../internal/web/static/icons/LICENSE": "licenses/ISC-Lucide.txt"
+    }
   }
 }
