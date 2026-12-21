@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/steps"
@@ -92,7 +91,7 @@ func (h *Handler) handleListWorkflows(w http.ResponseWriter, r *http.Request, p 
 func (h *Handler) handleGetWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
 	slug := r.PathValue("slug")
 	if !p.AllowsWorkflow(slug) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, slug), nil)
+		writeWorkflowNotFound(w, slug)
 		return
 	}
 	f, err := h.opts.Files.Read(slug)
@@ -142,7 +141,7 @@ func (h *Handler) handleCreateWorkflow(w http.ResponseWriter, r *http.Request, p
 func (h *Handler) handlePutWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
 	slug := r.PathValue("slug")
 	if !p.AllowsWorkflow(slug) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to modify workflow %q", p.Name, slug), nil)
+		writeWorkflowNotFound(w, slug)
 		return
 	}
 	var body struct {
@@ -154,7 +153,20 @@ func (h *Handler) handlePutWorkflow(w http.ResponseWriter, r *http.Request, p to
 		return
 	}
 	expected := body.ExpectedHash
-	if ifMatch := strings.TrimSpace(r.Header.Get("If-Match")); ifMatch != "" && expected == "" {
+	if ifMatch := strings.TrimSpace(r.Header.Get("If-Match")); ifMatch == "*" && expected == "" {
+		// "*" matches any current version: the workflow must exist.
+		f, err := h.opts.Files.Read(slug)
+		if errors.Is(err, wfiles.ErrNotFound) {
+			writeProblem(w, http.StatusPreconditionFailed, "CONFLICT", "Workflow does not exist",
+				fmt.Sprintf("If-Match: * needs workflow %q to exist; create it with POST /api/v1/workflows", slug), nil)
+			return
+		}
+		if err != nil {
+			writeFileError(w, slug, err)
+			return
+		}
+		expected = f.Hash
+	} else if ifMatch != "" && expected == "" {
 		expected = strings.Trim(ifMatch, "\"")
 		expected = strings.TrimPrefix(expected, "W/")
 		expected = strings.Trim(expected, "\"")
@@ -178,7 +190,7 @@ func (h *Handler) handlePutWorkflow(w http.ResponseWriter, r *http.Request, p to
 func (h *Handler) handleDeleteWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
 	slug := r.PathValue("slug")
 	if !p.AllowsWorkflow(slug) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to delete workflow %q", p.Name, slug), nil)
+		writeWorkflowNotFound(w, slug)
 		return
 	}
 	if err := h.opts.Files.DeleteContext(r.Context(), slug); err != nil {
@@ -206,7 +218,7 @@ func (h *Handler) handleValidateWorkflow(w http.ResponseWriter, r *http.Request,
 	text := body.Text
 	if text == "" && slug != "" {
 		if !p.AllowsWorkflow(slug) {
-			writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, slug), nil)
+			writeWorkflowNotFound(w, slug)
 			return
 		}
 		f, err := h.opts.Files.Read(slug)
@@ -242,7 +254,7 @@ func (h *Handler) handleResumeWorkflow(w http.ResponseWriter, r *http.Request, p
 func (h *Handler) setWorkflowEnabled(w http.ResponseWriter, r *http.Request, p tokens.Principal, enable bool) {
 	slug := r.PathValue("slug")
 	if !p.AllowsWorkflow(slug) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to modify workflow %q", p.Name, slug), nil)
+		writeWorkflowNotFound(w, slug)
 		return
 	}
 	f, err := h.opts.Files.Read(slug)
@@ -268,7 +280,7 @@ func (h *Handler) setWorkflowEnabled(w http.ResponseWriter, r *http.Request, p t
 func (h *Handler) handleDryRunWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
 	slug := r.PathValue("slug")
 	if !p.AllowsWorkflow(slug) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to access workflow %q", p.Name, slug), nil)
+		writeWorkflowNotFound(w, slug)
 		return
 	}
 	var body struct {
@@ -296,7 +308,7 @@ func (h *Handler) handleDryRunWorkflow(w http.ResponseWriter, r *http.Request, p
 		}
 	}
 	if target == nil {
-		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Workflow not found", fmt.Sprintf("no workflow %q", slug), nil)
+		writeWorkflowNotFound(w, slug)
 		return
 	}
 
@@ -310,7 +322,7 @@ func (h *Handler) handleDryRunWorkflow(w http.ResponseWriter, r *http.Request, p
 func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
 	slug := r.PathValue("slug")
 	if !p.AllowsWorkflow(slug) {
-		writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden", fmt.Sprintf("token %q is not allowed to run workflow %q", p.Name, slug), nil)
+		writeWorkflowNotFound(w, slug)
 		return
 	}
 	var body struct {
@@ -331,25 +343,11 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	idemScope := "run:" + slug
 	idemFP := store.Fingerprint(idemScope, map[string]any{"payload": payload})
-	if idemKey != "" && h.opts.DB != nil {
-		rec, err := h.opts.DB.GetIdempotency(idemScope, idemKey, h.opts.Now())
-		if err != nil {
-			writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Idempotency lookup failed", err.Error(), nil)
-			return
-		}
-		if rec != nil {
-			if rec.Fingerprint != idemFP {
-				writeProblem(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency key conflict",
-					"Idempotency-Key was already used with a different request payload", nil)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Idempotency-Replayed", "true")
-			w.WriteHeader(rec.Status)
-			_, _ = w.Write([]byte(rec.Response))
-			return
-		}
+	claim, answered := h.claimIdempotency(w, r, idemScope, idemKey, idemFP, map[string]any{"workflow": slug}, body.Wait, body.WaitTimeoutMS)
+	if answered {
+		return
 	}
+	defer claim.Release()
 
 	var target *workflow.Workflow
 	for _, l := range h.opts.Service.Loaded() {
@@ -363,7 +361,7 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 		}
 	}
 	if target == nil {
-		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Workflow not found", fmt.Sprintf("no workflow %q", slug), nil)
+		writeWorkflowNotFound(w, slug)
 		return
 	}
 
@@ -379,42 +377,15 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to start run", err.Error(), nil)
 		return
 	}
+	claim.Started(fired.ID)
 
-	status := http.StatusAccepted
 	resp := map[string]any{
 		"run_id":   fired.ID,
 		"workflow": slug,
 		"status":   fired.Status,
 	}
-	if body.Wait {
-		if rc := http.NewResponseController(w); rc != nil {
-			_ = rc.SetWriteDeadline(time.Time{})
-		}
-		run, completed := h.waitForRun(r.Context(), fired.ID, body.WaitTimeoutMS)
-		if run != nil {
-			red := h.redactor()
-			resp["status"] = run.Status
-			resp["error"] = red.String(run.Error)
-			resp["completed"] = completed
-			if completed {
-				status = http.StatusOK
-				resp["run"] = formatRunDetail(run, red, true)
-			}
-		}
-	}
-
-	if idemKey != "" && h.opts.DB != nil {
-		if b, err := json.Marshal(resp); err == nil {
-			_ = h.opts.DB.PutIdempotency(store.IdempotencyRecord{
-				Scope:       idemScope,
-				Key:         idemKey,
-				Fingerprint: idemFP,
-				Status:      status,
-				Response:    string(b),
-				CreatedAt:   h.opts.Now(),
-			})
-		}
-	}
+	status := h.answerRun(w, r, resp, fired.ID, body.Wait, body.WaitTimeoutMS)
+	finishIdempotency(claim, status, resp)
 	writeJSON(w, status, resp)
 }
 
@@ -435,7 +406,7 @@ func writeFileError(w http.ResponseWriter, slug string, err error) {
 	case errors.As(err, &inv):
 		writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Workflow validation failed", inv.Error(), inv.Errors)
 	case errors.Is(err, wfiles.ErrNotFound):
-		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Workflow not found", fmt.Sprintf("no workflow %q", slug), nil)
+		writeWorkflowNotFound(w, slug)
 	case errors.Is(err, wfiles.ErrExists):
 		writeProblem(w, http.StatusConflict, "ALREADY_EXISTS", "Workflow already exists", fmt.Sprintf("workflow %q already exists", slug), nil)
 	case errors.Is(err, wfiles.ErrConflict):
@@ -447,4 +418,10 @@ func writeFileError(w http.ResponseWriter, slug string, err error) {
 	default:
 		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Internal error", err.Error(), nil)
 	}
+}
+
+// writeWorkflowNotFound answers 404 for slug: for a workflow that does not
+// exist, and in the same words for one the token may not see.
+func writeWorkflowNotFound(w http.ResponseWriter, slug string) {
+	writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Workflow not found", fmt.Sprintf("no workflow %q", slug), nil)
 }

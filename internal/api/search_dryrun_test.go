@@ -141,13 +141,13 @@ steps:
 	}
 	env.svc.Scan()
 
-	// Scoped token restricted to "echo" must get 403 on "preview"
+	// Scoped token restricted to "echo" gets 404 on "preview", as if it did not exist
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/workflows/preview/dry-run", bytes.NewBufferString(`{"payload":{"user":"ada"}}`))
 	req.Header.Set("Authorization", "Bearer "+env.runToken)
 	w := httptest.NewRecorder()
 	env.handler.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("scoped token dry-run on disallowed workflow: got %d, want 403", w.Code)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("scoped token dry-run on disallowed workflow: got %d, want 404", w.Code)
 	}
 
 	// Read-scoped token succeeds

@@ -234,11 +234,51 @@ func TestNoPasswordNoLogin(t *testing.T) {
 }
 
 func TestLocalPath(t *testing.T) {
-	cases := map[string]string{"/runs/2": "/runs/2", "": "/", "//evil.example": "/", `/\evil.example`: "/", "https://evil.example": "/", "runs": "/"}
+	cases := map[string]string{
+		"/runs/2":                 "/runs/2",
+		"/runs?q=a%20b&status=ok": "/runs?q=a%20b&status=ok",
+		"/workflows/a%2Fb":        "/workflows/a%2Fb",
+		"":                        "/",
+		"runs":                    "/",
+		"//evil.example":          "/",
+		`/\evil.example`:          "/",
+		"https://evil.example":    "/",
+		"https://evil.example/x":  "/",
+		"/\t/evil.example/x":      "/",
+		"/\n/evil.example/x":      "/",
+		"/\r/evil.example":        "/",
+		"/\x7f/evil.example":      "/",
+		"/%09/evil.example/x":     "/",
+		"/%0a/evil.example":       "/",
+		"/%2f/evil.example":       "/",
+		"/%2F%2Fevil.example":     "/",
+		"/%5cevil.example":        "/",
+		"/%252f/evil.example":     "/",
+		"/runs\\x":                "/",
+		"/%zz":                    "/",
+		"javascript:alert(1)":     "/",
+		"/x?next=\tq":             "/",
+	}
 	for in, want := range cases {
 		if got := localPath(in); got != want {
-			t.Errorf("localPath(%q) = %q", in, got)
+			t.Errorf("localPath(%q) = %q, want %q", in, got, want)
 		}
+		if want == "/" {
+			if got := safeReturnPath(in); got != "/" {
+				t.Errorf("safeReturnPath(%q) = %q, want /", in, got)
+			}
+		}
+	}
+}
+
+// TestLoginNextStaysLocal checks the redirect after a login with a next
+// that a browser would read as another site.
+func TestLoginNextStaysLocal(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true})
+	c := newClient(a.URL)
+	resp, _ := c.logInNameNext(t, "vi", pwViewer, "/\t/evil.example/x")
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
+		t.Errorf("login with a tab in next: %d Location %q, want 303 to /", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }
 

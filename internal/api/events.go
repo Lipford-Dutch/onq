@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,11 +35,12 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, p tokens.
 		return
 	}
 
-	limit := parseLimit(r, 100, 500)
+	limit := parseLimit(r, 100, store.MaxEventsPage)
 	events, err := h.opts.DB.ListEvents(store.EventFilter{
-		After:    after,
-		Workflow: wf,
-		Limit:    limit + 1,
+		After:     after,
+		Workflow:  wf,
+		Limit:     limit + 1,
+		Workflows: p.WorkflowFilter(),
 	})
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Failed to list events", err.Error(), nil)
@@ -48,9 +50,6 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, p tokens.
 	filtered := make([]store.Event, 0, min(len(events), limit))
 	hasMore := false
 	for _, ev := range events {
-		if ev.Workflow != "" && !p.AllowsWorkflow(ev.Workflow) {
-			continue
-		}
 		if len(filtered) == limit {
 			hasMore = true
 			break
@@ -58,9 +57,12 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, p tokens.
 		ev.Data = red.Value(ev.Data)
 		filtered = append(filtered, ev)
 	}
+	// The cursor never goes back: with nothing new it stays where it was.
 	nextCursor := ""
 	if len(filtered) > 0 {
 		nextCursor = strconv.FormatInt(filtered[len(filtered)-1].Seq, 10)
+	} else if after > 0 {
+		nextCursor = strconv.FormatInt(after, 10)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"events":      filtered,
@@ -101,10 +103,14 @@ func (h *Handler) streamEventsSSE(w http.ResponseWriter, r *http.Request, p toke
 
 	cursor := after
 	sendBatch := func() bool {
+		if !h.stillValid(r, p) {
+			return false
+		}
 		events, err := h.opts.DB.ListEvents(store.EventFilter{
-			After:    cursor,
-			Workflow: wf,
-			Limit:    100,
+			After:     cursor,
+			Workflow:  wf,
+			Limit:     100,
+			Workflows: p.WorkflowFilter(),
 		})
 		if err != nil {
 			return false
@@ -112,9 +118,6 @@ func (h *Handler) streamEventsSSE(w http.ResponseWriter, r *http.Request, p toke
 		red := h.redactor()
 		for _, ev := range events {
 			cursor = ev.Seq
-			if ev.Workflow != "" && !p.AllowsWorkflow(ev.Workflow) {
-				continue
-			}
 			ev.Data = red.Value(ev.Data)
 			b, err := json.Marshal(ev)
 			if err != nil {
@@ -137,6 +140,11 @@ func (h *Handler) streamEventsSSE(w http.ResponseWriter, r *http.Request, p toke
 		select {
 		case <-r.Context().Done():
 			return
+		case <-h.stopping:
+			// serve is stopping: say so, then end the stream.
+			_, _ = fmt.Fprint(w, ": server stopping\n\n")
+			flusher.Flush()
+			return
 		case <-ch:
 			if !sendBatch() {
 				return
@@ -146,10 +154,29 @@ func (h *Handler) streamEventsSSE(w http.ResponseWriter, r *http.Request, p toke
 				return
 			}
 		case <-keepalive.C:
+			if !h.stillValid(r, p) {
+				return
+			}
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
 		}
 	}
+}
+
+// stillValid reports whether the request's token still authenticates as
+// the same principal: not revoked or expired, with the same scopes and
+// workflows. A long stream checks it again as it goes.
+func (h *Handler) stillValid(r *http.Request, p tokens.Principal) bool {
+	scheme, raw, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		// Only the open loopback UI's admin has no token.
+		return r.Header.Get("Authorization") == "" && p.Open
+	}
+	if h.opts.Auth == nil {
+		return false
+	}
+	cur, valid := h.opts.Auth.Authenticate(strings.TrimSpace(raw), h.opts.Now())
+	return valid && cur.ID == p.ID && slices.Equal(cur.Scopes, p.Scopes) && slices.Equal(cur.Workflows, p.Workflows)
 }

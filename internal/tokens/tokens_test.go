@@ -123,3 +123,46 @@ func TestAuthenticatorLegacyFallback(t *testing.T) {
 		t.Fatal("new legacy token should verify after rotation")
 	}
 }
+
+// TestAdminWorkflows checks that an admin token cannot be given a workflow
+// list, that an edit token can, and that a tokens.yaml written before the
+// rule still loads, with the admin token's list dropped and named.
+func TestAdminWorkflows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	_, err := Update(path, func(s *Set) error {
+		_, _, err := s.Add(CreateOptions{Name: "adm", Scopes: []Scope{ScopeAdmin}, Workflows: []string{"a"}})
+		return err
+	})
+	if err != ErrAdminWorkflows {
+		t.Fatalf("admin with workflows: err %v, want ErrAdminWorkflows", err)
+	}
+	if _, err := Update(path, func(s *Set) error {
+		_, _, err := s.Add(CreateOptions{Name: "ed", Scopes: []Scope{ScopeEdit}, Workflows: []string{"a"}})
+		return err
+	}); err != nil {
+		t.Fatalf("edit with workflows: %v", err)
+	}
+
+	old := `tokens:
+  - id: 087e080c
+    name: adma
+    hash: sha256:` + strings.Repeat("ab", 32) + `
+    scopes: [admin]
+    workflows: [a]
+    created_at: 2026-12-15T10:00:00Z
+`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set, err := Load(path)
+	if err != nil {
+		t.Fatalf("an old admin token with workflows does not load: %v", err)
+	}
+	tok, ok := set.Get("adma")
+	if !ok || len(tok.Workflows) != 0 {
+		t.Fatalf("adma: %+v, want no workflows", tok)
+	}
+	if got := set.AdminWithWorkflows(); len(got) != 1 || got[0] != "adma" {
+		t.Fatalf("AdminWithWorkflows = %v, want [adma]", got)
+	}
+}

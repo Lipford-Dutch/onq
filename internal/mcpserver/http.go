@@ -81,6 +81,14 @@ func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
 			return
 		}
 		addr, now := lockout.ClientAddr(r, opts.TrustProxy), opts.Now()
+		// A right scoped token gets in without the wrong-token brake, so
+		// other clients' wrong tokens from this address never slow it.
+		if scheme, tok, ok := strings.Cut(auth, " "); ok && strings.EqualFold(scheme, "Bearer") {
+			if p, valid := opts.Auth.AuthenticateScoped(strings.TrimSpace(tok), now); valid {
+				mcpHandler.ServeHTTP(w, r.WithContext(tokens.WithPrincipal(r.Context(), p)))
+				return
+			}
+		}
 		if wait := lim.Wait(addr, now); wait > 0 {
 			secs := max(int(wait.Round(time.Second)/time.Second), 1)
 			w.Header().Set("Retry-After", fmt.Sprint(secs))
@@ -118,7 +126,6 @@ func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		lim.Reset(addr)
 		mcpHandler.ServeHTTP(w, r.WithContext(tokens.WithPrincipal(r.Context(), principal)))
 	})
 }

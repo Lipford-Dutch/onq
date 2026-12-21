@@ -146,6 +146,17 @@ func CheckWorkflows(slugs []string) ([]string, error) {
 	return out, nil
 }
 
+// ErrAdminWorkflows refuses a workflow list on an admin token.
+var ErrAdminWorkflows = errors.New("an admin token is never limited to workflows, since it can make new tokens; leave workflows empty, or give the token read, run or edit")
+
+// checkAdminWorkflows refuses a workflow list on a token with the admin scope.
+func checkAdminWorkflows(scopes []Scope, wfs []string) error {
+	if len(wfs) > 0 && slices.Contains(scopes, ScopeAdmin) {
+		return ErrAdminWorkflows
+	}
+	return nil
+}
+
 // Token is one stored token record in tokens.yaml. Hash is sha256:<hex>;
 // the plaintext secret is never stored.
 type Token struct {
@@ -218,6 +229,15 @@ func (p Principal) AllowsWorkflow(slug string) bool {
 	return slices.Contains(p.Workflows, slug)
 }
 
+// WorkflowFilter is the list of workflows p may see, for a query to keep
+// to, or nil when p may see all of them.
+func (p Principal) WorkflowFilter() []string {
+	if len(p.Workflows) == 0 || p.HasScope(ScopeAdmin) {
+		return nil
+	}
+	return append([]string(nil), p.Workflows...)
+}
+
 // Allows reports whether p has scope need and access to workflow slug (if non-empty).
 func (p Principal) Allows(need Scope, slug string) bool {
 	return p.HasScope(need) && p.AllowsWorkflow(slug)
@@ -271,7 +291,18 @@ type CreateOptions struct {
 
 // Set is an immutable snapshot of tokens loaded from tokens.yaml.
 type Set struct {
-	tokens []Token // sorted by CreatedAt, then Name
+	tokens     []Token  // sorted by CreatedAt, then Name
+	adminLists []string // admin tokens whose stored workflow list was dropped
+}
+
+// AdminWithWorkflows names the admin tokens that tokens.yaml gives a
+// workflow list. The list never limited them and is not kept: they are
+// listed as allowed all workflows.
+func (s *Set) AdminWithWorkflows() []string {
+	if s == nil {
+		return nil
+	}
+	return append([]string(nil), s.adminLists...)
 }
 
 // Len returns the number of tokens in the set.
@@ -320,6 +351,9 @@ func (s *Set) Add(opts CreateOptions) (Token, string, error) {
 	}
 	wfs, err := CheckWorkflows(opts.Workflows)
 	if err != nil {
+		return Token{}, "", err
+	}
+	if err := checkAdminWorkflows(scopes, wfs); err != nil {
 		return Token{}, "", err
 	}
 	for _, t := range s.tokens {
@@ -478,6 +512,12 @@ func parse(path string, b []byte) (*Set, error) {
 		}
 		t.Scopes = scopes
 		t.Workflows = wfs
+		if checkAdminWorkflows(scopes, wfs) != nil {
+			// Written before admin refused a list: it never limited the
+			// token, so it is dropped and serve says so.
+			t.Workflows = nil
+			s.adminLists = append(s.adminLists, t.Name)
+		}
 		s.tokens = append(s.tokens, t)
 	}
 	sortTokens(s.tokens)
@@ -564,6 +604,17 @@ func (a *Authenticator) Enabled() bool {
 		return true
 	}
 	return false
+}
+
+// AuthenticateScoped verifies raw against the scoped tokens of tokens.yaml
+// only. A scoped token holds 32 random bytes, so there is nothing to guess:
+// a right one needs no wrong-token brake, while the user-chosen legacy
+// mcp_token does.
+func (a *Authenticator) AuthenticateScoped(raw string, now time.Time) (Principal, bool) {
+	if a == nil || a.Live == nil || !strings.HasPrefix(raw, Prefix) {
+		return Principal{}, false
+	}
+	return a.Live.Current().Verify(raw, now)
 }
 
 // Authenticate verifies raw against scoped tokens first, then legacy mcp_token.

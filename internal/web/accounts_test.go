@@ -118,12 +118,17 @@ func (a *accountSite) logInAs(t *testing.T, name, password string) (*client, *ht
 
 func (c *client) logInName(t *testing.T, name, password string) (*http.Response, string) {
 	t.Helper()
+	return c.logInNameNext(t, name, password, "/")
+}
+
+func (c *client) logInNameNext(t *testing.T, name, password, next string) (*http.Response, string) {
+	t.Helper()
 	_, page := c.do(t, "GET", "/login", nil, nil)
 	m := tokenRE.FindStringSubmatch(page)
 	if m == nil {
 		t.Fatalf("login page has no token: %s", page)
 	}
-	return c.do(t, "POST", "/login", url.Values{"csrf": {m[1]}, "name": {name}, "password": {password}, "next": {"/"}}, nil)
+	return c.do(t, "POST", "/login", url.Values{"csrf": {m[1]}, "name": {name}, "password": {password}, "next": {next}}, nil)
 }
 
 // token is the browser's form token, from any page it can open.
@@ -430,13 +435,61 @@ func TestAccountLockout(t *testing.T) {
 			t.Fatalf("try %d: %d", i+1, resp.StatusCode)
 		}
 	}
-	c.logInName(t, "nobody", "wrong-password-x") // an unknown name counts too
+	c.logInName(t, "nobody", "wrong-password-x") // an unknown name has its own count
+	if resp, _ := c.logInName(t, "vi", "wrong-password-x"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("sixth wrong try: %d", resp.StatusCode)
+	}
 	if resp, _ := c.logInName(t, "vi", pwViewer); resp.StatusCode != http.StatusTooManyRequests {
 		t.Errorf("right password while locked out: %d", resp.StatusCode)
+	}
+	if resp, _ := newClient(a.URL).logInName(t, "ed", pwEditor); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("another account from the same address: %d", resp.StatusCode)
 	}
 	a.clock.add(longestWait)
 	if resp, _ := c.logInName(t, "vi", pwViewer); resp.StatusCode != http.StatusSeeOther {
 		t.Errorf("after the wait: %d", resp.StatusCode)
+	}
+}
+
+// TestLockoutInterleaved checks that one account's right password does not
+// clear the wrong ones another account's name ran up from the same address:
+// five wrong for ad, vi logs in, one more wrong for ad, and ad is locked.
+func TestLockoutInterleaved(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true})
+	c := newClient(a.URL)
+	for i := 0; i < freeTries; i++ {
+		if resp, _ := c.logInName(t, "ad", "wrong-password-x"); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("try %d: %d", i+1, resp.StatusCode)
+		}
+	}
+	if resp, _ := newClient(a.URL).logInName(t, "vi", pwViewer); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("vi's right password: %d", resp.StatusCode)
+	}
+	if resp, _ := c.logInName(t, "ad", "wrong-password-x"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("sixth wrong try: %d", resp.StatusCode)
+	}
+	if resp, _ := c.logInName(t, "ad", "wrong-password-x"); resp.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("seventh try for ad after vi logged in between: %d, want 429", resp.StatusCode)
+	}
+	if resp, _ := newClient(a.URL).logInName(t, "vi", pwViewer); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("vi while ad is locked: %d", resp.StatusCode)
+	}
+}
+
+// TestProfilePasswordLockout checks that a locked-out password change says
+// how long to wait, as the login does.
+func TestProfilePasswordLockout(t *testing.T) {
+	a := newAccountSite(t, accountSiteOpts{accounts: true})
+	vi, _, _ := a.logInAs(t, "vi", pwViewer)
+	wrong := url.Values{"current": {"wrong-password-x"}, "new": {"new-password-77"}, "again": {"new-password-77"}}
+	for i := 0; i <= freeTries; i++ {
+		if resp, _ := vi.post(t, "/profile/password", wrong); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("wrong try %d: %d", i+1, resp.StatusCode)
+		}
+	}
+	resp, page := vi.post(t, "/profile/password", wrong)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "1" || !strings.Contains(page, "Try again in 1s.") {
+		t.Errorf("locked out: %d Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
 }
 

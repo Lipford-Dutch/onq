@@ -343,9 +343,15 @@ time=... event=listening addr=127.0.0.1:8377 version=0.1.0 workflows=2 invalid=0
 `mcp_token` is read at start, like `web_password` (restart `onq serve` after
 changing it). Without `mcp_token`, `/mcp` returns `404` and the log says
 `mcp=off`. Like `/hooks/`, `/mcp` is outside the web UI login and form
-checks; wrong tokens are slowed by client address with the same policy as
-`web_password` (honoring `trust_proxy`), and runs it starts are recorded with
-the trigger `mcp`. If you expose `/mcp` behind a reverse proxy or tunnel, set
+checks; wrong tokens are slowed by client address (honoring `trust_proxy`):
+after 5 wrong tokens from one address, each try from it waits a second, then
+longer, up to 5 minutes. A right token does not clear that count, so one
+client's valid token cannot wipe the wrong ones another sent. A right
+scoped token (`onq_tk_...`, see Tokens below) is never slowed: it is random
+and long, so there is nothing to guess. The legacy `mcp_token`, which you
+chose, goes through the count even when right, so a client using it can be
+slowed by wrong tokens sent from its own address. Runs `/mcp` starts are
+recorded with the trigger `mcp`. If you expose `/mcp` behind a reverse proxy or tunnel, set
 `trust_proxy: true` in `config.yaml`: without it, requests arriving on
 `127.0.0.1` with a non-localhost `Host` header are refused with `403` (invalid
 Host).
@@ -370,6 +376,41 @@ bearer_token_env_var = "ONQ_MCP_TOKEN"
 ```
 
 See [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the tool list.
+
+### Tokens
+
+Scoped tokens let a script, a CI job or an agent use `/api/v1` and `/mcp`
+without the one `mcp_token`. They live in `tokens.yaml` in the data folder,
+each stored only as a hash; `onq serve` notices a change at once. Make one on
+the machine, or as an admin on the web UI's Tokens page or with
+`POST /api/v1/tokens`:
+
+```text
+$ onq tokens create ci --scopes read,run --workflows deploy,build --expires 30d
+```
+
+The token is shown once. Send it as `Authorization: Bearer <token>`.
+
+- **Scopes.** `read` sees workflows, runs and events. `run` also starts runs,
+  re-runs and cancels them. `edit` also writes, pauses and deletes
+  workflows. `admin` can do everything, including making and revoking
+  tokens.
+- **`--workflows`** limits what a `read` or `run` token sees and starts to
+  the workflows named: other workflows and their runs and events are not
+  listed, and asking for one by name or run id is answered as if it did not
+  exist. It is not a secrecy boundary for an `edit` token: an `edit` token
+  can change its workflows to read any secret by name and run any command,
+  so treat it like an editor's account. An `admin` token cannot be limited
+  (it can make an unlimited token), so `--workflows` with `admin` is
+  refused. A `tokens.yaml` from before this rule that gives an admin token a
+  list still loads; the token is listed as allowed `all` workflows and
+  `serve` logs `event=token-workflows-ignored` naming it at start.
+- **Revoking** (`onq tokens revoke <name>`) takes effect at once, also for an
+  event stream (`GET /api/v1/events` as `text/event-stream`) the token has
+  open: the stream ends. So does a change to the token's scopes or
+  workflows, or its expiry.
+- Wrong tokens are slowed as on `/mcp` (above); a right scoped token is
+  never slowed.
 
 ## Connect an agent
 
@@ -506,9 +547,14 @@ $ onq serve --listen 0.0.0.0:8377
 time=... event=listening addr=[::]:8377 version=0.3.0 workflows=2 invalid=0 web=accounts
 ```
 
-A login lasts 30 days, until Log out, or until `serve` restarts. After 5
-wrong passwords from one address, each try waits a second, then longer, up
-to 5 minutes. Only four passwords are checked at a time, so a flood of
+A login lasts 30 days, until Log out, or until `serve` restarts. Wrong
+passwords are counted for each name from each address: after 5 wrong
+passwords for one name, the next try for that name waits a second, then
+longer, up to 5 minutes. After 20 wrong passwords from one address for any
+names, every try from it waits the same way. A right password clears only
+its own name's count from that address, never another name's and never the
+address's, which empties an hour after its last wrong password. An IPv6
+address counts by its /64, the block one client usually holds. Only four passwords are checked at a time, so a flood of
 logins cannot slow the workflows down; a login that finds them all busy
 for 5 seconds is asked to try again.
 
