@@ -17,8 +17,8 @@ const Mask = "••••"
 // match ordinary text.
 const minEncoded = 6
 
-// needle is one form of one secret's value to look for.
-type needle struct{ text, name string }
+// needle is one form of one secret's value (or masked trigger value) to look for.
+type needle struct{ text, replacement string }
 
 // Redactor replaces every known secret value with the mask and its name.
 // It finds a value as written, URL-escaped, JSON-escaped and inside base64
@@ -42,12 +42,48 @@ func NewRedactor(s Store) *Redactor {
 				continue
 			}
 			seen[form] = true
-			r.needles = append(r.needles, needle{form, n})
+			r.needles = append(r.needles, needle{form, Mask + " ${secrets." + n + "}"})
 		}
 	}
 	// Longer first, so the name shown for overlapping matches is the longest.
 	sort.SliceStable(r.needles, func(i, j int) bool { return len(r.needles[i].text) > len(r.needles[j].text) })
 	return r
+}
+
+// WithValues returns a Redactor that also replaces each value in values with
+// "•••• (not stored)". Values shorter than MinLength are ignored so ordinary
+// short text is never hidden. Known secrets already in r take precedence.
+func (r *Redactor) WithValues(values ...string) *Redactor {
+	seen := map[string]bool{}
+	var base []needle
+	if r != nil {
+		base = r.needles
+		for _, n := range base {
+			seen[n.text] = true
+		}
+	}
+	const repl = Mask + " (not stored)"
+	var extra []needle
+	for _, v := range values {
+		if len(v) < MinLength {
+			continue
+		}
+		for i, form := range forms(v) {
+			if seen[form] || (i > 0 && len(form) < minEncoded) {
+				continue
+			}
+			seen[form] = true
+			extra = append(extra, needle{form, repl})
+		}
+	}
+	if len(extra) == 0 {
+		return r
+	}
+	out := &Redactor{needles: make([]needle, 0, len(base)+len(extra))}
+	out.needles = append(out.needles, base...)
+	out.needles = append(out.needles, extra...)
+	sort.SliceStable(out.needles, func(i, j int) bool { return len(out.needles[i].text) > len(out.needles[j].text) })
+	return out
 }
 
 // forms returns v as written first, then its encoded forms.
@@ -89,8 +125,8 @@ func (r *Redactor) String(s string) string {
 		return s
 	}
 	type span struct {
-		from, to int
-		name     string
+		from, to    int
+		replacement string
 	}
 	var spans []span
 	for _, n := range r.needles {
@@ -99,7 +135,7 @@ func (r *Redactor) String(s string) string {
 			if i < 0 {
 				break
 			}
-			spans = append(spans, span{at + i, at + i + len(n.text), n.name})
+			spans = append(spans, span{at + i, at + i + len(n.text), n.replacement})
 			at += i + 1
 		}
 	}
@@ -116,7 +152,7 @@ func (r *Redactor) String(s string) string {
 			cur.to = max(cur.to, spans[i].to)
 		}
 		b.WriteString(s[pos:cur.from])
-		b.WriteString(Mask + " ${secrets." + cur.name + "}")
+		b.WriteString(cur.replacement)
 		pos = cur.to
 	}
 	b.WriteString(s[pos:])

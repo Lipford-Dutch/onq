@@ -156,7 +156,8 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 	if meta.WorkflowYAML == "" {
 		meta.WorkflowYAML = wf.YAML
 	}
-	rec := r.db.Recorder(secrets.NewRedactor(r.sec), meta)
+	stored, maskedVals := storedWebhookPayload(kind, payload)
+	rec := r.db.Recorder(secrets.NewRedactor(r.sec).WithValues(maskedVals...), meta)
 	b := r.busy[wf.Slug]
 	if b == nil {
 		b = &busy{}
@@ -184,7 +185,6 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		}
 		return Fired{}, ErrBusy
 	}
-	stored := storedWebhookPayload(kind, payload)
 	if reason != "" {
 		id, err := rec.Skipped(wf.Slug, stored, r.now(), reason)
 		if err != nil {
