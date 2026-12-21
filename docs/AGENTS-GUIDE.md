@@ -6,7 +6,8 @@ command. This is for an agent writing workflows for a person. The repo's own
 `AGENTS.md` is a different file: it is for agents working on OnQ's code.
 
 You need the file format, [FORMAT.md](FORMAT.md), open while you write, and
-a data folder (`onq init <dir>`, then `export ONQ_DATA=<dir>`). Add
+a data folder (`onq init <dir>`, then `export ONQ_DATA=<dir>`), or a remote
+server ([REMOTE.md](REMOTE.md)). Add
 `--json` to any command for output you can parse; it is never colored.
 
 ## The loop
