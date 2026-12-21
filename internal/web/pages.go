@@ -292,10 +292,11 @@ func segments(text string) []seg {
 
 type workflowsPage struct {
 	base
-	Dir       string
-	Summary   string
-	CanEdit   bool
-	Workflows []wfRow
+	Dir        string
+	Summary    string
+	CanEdit    bool
+	GitProblem string
+	Workflows  []wfRow
 }
 
 // workflows is GET /: every workflow, its trigger and its last run.
@@ -305,7 +306,7 @@ func (s *server) workflows(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	p := workflowsPage{base: s.base(w, r, "workflows"), Dir: s.clean(s.Workflows.Dir()), CanEdit: s.mayEdit(r)}
+	p := workflowsPage{base: s.base(w, r, "workflows"), Dir: s.clean(s.Workflows.Dir()), CanEdit: s.mayEdit(r), GitProblem: s.takeNotice(r.URL.Query().Get("notice"))}
 	failing, invalid := 0, 0
 	for _, f := range files {
 		row := s.wfRow(f)
@@ -495,6 +496,7 @@ type workflowPage struct {
 	base
 	WF           wfRow
 	CanEdit      bool
+	GitProblem   string
 	Steps        []stepRow
 	OnFailure    []stepRow
 	Source       []seg
@@ -588,7 +590,7 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 		}
 	}
 	p := workflowPage{
-		base: s.base(w, r, "workflows"), WF: s.wfRow(f), CanEdit: s.mayEdit(r), Source: segments(s.clean(string(f.Source))),
+		base: s.base(w, r, "workflows"), WF: s.wfRow(f), CanEdit: s.mayEdit(r), GitProblem: s.takeNotice(r.URL.Query().Get("notice")), Source: segments(s.clean(string(f.Source))),
 		Payload: s.clean(payload), PayloadError: s.clean(payloadErr), DryRun: preview,
 	}
 	if f.Active && f.Workflow.Trigger.Kind == workflow.Webhook && f.Workflow.Trigger.Path != "" {

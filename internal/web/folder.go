@@ -200,7 +200,13 @@ func (f *Folder) Save(ctx context.Context, slug, text, expectedHash string) (wfi
 
 // Delete removes a workflow file.
 func (f *Folder) Delete(ctx context.Context, slug string) error {
-	return f.files().DeleteContext(ctx, slug)
+	_, err := f.DeleteResult(ctx, slug)
+	return err
+}
+
+// DeleteResult removes a workflow file and returns the git_commit_on_save outcome.
+func (f *Folder) DeleteResult(ctx context.Context, slug string) (wfiles.GitResult, error) {
+	return f.files().DeleteResult(ctx, slug)
 }
 
 // startSignal passes the run's id on as soon as the recorder has stored it.

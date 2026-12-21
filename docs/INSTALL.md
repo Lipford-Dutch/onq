@@ -449,13 +449,17 @@ changes a workflow. Editors see only secret, MCP server and agent names
 on Settings. Admins also see server details and can manage secrets.
 
 To record workflow changes locally, set `git_commit_on_save: true` in
-`config.yaml` and restart OnQ. This is off by default. Install Git and put
-`workflows/` inside a trusted Git repository first. Keep the secrets file
-and the rest of the data folder outside version control. Each create, edit,
-pause, resume or deletion through the web UI, REST or MCP commits just that
-workflow, with the account or token name when available. The local pause
-and resume commands also use this setting. OnQ never pushes. An unchanged
-save skips the commit. Git errors are logged and the file change stands.
+`config.yaml` and restart OnQ. This is off by default. Install Git and
+initialize a Git repository whose top level is either `workflows/` or the
+data folder itself. If `workflows/` merely sits inside a larger parent
+repository (such as a home-directory dotfiles repo), OnQ skips the commit
+and reports why rather than committing into the enclosing repository. Keep
+the secrets file and the rest of the data folder outside version control.
+Each create, edit, pause, resume or deletion through the web UI, REST or MCP
+commits just that workflow, with the account or token name when available.
+The local pause and resume commands also use this setting. OnQ never pushes.
+An unchanged save skips the commit. If Git skips or fails a commit, the file
+change still stands, the reason is logged, and the browser editor shows it.
 
 ![The run page](screenshots/run-light.png#only-light)
 ![The run page](screenshots/run-dark.png#only-dark)

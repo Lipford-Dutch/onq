@@ -56,7 +56,8 @@ type File struct {
 	File string // "<slug>.yaml"
 	Path string // full path on disk
 	Text string
-	Hash string // SHA-256 hex digest of Text
+	Hash string    // SHA-256 hex digest of Text
+	Git  GitResult // outcome of git_commit_on_save on Create/Save
 }
 
 // Validation is the result of checking a workflow's text.
@@ -362,13 +363,14 @@ func (s *Store) Create(ctx context.Context, slug, text string) (File, error) {
 	if err := writeAtomic(s.dir, path, []byte(text)); err != nil {
 		return File{}, err
 	}
-	s.commit(ctx, path, false)
+	gitRes := s.commit(ctx, path, false)
 	return File{
 		Slug: slug,
 		File: slug + ".yaml",
 		Path: path,
 		Text: text,
 		Hash: Hash([]byte(text)),
+		Git:  gitRes,
 	}, nil
 }
 
@@ -410,9 +412,11 @@ func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File
 	if err := writeAtomic(s.dir, path, []byte(text)); err != nil {
 		return File{}, err
 	}
+	var gitRes GitResult
 	if string(cur) != text {
-		s.commit(ctx, path, false)
+		gitRes = s.commit(ctx, path, false)
 	} else if s.gitLog != nil {
+		gitRes = GitResult{Status: GitSkipped, Reason: "unchanged workflow"}
 		fmt.Fprintln(s.gitLog, "onq: unchanged workflow, skipping Git commit")
 	}
 	return File{
@@ -421,6 +425,7 @@ func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File
 		Path: path,
 		Text: text,
 		Hash: Hash([]byte(text)),
+		Git:  gitRes,
 	}, nil
 }
 
@@ -429,20 +434,27 @@ func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File
 func (s *Store) Delete(slug string) error { return s.DeleteContext(context.Background(), slug) }
 
 func (s *Store) DeleteContext(ctx context.Context, slug string) error {
+	_, err := s.DeleteResult(ctx, slug)
+	return err
+}
+
+// DeleteResult removes the workflow file for slug and returns the outcome of
+// git_commit_on_save. It returns ErrNotFound if no such file exists.
+func (s *Store) DeleteResult(ctx context.Context, slug string) (GitResult, error) {
 	path, err := s.existingPathFor(slug)
 	if err != nil {
-		return err
+		return GitResult{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err = os.Remove(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("no workflow %q: %w", slug, ErrNotFound)
+		return GitResult{}, fmt.Errorf("no workflow %q: %w", slug, ErrNotFound)
 	}
-	if err == nil {
-		s.commit(ctx, path, true)
+	if err != nil {
+		return GitResult{}, err
 	}
-	return err
+	return s.commit(ctx, path, true), nil
 }
 
 // redactionMarkLine returns the 1-based line number of the first occurrence
