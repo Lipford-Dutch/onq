@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/filelock"
 )
 
 const pw = "a-long-password-1"
@@ -373,5 +375,27 @@ func TestLiveNoticesMode(t *testing.T) {
 	l.Current()
 	if len(got) != 1 || got[0] == nil || !strings.Contains(got[0].Error(), "chmod 600") {
 		t.Errorf("reloads after chmod 644: %v", got)
+	}
+}
+
+func TestAccountsHeldLockTimesOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	unlock, err := filelock.Lock(path)
+	if err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	defer unlock()
+
+	prev := filelock.Timeout
+	filelock.Timeout = 150 * time.Millisecond
+	t.Cleanup(func() { filelock.Timeout = prev })
+
+	start := time.Now()
+	_, err = Update(path, func(s *Set) error { return s.Add("keith", "", Admin, pw) })
+	if err == nil || !strings.Contains(err.Error(), "another onq is changing the accounts file; try again") {
+		t.Fatalf("Update with held lock = %v, want plain busy message", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Update took %v, expected bounded timeout", elapsed)
 	}
 }

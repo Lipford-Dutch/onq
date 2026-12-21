@@ -13,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/filelock"
 )
 
 func TestFromEnv(t *testing.T) {
@@ -274,5 +277,27 @@ func TestSecretsConcurrentTwoProcessesLoseNone(t *testing.T) {
 	}
 	if len(f.Names()) != len(prefixes)*perProc {
 		t.Fatalf("got %d secrets, want %d", len(f.Names()), len(prefixes)*perProc)
+	}
+}
+
+func TestSecretsHeldLockTimesOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	unlock, err := filelock.Lock(path)
+	if err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	defer unlock()
+
+	prev := filelock.Timeout
+	filelock.Timeout = 150 * time.Millisecond
+	t.Cleanup(func() { filelock.Timeout = prev })
+
+	start := time.Now()
+	err = SetInFile(path, "held_one", "value-123456")
+	if err == nil || !strings.Contains(err.Error(), "another onq is changing the secrets file; try again") {
+		t.Fatalf("SetInFile with held lock = %v, want plain busy message", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("SetInFile took %v, expected bounded timeout", elapsed)
 	}
 }

@@ -440,6 +440,9 @@ var afterUpdate func()
 func update(path string, change func(*Set) error) (*Set, stat, error) {
 	s, st, err := func() (*Set, stat, error) {
 		unlock, err := filelock.Lock(path)
+		if errors.Is(err, filelock.ErrBusy) {
+			return nil, stat{}, errors.New("another onq is changing the accounts file; try again")
+		}
 		if err != nil {
 			return nil, stat{}, err
 		}
