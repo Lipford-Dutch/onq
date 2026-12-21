@@ -79,7 +79,7 @@ steps:
 		t.Fatalf("leaky: %d %s", w.Code, w.Body)
 	}
 	w = env.do("POST", "/api/v1/runs/2/rerun", env.adminToken, `{}`, nil)
-	if w.Code != 422 || !strings.Contains(w.Body.String(), `step \"say\"`) || !strings.Contains(w.Body.String(), "onq rerun 2 --all") {
+	if w.Code != 422 || !strings.Contains(w.Body.String(), `step \"say\"`) || !strings.Contains(w.Body.String(), "all: true re-runs every step, and from_step re-runs from an earlier step") || strings.Contains(w.Body.String(), "onq rerun") {
 		t.Fatalf("rerun: %d %s", w.Code, w.Body)
 	}
 }
@@ -101,5 +101,36 @@ func TestCancelledByNull(t *testing.T) {
 		if tc.want == "" && strings.Contains(string(b), "cancelled_by") || tc.want != "" && !strings.Contains(string(b), tc.want) {
 			t.Errorf("run %d: %s", tc.run.ID, b)
 		}
+	}
+}
+
+// A rerun over REST whose stored payload holds a credential header history
+// did not keep, read by a step, is refused before it starts, in REST's words.
+func TestRerunMaskedPayloadAPI(t *testing.T) {
+	env := newTestEnv(t)
+	src := `name: Hdr
+on: {webhook: {path: /hooks/hdr}}
+steps:
+  - name: b
+    command: {argv: [sh, -c, "exit 1"]}
+  - name: send
+    command: {argv: [echo, '${trigger.headers["x-api-key"]}']}
+`
+	if err := os.WriteFile(filepath.Join(env.dir, "workflows", "hdr.yaml"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env.svc.Scan()
+	if w := env.do("POST", "/api/v1/workflows/hdr/run", env.adminToken, `{"wait":true,"payload":{"headers":{"x-api-key":"•••• (not stored)"}}}`, nil); w.Code != 200 {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	for _, body := range []string{`{}`, `{"all":true}`} {
+		w := env.do("POST", "/api/v1/runs/1/rerun", env.adminToken, body, nil)
+		if w.Code != 422 || !strings.Contains(w.Body.String(), `its input uses a value the history did not keep (trigger.headers[\"x-api-key\"])`) ||
+			!strings.Contains(w.Body.String(), "(`payload`)") || strings.Contains(w.Body.String(), "--payload") {
+			t.Fatalf("rerun %s: %d %s", body, w.Code, w.Body)
+		}
+	}
+	if w := env.do("POST", "/api/v1/runs/1/rerun", env.adminToken, `{"all":true,"payload":{"headers":{"x-api-key":"realkey-ABCDEF-123"}}}`, nil); w.Code != 202 {
+		t.Fatalf("rerun with a payload: %d %s", w.Code, w.Body)
 	}
 }

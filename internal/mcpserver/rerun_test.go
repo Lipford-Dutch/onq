@@ -159,13 +159,56 @@ steps:
 			res := callTool(t, cs, "rerun", map[string]any{"id": first.RunID})
 			msg := toolText(res)
 			if !res.IsError || !strings.Contains(msg, "VALIDATION_FAILED") || !strings.Contains(msg, "redacted") ||
-				!strings.Contains(msg, "--all") || strings.Contains(msg, secret) {
+				!strings.Contains(msg, "all: true re-runs every step") || strings.Contains(msg, "--all") || strings.Contains(msg, secret) {
 				t.Fatalf("resume over a redacted output: %s", msg)
 			}
 			var all RunResult
 			decodeResult(t, callTool(t, cs, "rerun", map[string]any{"id": first.RunID, "all": true, "wait": true}), &all)
 			if all.Status != "failed" || stepStatuses(all)["first"] != "ok" {
 				t.Fatalf("rerun all: %+v", all)
+			}
+		})
+	}
+}
+
+// TestMCPRerunRefusesMaskedPayload checks that a rerun over MCP with a
+// stored payload whose credential header history did not keep is refused
+// before anything runs, in MCP's words, and runs with a payload that has it.
+func TestMCPRerunRefusesMaskedPayload(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "sent")
+	text := `name: Hdr
+overlap: allow
+on:
+  webhook:
+    path: /hooks/twostep
+steps:
+  - name: first
+    command:
+      shell: exit 3
+  - name: send
+    command:
+      argv: [sh, -c, 'echo "K=$0" >> ` + out + `', '${trigger.headers["x-api-key"]}']
+`
+	for name, mk := range rerunBackends(t, secrets.Map{}, text) {
+		t.Run(name, func(t *testing.T) {
+			b, _ := mk()
+			cs := connectInMemory(t, b)
+			var first RunResult
+			decodeResult(t, callTool(t, cs, "run_workflow", map[string]any{"slug": "twostep", "wait": true,
+				"payload": map[string]any{"headers": map[string]any{"x-api-key": "•••• (not stored)"}}}), &first)
+			for _, args := range []map[string]any{{"id": first.RunID}, {"id": first.RunID, "all": true}} {
+				res := callTool(t, cs, "rerun", args)
+				msg := toolText(res)
+				if !res.IsError || !strings.Contains(msg, "VALIDATION_FAILED") || !strings.Contains(msg, `step "send": its input uses a value the history did not keep (trigger.headers["x-api-key"])`) ||
+					!strings.Contains(msg, "(`payload`)") || strings.Contains(msg, "--payload") {
+					t.Fatalf("rerun %v: %s", args, msg)
+				}
+			}
+			var again RunResult
+			decodeResult(t, callTool(t, cs, "rerun", map[string]any{"id": first.RunID, "all": true, "wait": true,
+				"payload": map[string]any{"headers": map[string]any{"x-api-key": "realkey-ABCDEF-123"}}}), &again)
+			if b, _ := os.ReadFile(out); strings.Contains(string(b), "not stored") {
+				t.Fatalf("the masked value reached a step: %q", b)
 			}
 		})
 	}

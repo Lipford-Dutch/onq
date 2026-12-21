@@ -228,7 +228,7 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 		return
 	}
 
-	meta, err := PlanRerun(old, target, body.From, body.All)
+	meta, err := PlanRerun(r.Context(), old, target, body.From, body.All, old.Payload)
 	if err != nil {
 		writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Cannot resume", err.Error(), nil)
 		return

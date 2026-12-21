@@ -730,13 +730,33 @@ A resume never passes on a value history did not keep whole. If the stored
 output of a step it would reuse holds a redacted secret
 (`•••• ${secrets.<name>}`) or a `[cut at ...]` note, the rerun is refused,
 naming the step: `onq rerun 42 --all` re-runs every step, and
-`--from <step>` re-runs from an earlier one. The CLI exits 4, REST answers
-`422`, the MCP `rerun` tool answers `VALIDATION_FAILED`, all in the same
-words, and the run page shows the reason in place of its resume button.
-`onq rerun 42 --check` prints the plan (the steps it would reuse, the step
-it starts at, the `for_each` items it keeps, or why it is refused) and
-starts nothing: exit 0 when the rerun would start, 4 when it would be
-refused.
+`--from <step>` re-runs from an earlier one (REST and MCP say `all: true`
+and `from_step`). The CLI exits 4, REST answers `422`, the MCP `rerun`
+tool answers `VALIDATION_FAILED`, and the run page shows the reason in
+place of its resume button.
+
+Nor does any rerun with the stored payload (a resume, `--all`, REST, MCP or
+the run page's buttons) hand a step a value the stored payload holds
+masked: a credential header or query value (`•••• (not stored)`) or a
+secret (`•••• ${secrets.<name>}`). A step whose input, once its expressions
+are resolved, holds one does not run; it fails with
+`step "send": its input uses a value the history did not keep
+(trigger.headers["x-api-key"]): re-run with a payload that has it
+(`--payload <file>`)`. When the rerun can tell before it starts (the step
+reads only the payload and the outputs it reuses), it is refused up front
+as above, and nothing runs. A step that does not read the masked field runs
+as before, so a webhook with a signature header no step reads re-runs
+fine; a rerun given a new payload is not affected. The CLI's note
+"secret values in it were stored redacted" appears only when the stored
+payload really holds a masked value.
+
+`onq rerun 42 --check` prints the plan and starts nothing: the step it
+starts at, the steps whose stored output it reuses, the `for_each` items it
+keeps (`keeps item 0`, `keeps items 0 and 2`; every item runs again when the
+new payload's list differs from the run's), or why it is refused (then
+only the outputs that could still be reused are listed). It exits 0 when
+the rerun would start, 4 when it would be refused. REST and MCP plan a
+rerun the same way and answer a refusal in their own terms.
 
 Use `--all` to start over. Runs that did not fail and were not cancelled start over by default.
 The new run records `rerun_of`. The REST endpoint

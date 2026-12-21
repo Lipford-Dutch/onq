@@ -61,6 +61,10 @@ type StepStarter interface {
 type Options struct {
 	FromStep string
 	Prior    []StepResult
+	// Rerun is set for a run that re-runs another. When its payload holds
+	// a value history did not keep (MaskedFields), a step whose input uses
+	// one fails instead of running.
+	Rerun    bool
 	Secrets  secrets.Store // nil: no secrets
 	Recorder Recorder      // nil: nothing is told
 	Clock    Clock         // nil: the real clock
@@ -143,6 +147,9 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	}
 	// A kind that reads secrets from config.yaml finds them in the context.
 	ctx = secrets.WithStore(ctx, store)
+	if opts.Rerun && len(MaskedFields(payload)) > 0 {
+		ctx = withMaskedPayload(ctx)
+	}
 	res := &Result{
 		Workflow:     wf.Slug,
 		WorkflowHash: wf.Hash,
@@ -383,6 +390,10 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 	}
 	in, err := workflow.Resolve(ctx, st.Config, vars)
 	if err != nil {
+		return finish(out.Failed, err)
+	}
+	if err := checkMaskedInput(ctx, st, vars, in); err != nil {
+		sr.Input = in
 		return finish(out.Failed, err)
 	}
 	timeout := st.Timeout
@@ -683,6 +694,9 @@ func runForEachItem(
 	itemVars.Index = int64(index)
 	in, err := workflow.Resolve(ctx, st.Config, itemVars)
 	if err != nil {
+		return nil, 0, err
+	}
+	if err := checkMaskedInput(ctx, st, itemVars, in); err != nil {
 		return nil, 0, err
 	}
 	for n := 1; ; n++ {

@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
@@ -21,21 +24,121 @@ type ResumeError struct{ Msg string }
 
 func (e *ResumeError) Error() string { return e.Msg }
 
-// PlanRerun is what a rerun of old with wf does, for REST and MCP alike: by
-// default it resumes from the step that failed or was cancelled, reusing the
-// outputs of the steps before it; from names another step to start at, and
-// all runs every step. It refuses as `onq rerun` does: a ResumeError for a
-// changed step or a stored output that was redacted or cut. The caller sets
-// the Meta's Trigger and FiredBy.
-func PlanRerun(old *store.Run, wf *workflow.Workflow, from string, all bool) (store.Meta, error) {
+// RerunPlan is what a rerun of a run would do: where it starts, the
+// stored outputs it passes on, the finished for_each items it keeps, and
+// why it would not start. One plan serves `onq rerun` (and its --check),
+// REST and MCP; each words the way out in its own terms (Refusal).
+type RerunPlan struct {
+	RunID       int64    `json:"run_id"`
+	FromStep    string   `json:"from_step"`    // "" when every step runs
+	Reused      []string `json:"reused"`       // steps whose stored output is passed on
+	ReusedItems []int    `json:"reused_items"` // items of from_step (a for_each) not run again
+	// AllItems is set when from_step is a for_each whose list differs from
+	// the run's: every item runs.
+	AllItems bool `json:"all_items,omitempty"`
+	// MaskedPayload is set when the payload holds values history did not
+	// keep (a credential header, a secret) that no step will read.
+	MaskedPayload bool       `json:"masked_payload,omitempty"`
+	Meta          store.Meta `json:"-"`
+	refused       error
+}
+
+// Refused is why the rerun would not start, in the CLI's words, or "".
+func (p *RerunPlan) Refused() string { return p.Refusal(false) }
+
+// Refusal is why the rerun would not start, or "": for REST and MCP when
+// api is true (all, from_step, payload), else for the CLI (--all, --from,
+// --payload).
+func (p *RerunPlan) Refusal(api bool) string {
+	if p.refused == nil {
+		return ""
+	}
+	if api {
+		return engine.ForAPI(p.refused.Error())
+	}
+	return engine.ForRun(p.refused.Error(), p.RunID)
+}
+
+// PlanFor plans a rerun of old with wf and payload (old's stored payload,
+// or the one the request gave). By default it resumes from the step that
+// failed or was cancelled, reusing the outputs of the steps before it; from
+// names another step to start at, and all runs every step. It refuses as
+// `onq rerun` does: for a changed step, a stored output that was redacted
+// or cut, or a step it can resolve whose input would hold a value the
+// history did not keep. The caller sets the Meta's Trigger and FiredBy.
+func PlanFor(ctx context.Context, old *store.Run, wf *workflow.Workflow, from string, all bool, payload any) *RerunPlan {
+	meta := old.Rerun(from, all)
+	plan := &RerunPlan{RunID: old.ID, FromStep: meta.FromStep, Reused: []string{}, ReusedItems: []int{}, Meta: meta}
+	if all && from != "" {
+		plan.refused = ErrRerunOptions
+		return plan
+	}
+	err := engine.ValidateResume(wf, meta.FromStep, meta.Prior)
+	var reuseErr *engine.ReuseError
+	if err != nil && !errors.As(err, &reuseErr) {
+		// A changed or missing step: nothing can be reused.
+		plan.refused = err
+		return plan
+	}
+	var notReused []string
+	if reuseErr != nil {
+		plan.refused, notReused = err, reuseErr.Steps
+	}
+	if meta.FromStep != "" {
+		for _, p := range meta.Prior {
+			if p.Name == meta.FromStep {
+				break
+			}
+			if p.Status != out.Skipped && !slices.Contains(notReused, p.Name) {
+				plan.Reused = append(plan.Reused, p.Name)
+			}
+		}
+		if !slices.Contains(notReused, meta.FromStep) {
+			kept, known := engine.ItemsKept(ctx, wf, meta.FromStep, meta.Prior, payload)
+			plan.ReusedItems = append(plan.ReusedItems, kept...)
+			plan.AllItems = known && len(kept) == 0 && forEachHadItems(meta)
+		}
+	}
+	if plan.refused != nil {
+		return plan
+	}
+	if m := engine.MaskedStep(ctx, wf, meta.FromStep, meta.Prior, payload); m != nil {
+		plan.refused = fmt.Errorf("cannot re-run: step %q: %s", m.Step, m.Error())
+		return plan
+	}
+	plan.MaskedPayload = len(engine.MaskedFields(payload)) > 0
+	return plan
+}
+
+// forEachHadItems reports whether the step meta resumes from kept finished
+// items in the run, so a plan that keeps none says every item runs.
+func forEachHadItems(meta store.Meta) bool {
+	for _, p := range meta.Prior {
+		if p.Name != meta.FromStep {
+			continue
+		}
+		o, _ := p.Output.(map[string]any)
+		results, _ := o["results"].([]any)
+		for _, r := range results {
+			if r != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PlanRerun is PlanFor for REST and MCP: the Meta to fire with, or a
+// ResumeError worded in their terms.
+func PlanRerun(ctx context.Context, old *store.Run, wf *workflow.Workflow, from string, all bool, payload any) (store.Meta, error) {
 	if all && from != "" {
 		return store.Meta{}, ErrRerunOptions
 	}
-	meta := old.Rerun(from, all)
-	if err := engine.ValidateResume(wf, meta.FromStep, meta.Prior); err != nil {
-		return store.Meta{}, &ResumeError{Msg: engine.ForRun(err.Error(), old.ID)}
+	plan := PlanFor(ctx, old, wf, from, all, payload)
+	if msg := plan.Refusal(true); msg != "" {
+		return store.Meta{}, &ResumeError{Msg: msg}
 	}
-	return meta, nil
+	return plan.Meta, nil
 }
 
 // IdempotencyScope is the scope an Idempotency-Key is kept under: the

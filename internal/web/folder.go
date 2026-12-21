@@ -123,7 +123,7 @@ func (f *Folder) Start(slug string, payload any, meta store.Meta) (int64, error)
 		defer f.wg.Done()
 		defer notify.Wait(ctx)
 		defer m.Close()
-		engine.Run(ctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Secrets: f.Secrets, Recorder: started, Clock: f.Clock})
+		engine.Run(ctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Rerun: meta.RerunOf != 0, Secrets: f.Secrets, Recorder: started, Clock: f.Clock})
 	}()
 	id := <-started.id
 	if err := rec.Err(); err != nil || id == 0 {

@@ -125,7 +125,7 @@ func (c *Context) fire(wf *workflow.Workflow, payload any, sec secrets.Store, me
 	defer db.Close()
 	red := secrets.NewRedactor(sec)
 	rec := db.Recorder(red, meta)
-	res := engine.Run(ctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Secrets: sec, Recorder: rec, Clock: c.clock()})
+	res := engine.Run(ctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Rerun: meta.RerunOf != 0, Secrets: sec, Recorder: rec, Clock: c.clock()})
 	printRun(c, res, red, meta.RerunOf)
 	if res.Status == out.Failed || res.Status == out.Cancelled {
 		return exit.RunFailed

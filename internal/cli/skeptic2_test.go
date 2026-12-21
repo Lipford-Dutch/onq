@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +150,129 @@ func TestControlCharactersInCLI(t *testing.T) {
 		if strings.Contains(all.String(), raw) {
 			t.Errorf("CLI output holds %q raw:\n%s", raw, all.String())
 		}
+	}
+}
+
+// A re-run with a stored payload never hands a step a value the history
+// did not keep (#85), and its plan says what it will really do (#89).
+func TestRerunMaskedPayloadAndPlan(t *testing.T) {
+	skipWithoutShell(t)
+	dir := dataDir(t)
+	scratch := t.TempDir()
+	flag, sent := filepath.Join(scratch, "flag"), filepath.Join(scratch, "hdr2out")
+	write := func(name, src string) {
+		if err := os.WriteFile(filepath.Join(dir, "workflows", name+".yaml"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := func(name, text string) string {
+		p := filepath.Join(scratch, name)
+		os.WriteFile(p, []byte(text), 0o600)
+		return p
+	}
+	// The report's hdr2.yaml: b fails until the flag exists, then send
+	// passes the API key header on.
+	write("hdr2", `name: Hdr2
+on: {webhook: {path: /hooks/hdr2}}
+steps:
+  - name: b
+    command: {argv: [test, -f, `+flag+`]}
+  - name: send
+    command: {argv: [sh, -c, 'echo "K=$0" >> `+sent+`', '${trigger.headers["x-api-key"]}']}
+`)
+	// A masked signature header nobody reads.
+	write("quiet", `name: Quiet
+on: {webhook: {path: /hooks/quiet}}
+steps:
+  - name: b
+    command: {argv: [test, -f, `+flag+`]}
+  - name: echo
+    command: {argv: [echo, '${trigger.body.word}']}
+`)
+	write("each", `name: Each
+on: {webhook: {path: /hooks/each}}
+steps:
+  - name: each
+    for_each: ${trigger.body.items}
+    command: {argv: [sh, -c, 'test $0 != c || test -f `+flag+`', '${item}']}
+`)
+	// What history stores for a webhook with a credential header.
+	stored := file("stored.json", `{"headers":{"x-api-key":"•••• (not stored)","webhook-signature":"•••• (not stored)"},"body":{"word":"hi"}}`)
+	for _, wf := range []string{"hdr2", "quiet"} {
+		if code, o, e := runEnv(t, nil, "--data", dir, "run", wf, "--payload", stored); code != exit.RunFailed {
+			t.Fatalf("run %s: %d %s%s", wf, code, o, e)
+		}
+	}
+	os.WriteFile(flag, nil, 0o600)
+	countRuns := func() int {
+		_, stdout, _ := runEnv(t, nil, "--data", dir, "--json", "runs")
+		return strings.Count(stdout, `"id":`)
+	}
+
+	refusal := `cannot re-run: step "send": its input uses a value the history did not keep (trigger.headers["x-api-key"]): re-run with a payload that has it (` + "`--payload <file>`)"
+	for _, args := range [][]string{{"rerun", "1", "--check"}, {"rerun", "1"}, {"rerun", "1", "--all"}, {"rerun", "1", "--all", "--check"}} {
+		before := countRuns()
+		code, stdout, stderr := runEnv(t, nil, append([]string{"--data", dir}, args...)...)
+		if code != exit.Invalid || !strings.Contains(stderr, refusal) {
+			t.Errorf("%v: exit %d\nstdout %s\nstderr %s", args, code, stdout, stderr)
+		}
+		if countRuns() != before {
+			t.Errorf("%v started a run", args)
+		}
+	}
+	if b, _ := os.ReadFile(sent); len(b) > 0 {
+		t.Fatalf("the masked value reached a step: %q", b)
+	}
+	// A new payload with the value runs, and says nothing about redaction.
+	code, stdout, stderr := runEnv(t, nil, "--data", dir, "rerun", "1", "--payload", file("real.json", `{"headers":{"x-api-key":"realkey-ABCDEF-123"}}`))
+	if b, _ := os.ReadFile(sent); code != exit.OK || string(b) != "K=realkey-ABCDEF-123\n" || strings.Contains(stdout, "stored redacted") {
+		t.Errorf("rerun with a payload: %d %q\n%s%s", code, b, stdout, stderr)
+	}
+	// A masked header no step reads re-runs, with the note.
+	code, stdout, stderr = runEnv(t, nil, "--data", dir, "rerun", "2")
+	if code != exit.OK || !strings.Contains(stdout, "rerun of run 2 with its stored payload; secret values in it were stored redacted and stay so") {
+		t.Errorf("quiet rerun: %d\n%s%s", code, stdout, stderr)
+	}
+
+	// The for_each plan.
+	os.Remove(flag)
+	if code, o, e := runEnv(t, nil, "--data", dir, "run", "each", "--payload", file("abc.json", `{"body":{"items":["a","b","c"]}}`)); code != exit.RunFailed {
+		t.Fatalf("run each: %d %s%s", code, o, e)
+	}
+	id := strconv.Itoa(countRuns())
+	// No mask in this payload: no note.
+	code, stdout, _ = runEnv(t, nil, "--data", dir, "rerun", id, "--check")
+	if code != exit.OK || !strings.Contains(stdout, "keeps items 0 and 1 of each and runs the others") {
+		t.Errorf("check same list: %d\n%s", code, stdout)
+	}
+	code, stdout, _ = runEnv(t, nil, "--data", dir, "rerun", id, "--check", "--payload", file("def.json", `{"body":{"items":["d","e","f"]}}`))
+	if code != exit.OK || !strings.Contains(stdout, "runs every item of each: its list differs from run "+id+"'s") || strings.Contains(stdout, "keeps") {
+		t.Errorf("check other list: %d\n%s", code, stdout)
+	}
+	os.WriteFile(flag, nil, 0o600)
+	code, stdout, _ = runEnv(t, nil, "--data", dir, "rerun", id)
+	if code != exit.OK || strings.Contains(stdout, "stored redacted") {
+		t.Errorf("rerun of a clean payload printed the redaction note: %d\n%s", code, stdout)
+	}
+}
+
+// A refused resume does not first say it reuses the outputs it refuses.
+func TestRerunCheckRefusedSaysNoReuse(t *testing.T) {
+	skipWithoutShell(t)
+	dir := dataDir(t)
+	os.WriteFile(filepath.Join(dir, "workflows", "leaky.yaml"), []byte(`name: Leaky
+on: {webhook: {path: /hooks/leaky}}
+steps:
+  - name: plain
+    command: {argv: [echo, hello]}
+  - name: login
+    command: {argv: [echo, "${secrets.api_token}"]}
+  - name: b
+    command: {argv: ["false"]}
+`), 0o644)
+	runEnv(t, fixtureSecrets, "--data", dir, "run", "leaky")
+	code, stdout, stderr := runEnv(t, fixtureSecrets, "--data", dir, "rerun", "1", "--check")
+	if code != exit.Invalid || strings.Contains(stdout, "login\n") || !strings.Contains(stdout, "reuses the stored output of plain\n") || !strings.Contains(stderr, `"login" (a secret in it was redacted)`) {
+		t.Errorf("exit %d\nstdout %s\nstderr %s", code, stdout, stderr)
 	}
 }
