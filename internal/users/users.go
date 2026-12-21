@@ -20,6 +20,7 @@ import (
 	yaml "go.yaml.in/yaml/v4"
 
 	"github.com/Lipford-Dutch/onq/internal/filelock"
+	"github.com/Lipford-Dutch/onq/internal/fsutil"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
@@ -413,7 +414,7 @@ func (s *Set) save(path string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := fsutil.Rename(tmp.Name(), path); err != nil {
 		return err
 	}
 	if len(s.accounts) > 0 {

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/Lipford-Dutch/onq/internal/filelock"
+	"github.com/Lipford-Dutch/onq/internal/fsutil"
 )
 
 // FileName is the secrets file inside the data folder.
@@ -175,7 +176,7 @@ func (f *File) write() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), f.path)
+	return fsutil.Rename(tmp.Name(), f.path)
 }
 
 // PreparePrivate checks inherited Windows permissions before writing any data.
