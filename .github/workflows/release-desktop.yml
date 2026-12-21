@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional existing or new GitHub release tag (leave blank for dry-run artifacts only)'
+        description: 'Existing release tag to rebuild and attach from main (leave blank for dry-run artifacts only)'
         required: false
         default: ''
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-desktop-${{ github.ref }}
+  group: release-desktop-${{ github.event_name == 'push' && github.ref_name || (inputs.release_tag != '' && inputs.release_tag || github.ref) }}
   cancel-in-progress: false
 
 jobs:
@@ -25,42 +25,83 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}
+          fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
 
-      - name: Resolve tag
+      - name: Resolve and verify tag
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
+          set -euo pipefail
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="$REF_NAME"
             RELEASE_TAG="$REF_NAME"
-          elif [ -n "$INPUT_TAG" ]; then
+            APP_VERSION="${TAG#v}"
+          elif [ "$GITHUB_REF_FULL" = "refs/heads/main" ] && [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
             RELEASE_TAG="$INPUT_TAG"
+            APP_VERSION="${TAG#v}"
           else
             TAG="dev-${GITHUB_SHA::7}"
             RELEASE_TAG=""
+            APP_VERSION="0.0.0-dev.${GITHUB_SHA::7}"
+          fi
+          if [ -n "$RELEASE_TAG" ]; then
+            case "$RELEASE_TAG" in
+              v[0-9]*.[0-9]*.[0-9]*) ;;
+              *) echo "::error::Tag '${RELEASE_TAG}' must look like v0.4.0." >&2; exit 1 ;;
+            esac
+            HEAD_SHA="$(git rev-parse HEAD)"
+            TAG_SHA="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
+            if [ "$HEAD_SHA" != "$TAG_SHA" ]; then
+              echo "::error::Checked-out commit ${HEAD_SHA} does not match refs/tags/${RELEASE_TAG} (${TAG_SHA})." >&2
+              exit 1
+            fi
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set desktop app version from tag
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.APP_VERSION;
+            const confPath = "desktop/src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
+            conf.version = ver;
+            fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n");
+            const cargoPath = "desktop/src-tauri/Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8");
+            const updated = cargo.replace(/^version\s*=\s*"[^"]*"/m, `version = "${ver}"`);
+            if (!updated.includes(`version = "${ver}"`)) {
+              throw new Error("Failed to set version in Cargo.toml");
+            }
+            fs.writeFileSync(cargoPath, updated);
+          '
 
       - name: Install Tauri CLI v2
-        run: npm install -g @tauri-apps/cli@2
+        run: npm install -g @tauri-apps/cli@2.13.1
 
       - name: Build OnQ Go binary
         env:
@@ -77,7 +118,20 @@ jobs:
         working-directory: desktop
         run: tauri build --target aarch64-apple-darwin --bundles app
 
+      - name: Verify built app version
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          APP_PATH="desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/OnQ.app"
+          BUILT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+          if [ "$BUILT_VER" != "$APP_VERSION" ]; then
+            echo "::error::Built macOS app version '${BUILT_VER}' does not match expected '${APP_VERSION}'." >&2
+            exit 1
+          fi
+
       - name: Import signing certificate, sign, package DMG, and notarize
+        if: github.event_name == 'push' || github.ref == 'refs/heads/main'
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
@@ -162,8 +216,23 @@ jobs:
           rm -f "$CERT_PATH"
           security delete-keychain "$KEYCHAIN_PATH" || true
 
+      - name: Package unsigned dry-run DMG (non-main dispatch)
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          APP_PATH="desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/OnQ.app"
+          DMG_STAGING="$RUNNER_TEMP/dmg-staging"
+          rm -rf "$DMG_STAGING"
+          mkdir -p "$DMG_STAGING"
+          cp -R "$APP_PATH" "$DMG_STAGING/OnQ.app"
+          ln -s /Applications "$DMG_STAGING/Applications"
+          mkdir -p dist-desktop
+          hdiutil create -volname "OnQ" -srcfolder "$DMG_STAGING" -ov -format UDZO "dist-desktop/OnQ-${TAG}-macOS-arm64-unsigned.dmg"
+
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: onq-desktop-macos-${{ steps.meta.outputs.tag }}
           path: dist-desktop/*.dmg
@@ -173,47 +242,84 @@ jobs:
     name: Windows (x64 signed NSIS)
     runs-on: windows-latest
     timeout-minutes: 45
-    env:
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}
+          fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Resolve tag
+      - name: Resolve and verify tag
         id: meta
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
+          $ErrorActionPreference = "Stop"
           if ($env:EVENT_NAME -eq "push") {
             $tag = $env:REF_NAME
             $releaseTag = $env:REF_NAME
-          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $appVersion = $tag.TrimStart('v')
+          } elseif (($env:GITHUB_REF_FULL -eq "refs/heads/main") -and (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG))) {
             $tag = $env:INPUT_TAG
             $releaseTag = $env:INPUT_TAG
+            $appVersion = $tag.TrimStart('v')
           } else {
             $tag = "dev-" + $env:GITHUB_SHA.Substring(0, 7)
             $releaseTag = ""
+            $appVersion = "0.0.0-dev." + $env:GITHUB_SHA.Substring(0, 7)
+          }
+          if (-not [string]::IsNullOrWhiteSpace($releaseTag)) {
+            if ($releaseTag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+') {
+              throw "Tag '$releaseTag' must look like v0.4.0."
+            }
+            $headSha = (git rev-parse HEAD).Trim()
+            $tagSha = (git rev-list -n 1 "refs/tags/$releaseTag").Trim()
+            if ($headSha -ne $tagSha) {
+              throw "Checked-out commit $headSha does not match refs/tags/$releaseTag ($tagSha)."
+            }
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "release_tag=$releaseTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "app_version=$appVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Set desktop app version from tag
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.APP_VERSION;
+            const confPath = "desktop/src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
+            conf.version = ver;
+            fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n");
+            const cargoPath = "desktop/src-tauri/Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8");
+            const updated = cargo.replace(/^version\s*=\s*"[^"]*"/m, `version = "${ver}"`);
+            if (!updated.includes(`version = "${ver}"`)) {
+              throw new Error("Failed to set version in Cargo.toml");
+            }
+            fs.writeFileSync(cargoPath, updated);
+          '
 
       - name: Install Tauri CLI v2
         shell: pwsh
-        run: npm install -g @tauri-apps/cli@2
+        run: npm install -g @tauri-apps/cli@2.13.1
 
       - name: Build OnQ Go binary
         shell: pwsh
@@ -232,6 +338,18 @@ jobs:
         shell: pwsh
         run: tauri build --bundles nsis
 
+      - name: Verify built app version
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $builtExe = "desktop/src-tauri/target/release/onq-desktop.exe"
+          $builtVer = (Get-Item $builtExe).VersionInfo.ProductVersion
+          if ($builtVer -ne $env:APP_VERSION) {
+            throw "Built Windows app version '$builtVer' does not match expected '$($env:APP_VERSION)'."
+          }
+
       - name: Stage NSIS installer
         shell: pwsh
         env:
@@ -247,7 +365,12 @@ jobs:
           Write-Host "Staged $dest"
 
       - name: Azure login for Artifact Signing
+        if: github.event_name == 'push' || github.ref == 'refs/heads/main'
         shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           az login --service-principal `
             -u "$env:AZURE_CLIENT_ID" `
@@ -256,7 +379,8 @@ jobs:
             --allow-no-subscriptions
 
       - name: Sign Windows installer with Azure Artifact Signing
-        uses: azure/artifact-signing-action@v2
+        if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
         with:
           endpoint: https://eus.codesigning.azure.net/
           trusted-signing-account-name: kodade-signing
@@ -268,6 +392,7 @@ jobs:
           timestamp-digest: SHA256
 
       - name: Verify Authenticode signature
+        if: github.event_name == 'push' || github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           TAG: ${{ steps.meta.outputs.tag }}
@@ -280,7 +405,7 @@ jobs:
           }
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: onq-desktop-windows-${{ steps.meta.outputs.tag }}
           path: dist-desktop/OnQ-*-Windows-x64-setup.exe
@@ -291,37 +416,78 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}
+          fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Resolve tag
+      - name: Resolve and verify tag
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
+          set -euo pipefail
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="$REF_NAME"
             RELEASE_TAG="$REF_NAME"
-          elif [ -n "$INPUT_TAG" ]; then
+            APP_VERSION="${TAG#v}"
+          elif [ "$GITHUB_REF_FULL" = "refs/heads/main" ] && [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
             RELEASE_TAG="$INPUT_TAG"
+            APP_VERSION="${TAG#v}"
           else
             TAG="dev-${GITHUB_SHA::7}"
             RELEASE_TAG=""
+            APP_VERSION="0.0.0-dev.${GITHUB_SHA::7}"
+          fi
+          if [ -n "$RELEASE_TAG" ]; then
+            case "$RELEASE_TAG" in
+              v[0-9]*.[0-9]*.[0-9]*) ;;
+              *) echo "::error::Tag '${RELEASE_TAG}' must look like v0.4.0." >&2; exit 1 ;;
+            esac
+            HEAD_SHA="$(git rev-parse HEAD)"
+            TAG_SHA="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
+            if [ "$HEAD_SHA" != "$TAG_SHA" ]; then
+              echo "::error::Checked-out commit ${HEAD_SHA} does not match refs/tags/${RELEASE_TAG} (${TAG_SHA})." >&2
+              exit 1
+            fi
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set desktop app version from tag
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.APP_VERSION;
+            const confPath = "desktop/src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
+            conf.version = ver;
+            fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n");
+            const cargoPath = "desktop/src-tauri/Cargo.toml";
+            const cargo = fs.readFileSync(cargoPath, "utf8");
+            const updated = cargo.replace(/^version\s*=\s*"[^"]*"/m, `version = "${ver}"`);
+            if (!updated.includes(`version = "${ver}"`)) {
+              throw new Error("Failed to set version in Cargo.toml");
+            }
+            fs.writeFileSync(cargoPath, updated);
+          '
 
       - name: Install Linux system dependencies
         run: |
@@ -339,7 +505,7 @@ jobs:
             patchelf
 
       - name: Install Tauri CLI v2
-        run: npm install -g @tauri-apps/cli@2
+        run: npm install -g @tauri-apps/cli@2.13.1
 
       - name: Build OnQ Go binary
         env:
@@ -358,9 +524,10 @@ jobs:
           NO_STRIP: 'true'
         run: tauri build --bundles deb,appimage
 
-      - name: Stage Linux bundles
+      - name: Verify built app version and stage Linux bundles
         env:
           TAG: ${{ steps.meta.outputs.tag }}
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
         run: |
           set -euo pipefail
           mkdir -p dist-desktop
@@ -368,12 +535,17 @@ jobs:
           APPIMAGE_FILE="$(find desktop/src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)"
           test -n "$DEB_FILE"
           test -n "$APPIMAGE_FILE"
+          BUILT_VER="$(dpkg-deb -f "$DEB_FILE" Version)"
+          if [ "$BUILT_VER" != "$APP_VERSION" ]; then
+            echo "::error::Built Linux .deb version '${BUILT_VER}' does not match expected '${APP_VERSION}'." >&2
+            exit 1
+          fi
           cp "$DEB_FILE" "dist-desktop/OnQ-${TAG}-Linux-amd64.deb"
           cp "$APPIMAGE_FILE" "dist-desktop/OnQ-${TAG}-Linux-x86_64.AppImage"
           ls -lh dist-desktop/
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: onq-desktop-linux-${{ steps.meta.outputs.tag }}
           path: |
@@ -384,9 +556,11 @@ jobs:
   publish:
     name: Publish desktop assets to GitHub Release
     needs: [macos, windows, linux]
-    if: github.event_name == 'push' || inputs.release_tag != ''
+    if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.release_tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - name: Resolve release tag
         id: meta
@@ -403,7 +577,7 @@ jobs:
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Download desktop artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: onq-desktop-*
           merge-multiple: true
