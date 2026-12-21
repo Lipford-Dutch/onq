@@ -345,12 +345,12 @@ func (s *server) logIn(w http.ResponseWriter, r *http.Request) {
 		defer done()
 	}
 	now := s.Now()
-	wait, finish := s.lockout.ReserveFor(addr, name, now)
+	wait, limit, finish := s.lockout.ReserveFor(addr, name, now)
 	if wait > 0 {
 		done()
 		secs := int(wait.Round(time.Second) / time.Second)
 		w.Header().Set("Retry-After", fmt.Sprint(max(secs, 1)))
-		s.login(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords from this address. Try again in %ds.", max(secs, 1)))
+		s.login(w, r, http.StatusTooManyRequests, fmt.Sprintf("%s Try again in %ds.", tooManyWrong(limit, name), max(secs, 1)))
 		return
 	}
 	var account, st string
@@ -432,4 +432,13 @@ func isLocalPath(p string) bool {
 		p = d
 	}
 	return false
+}
+
+// tooManyWrong says which wrong-password count refused a try for account
+// ("" for the shared web_password, which has no account to name).
+func tooManyWrong(limit lockout.Limit, account string) string {
+	if limit == lockout.FromAddress || account == "" {
+		return "Too many wrong passwords from this address."
+	}
+	return "Too many wrong passwords for this account."
 }

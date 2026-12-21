@@ -12,15 +12,16 @@ import (
 func TestLimiterBackoffAndReset(t *testing.T) {
 	l := New()
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
-	for i := 0; i < FreeTries; i++ {
+	for i := 0; i < FreeTries-1; i++ {
 		l.Fail("1.2.3.4", now)
 		if w := l.Wait("1.2.3.4", now); w != 0 {
 			t.Fatalf("after %d failures: wait %v, want 0", i+1, w)
 		}
 	}
+	// The fifth wrong token uses the last free try: the sixth waits.
 	l.Fail("1.2.3.4", now)
 	if w := l.Wait("1.2.3.4", now); w != FirstWait {
-		t.Fatalf("after %d failures: wait %v, want %v", FreeTries+1, w, FirstWait)
+		t.Fatalf("after %d failures: wait %v, want %v", FreeTries, w, FirstWait)
 	}
 	if w := l.Wait("1.2.3.4", now.Add(FirstWait)); w != 0 {
 		t.Fatalf("after the wait: wait %v, want 0", w)
@@ -83,7 +84,7 @@ func TestLimiterReserveConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			wait, finish := l.ReserveFor("10.0.0.1", "ad", now)
+			wait, _, finish := l.ReserveFor("10.0.0.1", "ad", now)
 			tried.Done()
 			if wait == 0 {
 				allowed.Add(1)
@@ -98,8 +99,8 @@ func TestLimiterReserveConcurrent(t *testing.T) {
 	close(release)
 	wg.Wait()
 
-	if got := int(allowed.Load()); got != FreeTries+1 {
-		t.Fatalf("allowed %d concurrent attempts, want %d", got, FreeTries+1)
+	if got := int(allowed.Load()); got != FreeTries {
+		t.Fatalf("allowed %d concurrent attempts, want %d", got, FreeTries)
 	}
 	if w := l.WaitFor("10.0.0.1", "ad", now); w != FirstWait {
 		t.Fatalf("after burst: wait %v, want %v", w, FirstWait)
@@ -116,7 +117,7 @@ func TestLimiterReserveConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start2
-			wait, finish := l.ReserveFor("10.0.0.1", "ad", later)
+			wait, _, finish := l.ReserveFor("10.0.0.1", "ad", later)
 			tried.Done()
 			if wait == 0 {
 				allowed.Add(1)
@@ -139,14 +140,14 @@ func TestLimiterReserveConcurrent(t *testing.T) {
 
 // TestLimiterPerAccount is the interleaved case: five wrong passwords for
 // one account, then another account's right one, over and over. The right
-// password clears only its own account's count, so the sixth wrong guess
-// for the first account waits, and so does the twenty-first wrong guess
+// password clears only its own account's count, so the sixth try for the
+// first account waits, right or wrong, and so does the twenty-first try
 // from the address for any account.
 func TestLimiterPerAccount(t *testing.T) {
 	l := New()
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	try := func(account string, ok bool) bool {
-		wait, finish := l.ReserveFor("10.0.0.9", account, now)
+		wait, _, finish := l.ReserveFor("10.0.0.9", account, now)
 		if wait > 0 {
 			return false
 		}
@@ -161,11 +162,11 @@ func TestLimiterPerAccount(t *testing.T) {
 			t.Fatalf("vi's right password after try %d was refused", i+1)
 		}
 	}
-	if !try("ad", false) {
-		t.Fatal("the sixth wrong try for ad was refused before it was counted")
-	}
 	if w := l.WaitFor("10.0.0.9", "ad", now); w != FirstWait {
-		t.Fatalf("after %d wrong tries for ad: wait %v, want %v", FreeTries+1, w, FirstWait)
+		t.Fatalf("after %d wrong tries for ad: wait %v, want %v", FreeTries, w, FirstWait)
+	}
+	if wait, limit, _ := l.ReserveFor("10.0.0.9", "ad", now); wait != FirstWait || limit != ForAccount {
+		t.Fatalf("the sixth try for ad: wait %v limit %v, want %v for the account", wait, limit, FirstWait)
 	}
 	if try("ad", true) {
 		t.Fatal("ad's right password got in during ad's wait")
@@ -177,27 +178,18 @@ func TestLimiterPerAccount(t *testing.T) {
 	// The address-wide cap: many names, each under its own limit.
 	l2 := New()
 	for i := 0; i < AddressTries; i++ {
-		wait, finish := l2.ReserveFor("10.0.0.8", fmt.Sprint("name", i), now)
+		wait, _, finish := l2.ReserveFor("10.0.0.8", fmt.Sprint("name", i), now)
 		if wait > 0 {
 			t.Fatalf("wrong try %d refused before the address cap", i+1)
 		}
 		finish(false)
 	}
-	wait, finish := l2.ReserveFor("10.0.0.8", "other", now)
-	if wait > 0 {
-		t.Fatal("try past the cap refused before it was counted")
+	wait, limit, _ := l2.ReserveFor("10.0.0.8", "other", now)
+	if wait != FirstWait || limit != FromAddress {
+		t.Fatalf("the twenty-first try from the address: wait %v limit %v, want %v from the address", wait, limit, FirstWait)
 	}
-	finish(true) // a right password does not clear the address count
-	if w := l2.WaitFor("10.0.0.8", "yet-another", now); w != 0 {
-		t.Fatalf("wait %v before the cap's wrong try", w)
-	}
-	wait, finish = l2.ReserveFor("10.0.0.8", "yet-another", now)
-	if wait > 0 {
-		t.Fatal("refused at the cap")
-	}
-	finish(false)
 	if w := l2.WaitFor("10.0.0.8", "anyone", now); w != FirstWait {
-		t.Fatalf("after %d wrong tries from one address: wait %v, want %v", AddressTries+1, w, FirstWait)
+		t.Fatalf("after %d wrong tries from one address: wait %v, want %v", AddressTries, w, FirstWait)
 	}
 }
 
@@ -206,7 +198,7 @@ func TestLimiterPerAccount(t *testing.T) {
 func TestFailNotClearedByAnything(t *testing.T) {
 	l := New()
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	for i := 0; i <= FreeTries; i++ {
+	for i := 0; i < FreeTries; i++ {
 		l.Fail("10.0.0.7", now)
 	}
 	if w := l.Wait("10.0.0.7", now); w != FirstWait {

@@ -13,17 +13,18 @@ import (
 
 // Policy constants shared by every caller.
 const (
-	FreeTries    = 5               // wrong tries for one account (or wrong tokens) from one address before any wait
-	AddressTries = 20              // wrong passwords for any accounts from one address before any wait
-	FirstWait    = time.Second     // the wait after the first try past the free ones; it doubles
+	FreeTries    = 5               // wrong tries for one account (or wrong tokens) from one address; the next try waits
+	AddressTries = 20              // wrong passwords for any accounts from one address; the next try waits
+	FirstWait    = time.Second     // the wait before the first try past the free ones; it doubles
 	LongestWait  = 5 * time.Minute // the cap, so the right credential always gets in again
 	MaxTracked   = 10000           // cap on remembered counters, bounding memory
 	forgetAfter  = time.Hour       // a counter with no wrong try for this long is dropped
 )
 
 // Limiter counts failed tries by key: an address, or an address and an
-// account. After a key's free tries, each try must wait FirstWait, doubling
-// per failure, up to LongestWait. It is safe for concurrent use.
+// account. Once a key has used its free tries, the next try must wait
+// FirstWait, doubling per failure, up to LongestWait. It is safe for
+// concurrent use.
 type Limiter struct {
 	mu    sync.Mutex
 	byKey map[string]*tries
@@ -51,32 +52,42 @@ func (t *tries) blocked(now time.Time) time.Duration {
 	if now.Before(t.until) {
 		return t.until.Sub(now)
 	}
-	if t.pending > 0 && t.wrong+t.pending > t.free {
+	if t.pending > 0 && t.wrong+t.pending >= t.free {
 		return backoff(t.wrong+t.pending, t.free)
 	}
 	return 0
 }
 
+// Limit is which count a refused try hit.
+type Limit int
+
+const (
+	ForAccount  Limit = iota // wrong passwords for this account from this address
+	FromAddress              // wrong passwords for any accounts from this address
+)
+
 // ReserveFor checks whether addr may try a password for account at now,
 // and holds an in-flight slot so concurrent attempts cannot race past the
 // free tries. Wrong passwords count against the account from addr
 // (FreeTries) and against addr for all accounts (AddressTries). When wait
-// is 0, the caller must call finish(true) on a match or finish(false) on a
-// wrong password. A match clears only that account's count from addr: never
+// is more than 0, limit says which count refused the try. When wait is 0,
+// the caller must call finish(true) on a match or finish(false) on a wrong
+// password. A match clears only that account's count from addr: never
 // another account's, and never the address-wide one.
-func (l *Limiter) ReserveFor(addr, account string, now time.Time) (time.Duration, func(ok bool)) {
+func (l *Limiter) ReserveFor(addr, account string, now time.Time) (wait time.Duration, limit Limit, finish func(ok bool)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	keys := [2]string{accountKey(addr, account), addressKey(addr)}
 	free := [2]int{FreeTries, AddressTries}
-	var wait time.Duration
-	for _, k := range keys {
+	for i, k := range keys {
 		if t := l.byKey[k]; t != nil {
-			wait = max(wait, t.blocked(now))
+			if w := t.blocked(now); w > wait {
+				wait, limit = w, Limit(i)
+			}
 		}
 	}
 	if wait > 0 {
-		return wait, nil
+		return wait, limit, nil
 	}
 	l.prune(now)
 	var ts [2]*tries
@@ -85,7 +96,7 @@ func (l *Limiter) ReserveFor(addr, account string, now time.Time) (time.Duration
 		ts[i].pending++
 	}
 	var done bool
-	return 0, func(ok bool) {
+	return 0, ForAccount, func(ok bool) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if done {
@@ -169,12 +180,14 @@ func (l *Limiter) failed(key string, t *tries, now time.Time) {
 	}
 }
 
+// backoff is the wait after wrong tries, of which free cost nothing: none
+// before the free ones are used, then FirstWait, doubling per wrong try.
 func backoff(wrong, free int) time.Duration {
-	if wrong <= free {
+	if wrong < free {
 		return 0
 	}
 	d := FirstWait
-	for i := free + 1; i < wrong && d < LongestWait; i++ {
+	for i := free; i < wrong && d < LongestWait; i++ {
 		d *= 2
 	}
 	return min(d, LongestWait)

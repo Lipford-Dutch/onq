@@ -95,12 +95,12 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	defer done()
 	addr, now := s.clientAddr(r), s.Now()
-	wait, finish := s.lockout.ReserveFor(addr, id.account, now)
+	wait, limit, finish := s.lockout.ReserveFor(addr, id.account, now)
 	if wait > 0 {
 		done()
 		secs := max(int(wait.Round(time.Second)/time.Second), 1)
 		w.Header().Set("Retry-After", fmt.Sprint(secs))
-		s.profilePage(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords from this address. Try again in %ds.", secs))
+		s.profilePage(w, r, http.StatusTooManyRequests, fmt.Sprintf("%s Try again in %ds.", tooManyWrong(limit, id.account), secs))
 		return
 	}
 	_, ok := s.accounts().Verify(id.account, r.PostFormValue("current"))

@@ -584,7 +584,9 @@ A login lasts 30 days, until Log out, or until `serve` restarts. Wrong
 passwords are counted for each name from each address: after 5 wrong
 passwords for one name, the next try for that name waits a second, then
 longer, up to 5 minutes. After 20 wrong passwords from one address for any
-names, every try from it waits the same way. A right password clears only
+names, every try from it waits the same way. The refusal says which count
+it was: too many wrong passwords for this account, or from this address.
+A right password clears only
 its own name's count from that address, never another name's and never the
 address's, which empties an hour after its last wrong password. An IPv6
 address counts by its /64, the block one client usually holds. Only four passwords are checked at a time, so a flood of

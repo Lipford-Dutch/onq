@@ -410,11 +410,8 @@ func TestValidTokenDoesNotClearFailures(t *testing.T) {
 			t.Fatalf("valid token after wrong %d: %d", i+1, rr.Code)
 		}
 	}
-	if rr := env.do("GET", "/api/v1/health", wrong, "", nil); rr.Code != http.StatusUnauthorized {
-		t.Fatalf("sixth wrong token: %d", rr.Code)
-	}
 	if rr := env.do("GET", "/api/v1/health", "not-a-scoped-token", "", nil); rr.Code != http.StatusTooManyRequests {
-		t.Fatalf("seventh wrong token after valid ones between: %d, want 429", rr.Code)
+		t.Fatalf("sixth wrong token after valid ones between: %d, want 429", rr.Code)
 	}
 	burst()
 }

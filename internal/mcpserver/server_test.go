@@ -769,7 +769,7 @@ func TestHTTPValidTokenDoesNotClearFailures(t *testing.T) {
 		r.Body.Close()
 		return r.StatusCode
 	}
-	for i := 0; i < lockout.FreeTries; i++ {
+	for i := 0; i < lockout.FreeTries-1; i++ {
 		if c := post("Bearer wrong"); c != http.StatusUnauthorized {
 			t.Fatalf("wrong %d: %d", i+1, c)
 		}
@@ -782,9 +782,9 @@ func TestHTTPValidTokenDoesNotClearFailures(t *testing.T) {
 	}
 	post("Bearer " + tokens.Prefix + "00000000_wrong") // a wrong scoped-looking token counts
 	if c := post("Bearer " + legacy); c != http.StatusTooManyRequests {
-		t.Errorf("legacy token after six wrong ones: %d, want 429", c)
+		t.Errorf("legacy token after five wrong ones: %d, want 429", c)
 	}
 	if c := post("Bearer " + scoped); c == http.StatusUnauthorized || c == http.StatusTooManyRequests {
-		t.Errorf("scoped token after six wrong ones: %d", c)
+		t.Errorf("scoped token after five wrong ones: %d", c)
 	}
 }
