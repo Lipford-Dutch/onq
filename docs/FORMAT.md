@@ -815,8 +815,11 @@ onq serve [--listen <addr>] [--stop-on-stdin-eof]   default: listen in config.ya
   answered at once with its run id and `"completed": false`. A webhook that
   arrives while it stops gets `503` with `Retry-After`.
   With `--stop-on-stdin-eof`, closing standard input starts the same graceful
-  shutdown. The desktop app closes its pipe on exit and allows 45 seconds
-  before forcing the server to quit.
+  shutdown. The desktop app closes its pipe when it quits. At its own
+  **Quit OnQ** it allows 45 seconds in all before forcing the server to quit;
+  at a quit from the system (a macOS logout, say) it exits within two seconds
+  and the server finishes on its own (see
+  [Desktop app](DESKTOP.md#quitting)).
 - `GET /healthz` reports `ok`, `version`, `status` and the counts `workflows`,
   `paused`, `invalid` and `poll_errors`. The status is `degraded` while any
   files are invalid or polls are failing, otherwise `ok`. See
