@@ -124,3 +124,30 @@ func TestIdempotencyKeySharedByRESTAndMCP(t *testing.T) {
 		t.Fatalf("MCP with the same key started run %d, REST run %d", mcpOut.RunID, rest.RunID)
 	}
 }
+
+// A name with control or bidirectional characters is refused, and what a
+// run's error holds prints escaped in runs and show, never raw.
+func TestControlCharactersInCLI(t *testing.T) {
+	skipWithoutShell(t)
+	dir := dataDir(t)
+	os.WriteFile(filepath.Join(dir, "workflows", "hostile.yaml"), []byte("name: Hostile\non: {webhook: {path: /hooks/hostile}}\nsteps:\n  - name: echo\n    command: {argv: [sh, -c, 'printf \"\\033[31mRED \\342\\200\\256evil\\007\" >&2; exit 3']}\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "workflows", "oldname.yaml"), []byte("name: \"old \\u001b[31mname \\u202eevil\"\non: {webhook: {path: /hooks/old}}\nsteps:\n  - name: s\n    stop: ok\n"), 0o644)
+	code, stdout, _ := runEnv(t, nil, "--data", dir, "validate", "oldname")
+	if code != exit.Invalid || !strings.Contains(stdout, "oldname.yaml: name: holds a control or bidirectional character (U+001B); use plain text (line 1)") {
+		t.Fatalf("validate oldname: %d %s", code, stdout)
+	}
+	runEnv(t, nil, "--data", dir, "run", "hostile")
+	var all strings.Builder
+	for _, args := range [][]string{{"list"}, {"runs"}, {"show", "1"}} {
+		_, stdout, stderr := runEnv(t, nil, append([]string{"--data", dir}, args...)...)
+		all.WriteString(stdout + stderr)
+		if args[0] == "show" && !strings.Contains(stdout, `\u001b[31mRED \u202eevil\u0007`) {
+			t.Errorf("show does not print the error escaped:\n%s", stdout)
+		}
+	}
+	for _, raw := range []string{"\x1b", "\x07", "\u202e"} {
+		if strings.Contains(all.String(), raw) {
+			t.Errorf("CLI output holds %q raw:\n%s", raw, all.String())
+		}
+	}
+}

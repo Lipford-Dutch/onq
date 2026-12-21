@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 )
@@ -133,6 +134,8 @@ func (p *parser) workflow(root *steps.Node) {
 		p.add("", "name", root.Line, "is required: a short title for the workflow")
 	} else if s, ok := n.Value.(string); !ok || n.Kind != steps.ScalarNode || strings.TrimSpace(s) == "" {
 		p.add("", "name", n.Line, "must be text that is not empty")
+	} else if c := out.FirstUnsafe(s); c != "" {
+		p.add("", "name", n.Line, "holds a control or bidirectional character (%s); use plain text", c)
 	} else {
 		p.wf.Name = s
 	}

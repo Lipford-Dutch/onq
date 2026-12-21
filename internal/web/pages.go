@@ -205,7 +205,7 @@ type wfRow struct {
 
 func (s *server) wfRow(f File) wfRow {
 	row := wfRow{
-		Slug: s.clean(f.Workflow.Slug), Name: s.clean(f.Workflow.Name),
+		Slug: s.clean(f.Workflow.Slug), Name: s.line(f.Workflow.Name),
 		Path: s.clean(f.Path), File: s.clean(filepath.Base(f.Path)),
 		Valid: len(f.Errors) == 0, Active: f.Active,
 		Paused: f.Workflow != nil && !f.Workflow.Enabled(),
@@ -236,9 +236,9 @@ func (s *server) pretty(v any) []seg {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(s.Redactor.Value(v)); err != nil {
-		return segments(s.clean(fmt.Sprint(v)))
+		return segments(s.text(fmt.Sprint(v)))
 	}
-	return segments(s.clean(strings.TrimSuffix(b.String(), "\n")))
+	return segments(s.text(strings.TrimSuffix(b.String(), "\n")))
 }
 
 // seg is a piece of a payload: plain text, a key (k), string (s), number (n),
@@ -1189,7 +1189,7 @@ func (s *server) parseForEach(output any, stepStatus, stepErr string) ([]forEach
 		}
 		errStr := ""
 		if i == failedIdx && stepErr != "" {
-			errStr = s.clean(stepErr)
+			errStr = s.text(stepErr)
 		}
 		iv := forEachItemView{
 			Index:     i,
@@ -1207,7 +1207,7 @@ func (s *server) parseForEach(output any, stepStatus, stepErr string) ([]forEach
 }
 
 func (s *server) attempt(a store.Attempt) attemptView {
-	v := attemptView{Status: status(a.Status), Error: s.clean(a.Error), HasInput: a.Input != nil, HasOutput: a.Output != nil}
+	v := attemptView{Status: status(a.Status), Error: s.text(a.Error), HasInput: a.Input != nil, HasOutput: a.Output != nil}
 	if a.Status == out.Running && a.Duration == 0 && !a.Started.IsZero() {
 		v.Took = out.Duration(max(s.Now().Sub(a.Started), 0))
 	} else if a.Status != out.Skipped && a.Status != out.Reused {
@@ -1313,7 +1313,7 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := runPage{
-		base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.clean(run.Error),
+		base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.text(run.Error),
 		Payload: s.pretty(run.Payload), EmptyPayload: isEmptyPayload(run.Payload),
 	}
 	if run.Status == out.Failed || run.Status == out.Cancelled {

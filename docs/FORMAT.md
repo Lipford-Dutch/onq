@@ -35,7 +35,7 @@ A file has these keys:
 
 | Key | Required | What it is |
 |---|---|---|
-| `name` | yes | A short title, as text. |
+| `name` | yes | A short title, as text: no control characters (tab and newline included) and no bidirectional controls such as U+202E. |
 | `enabled` | no | `true` (default) or `false`. When `false`, the workflow is paused: schedules, polls and `on.run` do not fire, webhooks return `503 Service Unavailable`, and manual runs still work. |
 | `on` | yes | The one trigger that starts a run. |
 | `steps` | yes | The steps, run in order, one at a time. At least one. |

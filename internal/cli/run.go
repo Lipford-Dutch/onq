@@ -240,7 +240,7 @@ func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width, sw
 		case s.err != "":
 			notes = append(notes, r.String(oneLine(s.err)))
 		case s.stopped != "":
-			notes = append(notes, r.String("stopped the run: "+s.stopped))
+			notes = append(notes, r.String("stopped the run: "+oneLine(s.stopped)))
 		}
 		// Pad the plain word, then color it, so columns line up either way.
 		pad := strings.Repeat(" ", max(sw-len(s.status), 0))
@@ -249,8 +249,10 @@ func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width, sw
 	}
 }
 
+// oneLine is s on one line, with control and bidirectional characters
+// written as \uXXXX so they never reach the terminal raw.
 func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	return out.Line(strings.Join(strings.Fields(s), " "))
 }
 
 func printDryRun(c *Context, res *engine.DryRunResult) {

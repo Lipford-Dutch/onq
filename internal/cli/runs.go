@@ -158,7 +158,7 @@ func runRuns(c *Context) int {
 	idw, wfw, sw := len("RUN"), len("WORKFLOW"), len(out.Skipped)
 	for _, r := range runs {
 		idw = max(idw, len(strconv.FormatInt(r.ID, 10)))
-		wfw = max(wfw, len(r.Workflow))
+		wfw = max(wfw, len(out.Line(r.Workflow)))
 		sw = max(sw, len(r.Status))
 	}
 	head := fmt.Sprintf("%-*s  %*s  %-*s  %-19s  %6s  %s", sw, "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
@@ -173,7 +173,7 @@ func runRuns(c *Context) int {
 			trigger += fmt.Sprintf(", rerun of %d", r.RerunOf)
 		}
 		pad := strings.Repeat(" ", sw-len(r.Status))
-		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, r.Workflow, out.Time(r.Started), took, trigger)
+		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, out.Line(r.Workflow), out.Time(r.Started), took, trigger)
 	}
 	return exit.OK
 }
@@ -267,7 +267,7 @@ func runShow(c *Context) int {
 	if run.Status == out.Cancelled && run.CancelledBy != "" {
 		by = " by " + run.CancelledBy
 	}
-	fmt.Fprintf(w, "run %d  %s  %s%s\n", run.ID, run.Workflow, p.Status(run.Status), by)
+	fmt.Fprintf(w, "run %d  %s  %s%s\n", run.ID, out.Line(run.Workflow), p.Status(run.Status), by)
 	trigger := triggerText(*run)
 	if run.RerunOf != 0 {
 		trigger += fmt.Sprintf(", rerun of run %d", run.RerunOf)
@@ -352,10 +352,10 @@ func printItems(p *out.Printer, indent string, a store.Attempt) {
 func brief(v any) string {
 	b, err := marshal(v)
 	if err != nil {
-		return fmt.Sprint(v)
+		return out.Line(fmt.Sprint(v))
 	}
 	const max = 160
-	s := string(b)
+	s := out.Line(string(b))
 	if r := []rune(s); len(r) > max {
 		s = string(r[:max]) + "…"
 	}
