@@ -62,11 +62,6 @@ const SIDECAR_ENV_REMOVED: [&str; 4] = ["ONQ_URL", "ONQ_PROFILE", "ONQ_TOKEN", "
 // default 30s shutdown_grace for running workflows, plus room to drain.
 const SERVER_STOP_BACKSTOP: Duration = Duration::from_secs(45);
 
-// At a quit the app cannot postpone (RunEvent::Exit, e.g. a macOS logout),
-// how long the main thread waits for the server before it leaves the server
-// to finish its own shutdown.
-const EXIT_HANDOFF_WAIT: Duration = Duration::from_secs(2);
-
 const TRAY_NOTICE_WIDTH: f64 = 480.0;
 const TRAY_NOTICE_HEIGHT: f64 = 260.0;
 
@@ -225,25 +220,6 @@ fn exit_request_action(code: Option<i32>, tray_active: bool, quitting: bool) -> 
     }
 }
 
-/// What to do with `RunEvent::Exit`, which cannot be postponed: on macOS a
-/// Dock Quit, an Apple-event quit, a logout or a restart arrives only as this.
-#[derive(Debug, PartialEq, Eq)]
-enum ExitAction {
-    /// Nothing is left running.
-    Done,
-    /// Hide the windows, close the server's stdin, wait briefly, and leave
-    /// the server to finish its own graceful shutdown.
-    HandOff,
-}
-
-fn exit_action(server_running: bool) -> ExitAction {
-    if server_running {
-        ExitAction::HandOff
-    } else {
-        ExitAction::Done
-    }
-}
-
 fn is_port_in_use_error(log_excerpt: &str) -> bool {
     let lower = log_excerpt.to_ascii_lowercase();
     lower.contains("address already in use")
@@ -267,7 +243,11 @@ fn read_log_tail(
     if file.read_to_end(&mut buf).is_err() || buf.is_empty() {
         return None;
     }
-    let text = String::from_utf8_lossy(&buf);
+    tail_lines(&String::from_utf8_lossy(&buf), max_lines, max_chars)
+}
+
+/// The last non-blank lines of `text`, at most `max_chars` of them.
+fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> Option<String> {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim_end)
@@ -477,53 +457,61 @@ fn serve_command(bin_path: &Path, data_dir: &Path, port: u16) -> Command {
     )
 }
 
+/// Creates a folder OnQ needs. The error names the folder and the reason,
+/// for the error screen, where Retry tries again.
+fn prepare_folder(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| folder_error(dir, &e))
+}
+
+fn folder_error(dir: &Path, err: &std::io::Error) -> String {
+    format!(
+        "OnQ cannot create its folder {}: {err}.\n\nMake sure you can write there, then choose Retry.",
+        dir.display()
+    )
+}
+
 /// Runs `onq init` when the data folder has no config.yaml yet. A failed
-/// init is an error (with the tail of onq.log), and nothing is created in
-/// its place, so the next launch tries again.
+/// init is an error with the last lines init wrote, and nothing is created
+/// in its place, so the next launch tries again.
 fn ensure_data_dir_initialized(bin_path: &Path, data_dir: &Path) -> Result<(), String> {
     if data_dir.join("config.yaml").is_file() {
-        let workflows_dir = data_dir.join("workflows");
-        return fs::create_dir_all(&workflows_dir).map_err(|e| {
-            format!(
-                "failed to create workflows directory {}: {e}",
-                workflows_dir.display()
-            )
-        });
+        return prepare_folder(&data_dir.join("workflows"));
     }
+    prepare_folder(data_dir)?;
 
-    fs::create_dir_all(data_dir)
-        .map_err(|e| format!("failed to create data folder {}: {e}", data_dir.display()))?;
-    let log_path = data_dir.join("onq.log");
-    let log_offset = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-    let stderr_cfg = match OpenOptions::new().create(true).append(true).open(&log_path) {
-        Ok(file) => Stdio::from(file),
-        Err(_) => Stdio::null(),
-    };
-
-    let status = init_command(bin_path, data_dir)
+    // Init's stderr is read here, not sent to onq.log, so its reason is
+    // shown even when the folder (and so the log) cannot be written.
+    let output = init_command(bin_path, data_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(stderr_cfg)
-        .status()
+        .stderr(Stdio::piped())
+        .output()
         .map_err(|e| format!("failed to launch {}: {e}", bin_path.display()))?;
-    if status.success() {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        if let Ok(mut log) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data_dir.join("onq.log"))
+        {
+            let _ = log.write_all(stderr.as_bytes());
+        }
+    }
+    if output.status.success() {
         return Ok(());
     }
 
-    let tail = read_log_tail(
-        &log_path,
-        log_offset,
-        LOG_TAIL_MAX_LINES,
-        LOG_TAIL_MAX_CHARS,
+    let summary = format!(
+        "OnQ could not set up its data folder {} (onq init: {}).",
+        data_dir.display(),
+        output.status
     );
-    Err(format_startup_failure(
-        &format!(
-            "OnQ could not set up its data folder {} (onq init: {status}).",
-            data_dir.display()
-        ),
-        tail.as_deref(),
-        &log_path,
-    ))
+    Err(
+        match tail_lines(&stderr, LOG_TAIL_MAX_LINES, LOG_TAIL_MAX_CHARS) {
+            Some(tail) => format!("{summary}\n\nonq init said:\n{tail}"),
+            None => summary,
+        },
+    )
 }
 
 fn spawn_onq(bin_path: &Path, data_dir: &Path, port: u16) -> Result<Child, String> {
@@ -554,6 +542,12 @@ fn check_child_exited(child_slot: &Arc<Mutex<Option<Child>>>) -> Option<String> 
         }
     }
     None
+}
+
+/// Closes the server's stdin, its signal to stop gracefully, and returns at
+/// once. The server finishes its shutdown on its own.
+fn hand_off(child: &mut Child) {
+    drop(child.stdin.take());
 }
 
 /// Closes the server's stdin (its signal to stop gracefully) and waits up to
@@ -589,6 +583,216 @@ fn stop_server(child_slot: &Arc<Mutex<Option<Child>>>) {
     // Take the child out first so the slot is not locked while it stops.
     if let Some(child) = take_child(child_slot) {
         stop_child(child);
+    }
+}
+
+/// Why the bundled server stopped before it was ready.
+#[derive(Debug, PartialEq, Eq)]
+enum StartFailure {
+    /// Another process took the port between picking it and listening.
+    PortTaken,
+    /// Another `onq serve` holds the data folder: usually the previous OnQ,
+    /// still finishing its runs after a quit.
+    FolderBusy,
+    Other,
+}
+
+fn classify_start_failure(log_tail: Option<&str>) -> StartFailure {
+    match log_tail {
+        Some(t) if is_port_in_use_error(t) => StartFailure::PortTaken,
+        Some(t) if t.contains("another onq serve") && t.contains("is using the data folder") => {
+            StartFailure::FolderBusy
+        }
+        _ => StartFailure::Other,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AfterFailure {
+    RetryNow,
+    RetryAfter(Duration),
+    GiveUp,
+}
+
+struct StartTimings {
+    /// How long a started server has to answer.
+    ready_timeout: Duration,
+    /// While the folder is busy, how often to try again ...
+    busy_retry_every: Duration,
+    /// ... and for how long in all: a little longer than the 45s backstop.
+    busy_wait_for: Duration,
+}
+
+impl Default for StartTimings {
+    fn default() -> Self {
+        Self {
+            ready_timeout: Duration::from_secs(30),
+            busy_retry_every: Duration::from_millis(1500),
+            busy_wait_for: Duration::from_secs(50),
+        }
+    }
+}
+
+const WAITING_FOR_PREVIOUS: &str = "Waiting for the previous OnQ to finish its runs…";
+
+/// What to do after a failed start: `port_attempts` is how many starts
+/// have lost the port race so far, `busy_for` how long the folder has
+/// been busy (zero until it first is).
+fn after_start_failure(
+    kind: &StartFailure,
+    port_attempts: usize,
+    busy_for: Duration,
+    timings: &StartTimings,
+) -> AfterFailure {
+    match kind {
+        StartFailure::PortTaken if port_attempts < MAX_LOCAL_START_ATTEMPTS => {
+            AfterFailure::RetryNow
+        }
+        StartFailure::FolderBusy if busy_for < timings.busy_wait_for => {
+            AfterFailure::RetryAfter(timings.busy_retry_every)
+        }
+        _ => AfterFailure::GiveUp,
+    }
+}
+
+/// What `start_local_server` reports to the app, without Tauri in it.
+struct StartHooks<'a> {
+    /// False once the user has switched elsewhere: stop quietly.
+    still_wanted: &'a dyn Fn() -> bool,
+    status: &'a dyn Fn(&str),
+    /// A server was started on this port.
+    spawned: &'a dyn Fn(u16),
+    /// The server that was started is gone.
+    stopped: &'a dyn Fn(),
+    /// Whether the server on this port answers.
+    ready: &'a dyn Fn(u16) -> bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StartOutcome {
+    Ready(u16),
+    Abandoned,
+    Failed(String),
+}
+
+/// Sleeps for `d` in short steps; false if the start stopped being wanted.
+fn sleep_while_wanted(d: Duration, still_wanted: &dyn Fn() -> bool) -> bool {
+    let deadline = Instant::now() + d;
+    while Instant::now() < deadline {
+        if !still_wanted() {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50).min(deadline - Instant::now()));
+    }
+    still_wanted()
+}
+
+/// Starts the bundled server and waits for it to answer. A lost port race
+/// is retried at once; a data folder still held by the previous OnQ is
+/// retried every `busy_retry_every` for up to `busy_wait_for`.
+fn start_local_server(
+    bin_path: &Path,
+    data_dir: &Path,
+    child_slot: &Arc<Mutex<Option<Child>>>,
+    hooks: &StartHooks,
+    timings: &StartTimings,
+) -> StartOutcome {
+    let log_path = data_dir.join("onq.log");
+    let mut port_attempts = 0;
+    let mut busy_since: Option<Instant> = None;
+
+    loop {
+        if !(hooks.still_wanted)() {
+            return StartOutcome::Abandoned;
+        }
+        let log_offset = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+        let port = match pick_free_port() {
+            Ok(p) => p,
+            Err(e) => return StartOutcome::Failed(e),
+        };
+        let child = match spawn_onq(bin_path, data_dir, port) {
+            Ok(c) => c,
+            Err(e) => return StartOutcome::Failed(e),
+        };
+        if !(hooks.still_wanted)() {
+            stop_child(child);
+            return StartOutcome::Abandoned;
+        }
+        if let Ok(mut guard) = child_slot.lock() {
+            *guard = Some(child);
+        }
+        (hooks.spawned)(port);
+
+        let deadline = Instant::now() + timings.ready_timeout;
+        let mut exited = None;
+        while Instant::now() < deadline {
+            if !(hooks.still_wanted)() {
+                return StartOutcome::Abandoned;
+            }
+            if let Some(exit_err) = check_child_exited(child_slot) {
+                exited = Some(exit_err);
+                break;
+            }
+            if (hooks.ready)(port) {
+                return StartOutcome::Ready(port);
+            }
+            thread::sleep(Duration::from_millis(150));
+        }
+
+        stop_server(child_slot);
+        (hooks.stopped)();
+        let tail = read_log_tail(
+            &log_path,
+            log_offset,
+            LOG_TAIL_MAX_LINES,
+            LOG_TAIL_MAX_CHARS,
+        );
+        let Some(exit_err) = exited else {
+            return StartOutcome::Failed(format_startup_failure(
+                &format!("Timed out waiting for OnQ on http://127.0.0.1:{port}/."),
+                tail.as_deref(),
+                &log_path,
+            ));
+        };
+
+        let kind = classify_start_failure(tail.as_deref());
+        if kind == StartFailure::PortTaken {
+            port_attempts += 1;
+        }
+        let busy_for = match (&kind, busy_since) {
+            (StartFailure::FolderBusy, Some(since)) => since.elapsed(),
+            (StartFailure::FolderBusy, None) => {
+                busy_since = Some(Instant::now());
+                Duration::ZERO
+            }
+            _ => Duration::ZERO,
+        };
+        match after_start_failure(&kind, port_attempts, busy_for, timings) {
+            AfterFailure::RetryNow => {
+                (hooks.status)("Local port was taken; retrying on a new port…");
+            }
+            AfterFailure::RetryAfter(pause) => {
+                (hooks.status)(WAITING_FOR_PREVIOUS);
+                if !sleep_while_wanted(pause, hooks.still_wanted) {
+                    return StartOutcome::Abandoned;
+                }
+            }
+            AfterFailure::GiveUp => {
+                let summary = if kind == StartFailure::FolderBusy {
+                    format!(
+                        "The previous OnQ is still using the data folder after {} seconds.",
+                        timings.busy_wait_for.as_secs()
+                    )
+                } else {
+                    exit_err
+                };
+                return StartOutcome::Failed(format_startup_failure(
+                    &summary,
+                    tail.as_deref(),
+                    &log_path,
+                ));
+            }
+        }
     }
 }
 
@@ -1031,139 +1235,61 @@ fn activate_profile(handle: AppHandle, state: AppState, target: ServerProfile) {
                     return;
                 }
 
-                let log_path = state.app_data_dir.join("onq.log");
-
-                for attempt in 1..=MAX_LOCAL_START_ATTEMPTS {
-                    if !state.is_current_generation(generation) {
-                        return;
-                    }
-
-                    let log_offset = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-
-                    let port = match pick_free_port() {
-                        Ok(p) => p,
-                        Err(e) => {
-                            if state.is_current_generation(generation) {
-                                show_ui_error(&handle, &state, &e);
-                            }
-                            return;
-                        }
-                    };
-
-                    if !state.is_current_generation(generation) {
-                        return;
-                    }
-
-                    let child = match spawn_onq(&bin_path, &state.app_data_dir, port) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            if state.is_current_generation(generation) {
-                                show_ui_error(&handle, &state, &e);
-                            }
-                            return;
-                        }
-                    };
-
-                    if !state.is_current_generation(generation) {
-                        stop_child(child);
-                        return;
-                    }
-
-                    if let Ok(mut guard) = state.child_slot.lock() {
-                        *guard = Some(child);
-                    }
-
-                    let local_origin = format!("http://127.0.0.1:{port}");
+                let gen_ok = || state.is_current_generation(generation);
+                let status = |msg: &str| show_ui_status(&handle, &state, msg);
+                let spawned = |port: u16| {
                     if let Ok(mut rt) = state.runtime.lock() {
                         if rt.generation == generation {
                             rt.local_port = Some(port);
-                            rt.allowed_origin = Some(local_origin.clone());
+                            rt.allowed_origin = Some(format!("http://127.0.0.1:{port}"));
                         }
                     }
-
-                    let mut retry_port_race = false;
-                    let deadline = Instant::now() + Duration::from_secs(30);
-                    while Instant::now() < deadline {
+                };
+                let stopped = || {
+                    if let Ok(mut rt) = state.runtime.lock() {
+                        if rt.generation == generation {
+                            rt.local_port = None;
+                            rt.active_origin = None;
+                        }
+                    }
+                };
+                let hooks = StartHooks {
+                    still_wanted: &gen_ok,
+                    status: &status,
+                    spawned: &spawned,
+                    stopped: &stopped,
+                    ready: &probe_http_ready,
+                };
+                let outcome = start_local_server(
+                    &bin_path,
+                    &state.app_data_dir,
+                    &state.child_slot,
+                    &hooks,
+                    &StartTimings::default(),
+                );
+                match outcome {
+                    StartOutcome::Ready(port) => {
                         if !state.is_current_generation(generation) {
                             return;
                         }
-                        if let Some(exit_err) = check_child_exited(&state.child_slot) {
-                            stop_server(&state.child_slot);
-                            if !state.is_current_generation(generation) {
-                                return;
-                            }
-                            if let Ok(mut rt) = state.runtime.lock() {
-                                if rt.generation == generation {
-                                    rt.local_port = None;
-                                    rt.active_origin = None;
-                                }
-                            }
-                            let tail = read_log_tail(
-                                &log_path,
-                                log_offset,
-                                LOG_TAIL_MAX_LINES,
-                                LOG_TAIL_MAX_CHARS,
-                            );
-                            if attempt < MAX_LOCAL_START_ATTEMPTS
-                                && tail.as_deref().is_some_and(is_port_in_use_error)
-                            {
-                                show_ui_status(
-                                    &handle,
-                                    &state,
-                                    "Local port was taken; retrying on a new port…",
-                                );
-                                retry_port_race = true;
-                                break;
-                            }
-                            let msg = format_startup_failure(&exit_err, tail.as_deref(), &log_path);
-                            show_ui_error(&handle, &state, &msg);
-                            return;
-                        }
-                        if probe_http_ready(port) {
-                            if !state.is_current_generation(generation) {
-                                return;
-                            }
-                            if let Ok(mut rt) = state.runtime.lock() {
-                                rt.local_port = Some(port);
-                                rt.allowed_origin = Some(local_origin.clone());
-                                rt.active_origin = Some(local_origin.clone());
-                                rt.status_message = "Connected to local workspace.".to_string();
-                                rt.last_error = None;
-                            }
-                            if let Ok(url) = Url::parse(&format!("{local_origin}/")) {
-                                navigate_webview(&handle, &url);
-                            }
-                            return;
-                        }
-                        thread::sleep(Duration::from_millis(150));
-                    }
-
-                    if retry_port_race {
-                        continue;
-                    }
-
-                    if state.is_current_generation(generation) {
-                        stop_server(&state.child_slot);
+                        let local_origin = format!("http://127.0.0.1:{port}");
                         if let Ok(mut rt) = state.runtime.lock() {
-                            if rt.generation == generation {
-                                rt.local_port = None;
-                                rt.active_origin = None;
-                            }
+                            rt.local_port = Some(port);
+                            rt.allowed_origin = Some(local_origin.clone());
+                            rt.active_origin = Some(local_origin.clone());
+                            rt.status_message = "Connected to local workspace.".to_string();
+                            rt.last_error = None;
                         }
-                        let tail = read_log_tail(
-                            &log_path,
-                            log_offset,
-                            LOG_TAIL_MAX_LINES,
-                            LOG_TAIL_MAX_CHARS,
-                        );
-                        let msg = format_startup_failure(
-                            &format!("Timed out waiting for OnQ on http://127.0.0.1:{port}/."),
-                            tail.as_deref(),
-                            &log_path,
-                        );
-                        show_ui_error(&handle, &state, &msg);
+                        if let Ok(url) = Url::parse(&format!("{local_origin}/")) {
+                            navigate_webview(&handle, &url);
+                        }
                     }
-                    return;
+                    StartOutcome::Failed(msg) => {
+                        if state.is_current_generation(generation) {
+                            show_ui_error(&handle, &state, &msg);
+                        }
+                    }
+                    StartOutcome::Abandoned => {}
                 }
             });
         }
@@ -1339,6 +1465,12 @@ fn connect_profile(
 
 #[tauri::command]
 fn retry_active(handle: AppHandle, state: State<'_, AppState>) -> DesktopStateSnapshot {
+    if let Some(dir) = state.config_path.parent() {
+        if let Err(msg) = prepare_folder(dir) {
+            show_ui_error(&handle, state.inner(), &msg);
+            return state.snapshot();
+        }
+    }
     let target = {
         let rt = state.runtime.lock().expect("runtime mutex poisoned");
         rt.store.active_profile()
@@ -1479,7 +1611,8 @@ fn main() {
                 .app_config_dir()
                 .map_err(|e| format!("app_config_dir failed: {e}"))?;
 
-            fs::create_dir_all(&app_config_dir)?;
+            // An unwritable folder is shown on the error screen, not a crash.
+            let folder_error = prepare_folder(&app_config_dir).err();
             let config_path = app_config_dir.join("server-profiles.json");
             let store = ProfileStore::load(&config_path);
             let initial_profile = store.active_profile();
@@ -1623,7 +1756,10 @@ fn main() {
                 _ => {}
             });
 
-            activate_profile(handle, state, initial_profile);
+            match folder_error {
+                Some(msg) => show_ui_error(&handle, &state, &msg),
+                None => activate_profile(handle, state, initial_profile),
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -1654,18 +1790,13 @@ fn main() {
             show_and_focus_main_window(app_handle);
         }
         RunEvent::Exit => {
-            // The process ends when this returns, so the main thread never
-            // waits out the server's grace: it hides the windows, signals the
-            // server, and leaves a busy server to finish on its own.
+            // The process ends when this returns, so do not wait: the window
+            // goes with the process, and a busy server finishes its own
+            // shutdown. A relaunch meanwhile waits for it (start_local_server).
+            let _ = app_handle;
             quitting_for_run.store(true, Ordering::SeqCst);
-            let child = take_child(&child_for_exit);
-            if exit_action(child.is_some()) == ExitAction::HandOff {
-                if let Some(state) = app_handle.try_state::<AppState>() {
-                    show_stopping(app_handle, state.inner());
-                }
-                if let Some(mut child) = child {
-                    close_and_wait(&mut child, EXIT_HANDOFF_WAIT);
-                }
+            if let Some(mut child) = take_child(&child_for_exit) {
+                hand_off(&mut child);
             }
         }
         _ => {}
@@ -1958,12 +2089,187 @@ mod tests {
         assert_eq!(exit_request_action(Some(1), false, false), Quit);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn exit_hands_off_a_running_server() {
-        assert_eq!(exit_action(true), ExitAction::HandOff);
-        assert_eq!(exit_action(false), ExitAction::Done);
-        assert!(EXIT_HANDOFF_WAIT <= Duration::from_secs(2));
-        assert_eq!(SERVER_STOP_BACKSTOP, Duration::from_secs(45));
+    fn a_system_quit_hands_off_without_waiting() {
+        let mut child = spawn_sh("cat >/dev/null; sleep 1");
+        let started = Instant::now();
+        hand_off(&mut child);
+        assert!(started.elapsed() < Duration::from_millis(100), "no wait");
+        // The server stops on its own once its stdin is closed.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the server did not stop on EOF");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_busy_data_folder_is_waited_for_then_reported() {
+        let t = StartTimings::default();
+        assert_eq!(t.busy_retry_every, Duration::from_millis(1500));
+        assert_eq!(t.busy_wait_for, Duration::from_secs(50));
+        assert!(t.busy_wait_for > SERVER_STOP_BACKSTOP);
+
+        let busy = "onq: another onq serve (process 53137) is using the data folder /x";
+        let port = "listen tcp 127.0.0.1:5000: bind: address already in use";
+        assert_eq!(classify_start_failure(Some(busy)), StartFailure::FolderBusy);
+        assert_eq!(classify_start_failure(Some(port)), StartFailure::PortTaken);
+        assert_eq!(
+            classify_start_failure(Some("onq: config.yaml: bad")),
+            StartFailure::Other
+        );
+        assert_eq!(classify_start_failure(None), StartFailure::Other);
+
+        use AfterFailure::*;
+        let fb = StartFailure::FolderBusy;
+        assert_eq!(
+            after_start_failure(&fb, 0, Duration::ZERO, &t),
+            RetryAfter(t.busy_retry_every)
+        );
+        assert_eq!(
+            after_start_failure(&fb, 0, Duration::from_secs(49), &t),
+            RetryAfter(t.busy_retry_every)
+        );
+        assert_eq!(
+            after_start_failure(&fb, 0, Duration::from_secs(50), &t),
+            GiveUp
+        );
+        let pt = StartFailure::PortTaken;
+        assert_eq!(after_start_failure(&pt, 1, Duration::ZERO, &t), RetryNow);
+        assert_eq!(
+            after_start_failure(&pt, MAX_LOCAL_START_ATTEMPTS, Duration::ZERO, &t),
+            GiveUp
+        );
+        assert_eq!(
+            after_start_failure(&StartFailure::Other, 0, Duration::ZERO, &t),
+            GiveUp
+        );
+    }
+
+    #[cfg(unix)]
+    fn busy_then_serving_onq(dir: &Path, refusals: u32) -> PathBuf {
+        // Refuses `refusals` times the way serve does while another serve
+        // holds the folder, then "serves" (writes `ready`) until stdin EOF.
+        fake_onq(
+            dir,
+            &format!(
+                r#"n=$(cat "{d}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{d}/count"
+if [ $n -le {refusals} ]; then echo "onq: another onq serve (process 4242) is using the data folder $2" >&2; exit 1; fi
+touch "{d}/ready"; cat >/dev/null"#,
+                d = dir.display()
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    fn run_start(dir: &Path, bin: &Path, timings: &StartTimings) -> (StartOutcome, Vec<String>) {
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let statuses = Mutex::new(Vec::new());
+        let ready_file = dir.join("ready");
+        let hooks = StartHooks {
+            still_wanted: &|| true,
+            status: &|m: &str| statuses.lock().unwrap().push(m.to_string()),
+            spawned: &|_| {},
+            stopped: &|| {},
+            ready: &|_| ready_file.exists(),
+        };
+        let outcome = start_local_server(bin, &data, &slot, &hooks, timings);
+        stop_server(&slot);
+        let statuses = statuses.into_inner().unwrap();
+        (outcome, statuses)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relaunch_waits_for_the_previous_server_to_let_go() {
+        let dir = scratch_dir("start-busy");
+        let bin = busy_then_serving_onq(&dir, 2);
+        let timings = StartTimings {
+            ready_timeout: Duration::from_secs(10),
+            busy_retry_every: Duration::from_millis(50),
+            busy_wait_for: Duration::from_secs(10),
+        };
+        let (outcome, statuses) = run_start(&dir, &bin, &timings);
+        assert!(matches!(outcome, StartOutcome::Ready(_)), "{outcome:?}");
+        assert_eq!(fs::read_to_string(dir.join("count")).unwrap().trim(), "3");
+        assert_eq!(statuses, vec![WAITING_FOR_PREVIOUS, WAITING_FOR_PREVIOUS]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_stays_busy_ends_on_the_error_screen() {
+        let dir = scratch_dir("start-busy-forever");
+        let bin = busy_then_serving_onq(&dir, 1000);
+        let timings = StartTimings {
+            ready_timeout: Duration::from_secs(10),
+            busy_retry_every: Duration::from_millis(50),
+            busy_wait_for: Duration::from_millis(400),
+        };
+        let started = Instant::now();
+        let (outcome, statuses) = run_start(&dir, &bin, &timings);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let StartOutcome::Failed(msg) = outcome else {
+            panic!("want Failed, got {outcome:?}");
+        };
+        assert!(msg.contains("still using the data folder"), "{msg}");
+        assert!(msg.contains("another onq serve (process 4242)"), "{msg}");
+        assert!(statuses.len() >= 2);
+        assert!(statuses.iter().all(|s| s == WAITING_FOR_PREVIOUS));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_folder_becomes_an_error_with_its_reason() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("folder-ro");
+        let parent = dir.join("Application Support");
+        fs::create_dir_all(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let target = parent.join("com.lipforddutch.onq");
+        let result = prepare_folder(&target);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        if target.exists() {
+            // Running as root: permissions do not apply.
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        let msg = result.unwrap_err();
+        assert!(msg.contains(&target.display().to_string()), "{msg}");
+        assert!(msg.to_lowercase().contains("permission denied"), "{msg}");
+        assert!(msg.contains("Retry"), "{msg}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_in_a_read_only_folder_reports_what_init_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("init-ro");
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let bin = fake_onq(
+            &dir,
+            r#"echo "onq: open $4/config.yaml: permission denied" >&2; exit 1"#,
+        );
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data.join("onq.log"))
+            .is_ok();
+        let result = ensure_data_dir_initialized(&bin, &data);
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        if !writable {
+            let msg = result.unwrap_err();
+            assert!(msg.contains("onq init said:"), "{msg}");
+            assert!(msg.contains("config.yaml: permission denied"), "{msg}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn command_args(cmd: &Command) -> Vec<String> {
@@ -2044,7 +2350,7 @@ mod tests {
         );
         let err = ensure_data_dir_initialized(&refusing, &data).unwrap_err();
         assert!(err.contains("could not set up its data folder"), "{err}");
-        assert!(err.contains("Recent onq.log output:"), "{err}");
+        assert!(err.contains("onq init said:"), "{err}");
         assert!(
             err.contains("works only on the machine OnQ runs on"),
             "{err}"

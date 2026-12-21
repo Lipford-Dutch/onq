@@ -11,8 +11,9 @@ self-hosted remote OnQ server (for example, `https://onq.example.org`).
 On first launch, OnQ starts in **Local workspace** mode with zero setup:
 
 - Initializes your local data folder (`config.yaml` and `workflows/`) inside
-  the platform app data folder on first run. If that fails, OnQ shows the
-  error with the end of `onq.log`, and tries again at the next launch.
+  the platform app data folder on first run. If that fails (for example, the
+  folder cannot be written), OnQ shows the error and its reason with
+  **Retry**, and tries again at the next launch.
 - Launches the bundled `onq serve --stop-on-stdin-eof` process on a free
   loopback port (`127.0.0.1`), retrying if another process claims the port
   first.
@@ -94,10 +95,14 @@ the background:
 - OnQ waits at most 45 seconds in all, then ends the server.
 
 A quit that comes from the system (on macOS: **Quit** in the Dock, a logout or
-a restart) cannot be put off. OnQ hides its windows, tells the server to stop
-and exits within two seconds, and the server finishes the same graceful
-shutdown, with the same `shutdown_grace`, on its own. A logout never waits on
-OnQ.
+a restart) cannot be put off. OnQ tells the server to stop and ends at once,
+and the server finishes the same graceful shutdown on its own, within
+`shutdown_grace`. A logout never waits on OnQ.
+
+If you open OnQ again while that server is still finishing its runs, OnQ shows
+"Waiting for the previous OnQ to finish its runs…" and starts as soon as the
+data folder is free. After 50 seconds it shows the error screen with
+**Retry** instead.
 
 ## Where your data lives
 

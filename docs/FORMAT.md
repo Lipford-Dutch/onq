@@ -817,8 +817,8 @@ onq serve [--listen <addr>] [--stop-on-stdin-eof]   default: listen in config.ya
   With `--stop-on-stdin-eof`, closing standard input starts the same graceful
   shutdown. The desktop app closes its pipe when it quits. At its own
   **Quit OnQ** it allows 45 seconds in all before forcing the server to quit;
-  at a quit from the system (a macOS logout, say) it exits within two seconds
-  and the server finishes on its own (see
+  at a quit from the system (a macOS logout, say) it exits at once and the
+  server finishes on its own, within `shutdown_grace` (see
   [Desktop app](DESKTOP.md#quitting)).
 - `GET /healthz` reports `ok`, `version`, `status` and the counts `workflows`,
   `paused`, `invalid` and `poll_errors`. The status is `degraded` while any
