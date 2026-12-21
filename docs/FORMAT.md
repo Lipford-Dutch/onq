@@ -66,8 +66,8 @@ may use an expression except where the table says so. Whatever the trigger,
 | `webhook` | `path` | yes | Starts with `/hooks/`, then letters, digits, `.`, `_`, `~`, `-` and `/`. A POST to this path starts a run. |
 | | `secret` | no | The name of a secret. Without `signature`, the sender sends it in `X-OnQ-Secret`; with `signature`, it is the signing secret. A request with a missing or wrong secret/signature is refused with 401 and starts no run. |
 | | `signature` | no | Verify signed webhook bodies over the raw bytes: `{scheme: hmac-sha256, header: X-Hub-Signature-256, prefix: "sha256=", encoding: hex\|base64}` or `{scheme: standard-webhooks, tolerance: 5m}`. Requires `secret`. |
-| | `respond` | no | `{mode: sync, timeout: 10s}` waits for a `respond` step (or run completion) up to `timeout` (default `10s`, max `60s`) before answering the HTTP caller. Default `mode` is `async`. |
-| | `dedupe` | no | An expression over `trigger` that identifies a delivery, like `${trigger.headers['webhook-id']}` or `${trigger.body.delivery}`. Repeated deliveries resolving to the same non-empty key within 24 hours return the original `run_id` (`"duplicate": true`) without starting a second run. Only deliveries that start or queue a run are remembered; deliveries answered `skipped` or `429` leave no key so a retry can run. |
+| | `respond` | no | `{mode: sync, timeout: 10s}` waits for a `respond` step (or run completion) up to `timeout` (default `10s`, max `60s`) before answering the HTTP caller. `mode` is required, with no default: `sync`, or `async` to answer `202` at once as a webhook without `respond` does. |
+| | `dedupe` | no | An expression over `trigger` that identifies a delivery, like `${trigger.headers['webhook-id']}` or `${trigger.body.delivery}`. Repeated deliveries resolving to the same non-empty key within 24 hours return the original `run_id` and that run's status now (`"duplicate": true`) without starting a second run. Only deliveries that start or queue a run are remembered; deliveries answered `skipped` or `429` leave no key so a retry can run. |
 | `poll` | `url` | yes | An `http` or `https` URL fetched every `every`. May use `secrets` (and `cursor` when `cursor` is set). |
 | | `headers` | no | A map of header name to text. May use `secrets` (and `cursor` when `cursor` is set). |
 | | `every` | yes | How often to fetch, a duration of at least `10s`. |
@@ -139,7 +139,9 @@ history:
 - `standard-webhooks` verifies `webhook-id`, `webhook-timestamp` (within
   `tolerance`, default `5m`), and `webhook-signature` (`v1,<base64>`),
   stripping an optional `whsec_` prefix from the secret and base64-decoding
-  the signing key.
+  the signing key. A signed request sent again inside the tolerance passes
+  the check; set `dedupe: ${trigger.headers['webhook-id']}` to refuse such
+  a replay, as the Standard Webhooks spec advises.
 
 Put OnQ behind HTTPS (a proxy or a tunnel) so traffic is not sent in the
 clear.
@@ -525,9 +527,11 @@ Names, the same in every field of every step:
   `base64.encode(bytes(s))`, `string(base64.decode(b64))`,
   `math.greatest(a, b)`, `math.floor(x)`, `parse_json(text)`,
   `to_json(val)`, and `now()` (current UTC time in RFC 3339).
-  `parse_json` reads numbers as `trigger.body` does: a whole number that
-  fits in 64 bits stays exact (`1234567890123456789`), any other is a
-  floating-point number.
+  `parse_json` reads numbers as `trigger.body` does: it is exact for whole
+  numbers that fit in 64 bits (`1234567890123456789`,
+  `-9223372036854775808`); any other number, a larger whole number
+  included, is a floating-point number (`18446744073709551615` reads as
+  `1.8446744073709552e+19`).
 - An expression is stopped if it does too much work, so a mistake cannot
   hang a run.
 
@@ -835,8 +839,9 @@ onq serve [--listen <addr>] [--stop-on-stdin-eof]   default: listen in config.ya
   answered at once with its run id and `"completed": false`. A webhook that
   arrives while it stops gets `503` with `Retry-After`.
   With `--stop-on-stdin-eof`, closing standard input starts the same graceful
-  shutdown. The desktop app closes its pipe on exit and allows 45 seconds
-  before forcing the server to quit.
+  shutdown. The desktop app closes its pipe on exit: running workflows get
+  `shutdown_grace` (30s by default) to finish and are then stopped; the app
+  forces the server to quit only if it is still running after 45 seconds.
 - `GET /healthz` reports `ok`, `version`, `status` and the counts `workflows`,
   `paused`, `invalid` and `poll_errors`. The status is `degraded` while any
   files are invalid or polls are failing, otherwise `ok`. See

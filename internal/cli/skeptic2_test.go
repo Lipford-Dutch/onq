@@ -276,3 +276,18 @@ steps:
 		t.Errorf("exit %d\nstdout %s\nstderr %s", code, stdout, stderr)
 	}
 }
+
+// onq init's second line says --data only when ONQ_DATA does not already
+// name the folder.
+func TestInitTryItLine(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	code, stdout, _ := run(t, map[string]string{"ONQ_DATA": dir}, false, "init", dir)
+	if code != exit.OK || !strings.HasSuffix(stdout, "\nTry it: onq run hello\n") {
+		t.Errorf("init with ONQ_DATA: %d\n%s", code, stdout)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	code, stdout, _ = run(t, map[string]string{"ONQ_DATA": dir}, false, "init", other)
+	if code != exit.OK || !strings.HasSuffix(stdout, "\nTry it: onq --data "+other+" run hello\n") {
+		t.Errorf("init of another folder: %d\n%s", code, stdout)
+	}
+}

@@ -65,7 +65,12 @@ func runInit(c *Context) int {
 	}
 	w := c.Env.Stdout
 	fmt.Fprintf(w, "Created %s with a sample workflow, %s.\n", dir, sample)
-	fmt.Fprintf(w, "Try it: onq --data %s run hello\n", dir)
+	// With ONQ_DATA already naming this folder, --data is not needed.
+	if env := c.Env.Getenv("ONQ_DATA"); env != "" && sameDir(env, dir) {
+		fmt.Fprintln(w, "Try it: onq run hello")
+	} else {
+		fmt.Fprintf(w, "Try it: onq --data %s run hello\n", dir)
+	}
 	return exit.OK
 }
 
@@ -80,4 +85,11 @@ func writeNew(path string, b []byte) error {
 		return err
 	}
 	return f.Close()
+}
+
+// sameDir reports whether a and b name one folder.
+func sameDir(a, b string) bool {
+	x, err1 := filepath.Abs(a)
+	y, err2 := filepath.Abs(b)
+	return err1 == nil && err2 == nil && filepath.Clean(x) == filepath.Clean(y)
 }
