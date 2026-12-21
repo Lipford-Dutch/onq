@@ -1,6 +1,6 @@
 # Examples
 
-Nine workflows to copy, from the [`examples` folder](https://github.com/Lipford-Dutch/onq/tree/main/examples) of the repository. Each file's header says what it does, what it needs and how to try it in one command. Recipes that connect OnQ to the other Lipford-Dutch apps are in [The Lipford-Dutch suite](SUITE.md).
+Eleven workflows to copy, from the [`examples` folder](https://github.com/Lipford-Dutch/onq/tree/main/examples) of the repository. Each file's header says what it does, what it needs and how to try it in one command. Recipes that connect OnQ to the other Lipford-Dutch apps are in [The Lipford-Dutch suite](SUITE.md).
 
 ## Backup workflows
 
@@ -16,6 +16,14 @@ Nine workflows to copy, from the [`examples` folder](https://github.com/Lipford-
 
 ```yaml
 --8<-- "examples/disk-alert.yaml"
+```
+
+## Fan-out notifications
+
+`examples/for-each.yaml`
+
+```yaml
+--8<-- "examples/for-each.yaml"
 ```
 
 ## Forward webhook
@@ -64,6 +72,14 @@ Nine workflows to copy, from the [`examples` folder](https://github.com/Lipford-
 
 ```yaml
 --8<-- "examples/support-triage.yaml"
+```
+
+## Sync webhook response
+
+`examples/sync-webhook.yaml`
+
+```yaml
+--8<-- "examples/sync-webhook.yaml"
 ```
 
 ## Weather alert

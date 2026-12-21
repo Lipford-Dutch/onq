@@ -5,6 +5,21 @@ a person running OnQ can now do.
 
 ## Unreleased
 
+- Windows runtime hardening (job objects, file locking, and ACL ownership) and
+  stopping the desktop server when stdin hits EOF.
+- Webhook deduplication (`dedupe_key` / `Idempotency-Key`), poll `cursor`
+  expressions, and automatic HTTP MCP 401 session recovery.
+- Validated Lipford-Dutch suite recipes in `examples/suite/`, `onq healthcheck`,
+  and the `ONQ_TEST_CLOCK` build tag.
+- Desktop app switcher for local vs. remote OnQ server profiles.
+- `steps.<id>.ran` expression helper, per-run workflow YAML snapshots, and a
+  Pipedream migration guide (`docs/MIGRATE-PIPEDREAM.md`).
+- Outbound network policy enforcement (`outbound_policy` in `config.yaml`) and
+  server `/metrics` endpoint.
+- Run search and date-range filters across CLI, web UI, and `/api/v1`, plus
+  dry-run preview mode (`--dry-run`).
+- Resume failed runs from the failed step (`onq resume`, web UI, and API) and
+  signed outbound lifecycle notifications.
 - HTTP steps accept query parameters, raw text and multipart uploads.
 - Editors can look up secret, MCP server and agent names in Settings.
   Admins can add, replace and delete file secrets without displaying values.
@@ -78,10 +93,10 @@ Added:
 - Web UI accessibility, contrast, mobile layout, editor work preservation on
   expired sessions, and webhook test UX (full URL, `curl` example, prefilled
   payload).
-- Synchronous webhook responses: `respond: true` on a webhook trigger and the
-  `respond` step let a workflow return a custom status, headers, and body
-  directly to the HTTP caller.
-- Single-step `for_each` iteration with bounded `concurrency`, exposing `item`
+- Synchronous webhook responses: `respond: {mode: sync}` on a webhook
+  trigger and the `respond` step let a workflow return a custom status, headers,
+  and body directly to the HTTP caller.
+- Single-step `for_each` iteration with bounded `max_parallel`, exposing `item`
   and `index` to the repeated step and collecting its outputs in order.
 - Desktop app (Tauri v2) bundling `onq` as a signed and notarized macOS arm64
   DMG, an Azure-signed Windows x64 installer, and Linux x64 `.deb` and

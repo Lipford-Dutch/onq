@@ -58,10 +58,10 @@ Rules this gives the format (M1):
 | 10 | No overlapping runs of one workflow unless it asks for them | v1, done | M3 | `overlap: skip \| queue \| allow`. A schedule skips by default; a webhook or a poll queues, so no event is lost |
 | 11 | Step: call a tool on an MCP server (stdio or HTTP) | v1, done | M4 | The connector story. Servers in `config.yaml`; `onq mcp list` |
 | 12 | Web UI: workflows, runs, a run's steps, re-run | v1, done | M5 | Read-mostly; editing stays in files. Looks as DESIGN sets; stylesheet and fonts embedded, no outside requests. Differs from the draft: a workflow can also be fired by hand from its page, and beyond loopback a login is required (§9.10) |
-| 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1, done | M6 | Built (2026-11-30). Differs from the draft: archives are `.tar.gz` for Linux and macOS only, built by `scripts/build-release.sh`; the Docker image has no shell, so `command` steps need `--build-arg RUNTIME=alpine:3.22`; the systemd unit leaves out `ProtectSystem=strict` and `MemoryDenyWriteExecute`, which break command steps |
+| 13 | Release binaries, Dockerfile, systemd unit, install docs, example workflows | v1, done | M6 | Built (2026-11-30). Differs from the draft: archives are `.tar.gz` for Linux and macOS and `.zip` for Windows (`amd64` and `arm64`), built by `scripts/build-release.sh`; the Docker image has no shell, so `command` steps need `--build-arg RUNTIME=alpine:3.22`; the systemd unit leaves out `ProtectSystem=strict` and `MemoryDenyWriteExecute`, which break command steps |
 | 14 | Agent step: hand a prompt and the run's data to a model or an agent CLI the user already has | v0.2, done | M10 | Optional, never required; see §9 and §11.5 |
 | 15 | Own MCP server so an agent can list, validate, write, run and read runs | v0.2, done | M9 | Over stdio and on `serve`; §11.4 |
-| 16 | Loops over a list, parallel branches | Later | | |
+| 16 | Loops over a list, parallel branches | v0.3, done (loops) | | `for_each` with bounded `max_parallel` built in v0.3.0; general parallel branches remain Later |
 | 17 | Triggers: new mail (IMAP), file change, RSS | Later | | Poll covers RSS crudely in v1 |
 | 18 | Visual editor | Later | | The thing that made n8n hard; files first. v0.2 edits the file's text (row 24) |
 | 19 | Several users and permissions | v0.2, done | M11 | Accounts in `users.yaml`, three roles; §11.6 |
