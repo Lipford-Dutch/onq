@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -388,6 +389,8 @@ func TestSettingsConfigAndSecretsU10U13(t *testing.T) {
 	defer srv.Close()
 
 	_, body := fetch(t, srv.URL+"/settings")
+	// A form token is random and may hold "1d" by chance.
+	body = regexp.MustCompile(`name="csrf" value="[^"]*"`).ReplaceAllString(body, "")
 	for _, bad := range []string{"1d", "allow private addresses", "keep all runs"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("/settings shows %q from the file on disk, not what serve loaded", bad)
