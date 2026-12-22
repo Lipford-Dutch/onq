@@ -53,7 +53,7 @@ func TestNameJoinersAndInvisibles(t *testing.T) {
 		_, errs := Parse("x.yaml", []byte(src), nil)
 		return errs
 	}
-	for _, ok := range []string{`"می‌خواهم گزارش"`, `"گزارش‌ها"`, `"क्‍ष"`, `"Family 👨‍👩‍👧"`} {
+	for _, ok := range []string{"\"می\u200cخواهم گزارش\"", "\"گزارش\u200cها\"", "\"क्\u200dष\"", "\"Family 👨\u200d👩\u200d👧\""} {
 		if errs := parse(ok); len(errs) != 0 {
 			t.Errorf("name %s refused: %v", ok, errs)
 		}
