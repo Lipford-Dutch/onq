@@ -406,7 +406,11 @@ steps:
 	res := engine.Run(context.Background(), wf, nil, engine.Options{})
 	o, _ := res.Steps[0].Output.(map[string]any)
 	st, _ := o["statuses"].([]any)
-	if res.Status != out.Failed || len(st) != 4 || st[0] != "failed" || st[1] != "failed" || st[2] != "not reached" || st[3] != "not reached" {
+	// The item reported failed; the other failed too, or was cut off by it
+	// in its last try (cancelled), whichever ended first.
+	fi, _ := o["failed_index"].(int64)
+	other := st[1-fi]
+	if res.Status != out.Failed || len(st) != 4 || st[fi] != "failed" || (other != "failed" && other != "cancelled") || st[2] != "not reached" || st[3] != "not reached" {
 		t.Fatalf("output %#v", o)
 	}
 }
