@@ -37,9 +37,9 @@ var metadata = []netip.Addr{
 }
 var shared = netip.MustParsePrefix("100.64.0.0/10")
 
-// IPv6 prefixes that carry an IPv4 address: NAT64 (RFC 6052) holds it in
-// the last four bytes, the local-use NAT64 prefix (RFC 8215) where RFC 6052
-// puts it for the prefix length the operator chose, 6to4 (RFC 3056) in
+// IPv6 prefixes that carry an IPv4 address: NAT64 (RFC 6052) and the
+// local-use NAT64 prefix (RFC 8215) hold it in the last four bytes (the /96
+// form, as for the well-known prefix), 6to4 (RFC 3056) in
 // bytes 2 to 5, Teredo (RFC 4380) the server in bytes 4 to 7 and the client
 // inverted in the last four, and an IPv4-compatible address (::a.b.c.d) in
 // the last four.
@@ -60,11 +60,8 @@ func embeddedIPv4(ip netip.Addr) []netip.Addr {
 	b := ip.As16()
 	at := func(i ...int) netip.Addr { return netip.AddrFrom4([4]byte{b[i[0]], b[i[1]], b[i[2]], b[i[3]]}) }
 	switch {
-	case nat64.Contains(ip):
+	case nat64.Contains(ip), nat64Local.Contains(ip):
 		return []netip.Addr{at(12, 13, 14, 15)}
-	case nat64Local.Contains(ip):
-		// RFC 6052 prefix lengths /48, /56, /64 and /96 (byte 8 is skipped).
-		return []netip.Addr{at(6, 7, 9, 10), at(7, 9, 10, 11), at(9, 10, 11, 12), at(12, 13, 14, 15)}
 	case sixTo4.Contains(ip):
 		return []netip.Addr{at(2, 3, 4, 5)}
 	case teredo.Contains(ip):
