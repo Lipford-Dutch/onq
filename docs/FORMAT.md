@@ -760,7 +760,11 @@ and nothing runs: the CLI exits 4, REST answers `422`, MCP answers
 would be refused, leaving "Re-run with this payload". A step that does not
 read a masked value runs as before, so a webhook with a signature header no
 step reads re-runs fine, and a workflow or a body field that merely contains
-the mask text is not refused; a rerun given a new payload is not affected.
+the mask text is not refused, nor one that holds the mark of a secret
+there is none of; a rerun given a new payload is not affected. Reading a
+whole object that holds a masked value counts as reading it: `size(trigger.headers)`,
+`"x" in trigger.query`, `trigger.headers.map(...)` or `to_json(trigger)`
+depend on every masked value in that object.
 An `on_failure` step that would read one is listed by `--check` as "would
 fail if a step fails". The CLI's note "secret values in it were stored
 redacted" appears only when the stored payload really holds a masked value.

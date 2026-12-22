@@ -156,7 +156,8 @@ credential services by default even on those networks: all of link-local
 address `169.254.170.2`, and `fe80::/10`), `fd00:ec2::254`,
 `100.100.100.200` and `168.63.129.16`. An IPv6 address that carries an IPv4
 one, NAT64 (`64:ff9b::/96`, and the local-use `64:ff9b:1::/48`, read the
-same way: the IPv4 address is its last 32 bits), 6to4
+same way: the IPv4 address is its last 32 bits, so the other RFC 6052
+prefix lengths under the local-use prefix are not unwrapped), 6to4
 (`2002::/16`), Teredo (`2001::/32`) or IPv4-compatible (`::a.b.c.d`), must
 pass every rule for the IPv4 address too, as if that were dialed.
 
@@ -351,7 +352,9 @@ write, delete and run workflows and inspect runs:
 
 - **Over stdio:** run `onq --data <dir> mcp serve`. It writes only MCP frames
   to standard output and can run beside a live `onq serve` on the same data
-  folder.
+  folder. It reads one message per line, 4 MiB at most; a longer line, or one
+  that is not a JSON-RPC message, is answered with an error (`id: null` when
+  the line has no usable id) and the session goes on.
 - **Over HTTP on `onq serve` (`POST /mcp`):** set the secret `mcp_token` (at
   least 8 characters) before starting `serve`, then send
   `Authorization: Bearer <token>` on requests to `/mcp`:

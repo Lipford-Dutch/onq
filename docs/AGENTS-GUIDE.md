@@ -229,7 +229,9 @@ args = ["--data", "/path/to/onq-data", "mcp", "serve"]
 Tools answer redacted JSON; a mistake you can fix is a tool error saying
 what to change. On `serve`, writes reload before they return, runs record the
 trigger `mcp`, and `/mcp` behind a proxy needs `trust_proxy: true`. Scope is
-the least a token needs; stdio `onq mcp serve` has every scope.
+the least a token needs; stdio `onq mcp serve` has every scope. Over stdio,
+send one message per line, 4 MiB at most: a longer or malformed line gets a
+JSON-RPC error with `id: null` and the session goes on.
 
 ### Tools
 
