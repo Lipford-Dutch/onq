@@ -303,9 +303,11 @@ The components are the maintainers' delivered set, in the middle part of
   error line; in the Workflows table a long name wraps without squeezing
   the trigger, which stays on one line. A browser test
   (`TestNarrowViewportNoOverflow`) checks both widths.
-- **Control characters:** a name shows control and bidirectional
-  characters as `\u001b`, never raw, as the CLI does; a run's error and
-  output do the same, keeping tabs and line ends.
+- **Control characters:** the validator refuses control, bidirectional
+  and invisible characters in a workflow name, so a file that has them is
+  listed as invalid. Text that can still hold them, a run's error or output,
+  shows them as `\u001b`, never raw, keeping tabs and line ends; the CLI
+  does the same.
 
 ## 7. CLI output
 

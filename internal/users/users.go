@@ -139,9 +139,12 @@ func checkDisplay(d string) error {
 		return fmt.Errorf("the display name is longer than %d characters", MaxDisplay)
 	}
 	for _, r := range d {
-		if unicode.IsControl(r) || out.Unsafe(r) {
-			return errors.New("the display name holds a control or bidirectional character")
+		if unicode.IsControl(r) {
+			return errors.New("the display name holds a control character")
 		}
+	}
+	if out.FirstRefusedInName(d) != "" {
+		return errors.New("the display name holds a control, bidirectional or invisible character")
 	}
 	return nil
 }

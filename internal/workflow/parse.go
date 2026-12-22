@@ -134,10 +134,12 @@ func (p *parser) workflow(root *steps.Node) {
 		p.add("", "name", root.Line, "is required: a short title for the workflow")
 	} else if s, ok := n.Value.(string); !ok || n.Kind != steps.ScalarNode || strings.TrimSpace(s) == "" {
 		p.add("", "name", n.Line, "must be text that is not empty")
-	} else if c := out.FirstUnsafe(s); c != "" {
-		p.add("", "name", n.Line, "holds a control or bidirectional character (%s); use plain text", c)
+	} else if c := out.FirstRefusedInName(strings.TrimSpace(s)); c != "" {
+		// Space around the name (a block scalar's line end) is dropped;
+		// inside it, control, bidirectional and invisible characters are not.
+		p.add("", "name", n.Line, "holds a control, bidirectional or invisible character (%s); use plain text", c)
 	} else {
-		p.wf.Name = s
+		p.wf.Name = strings.TrimSpace(s)
 	}
 	if n, ok := root.Map["enabled"]; ok {
 		if b, ok := n.Value.(bool); !ok || n.Kind != steps.ScalarNode {

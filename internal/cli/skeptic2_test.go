@@ -134,7 +134,7 @@ func TestControlCharactersInCLI(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "workflows", "hostile.yaml"), []byte("name: Hostile\non: {webhook: {path: /hooks/hostile}}\nsteps:\n  - name: echo\n    command: {argv: [sh, -c, 'printf \"\\033[31mRED \\342\\200\\256evil\\007\" >&2; exit 3']}\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "workflows", "oldname.yaml"), []byte("name: \"old \\u001b[31mname \\u202eevil\"\non: {webhook: {path: /hooks/old}}\nsteps:\n  - name: s\n    stop: ok\n"), 0o644)
 	code, stdout, _ := runEnv(t, nil, "--data", dir, "validate", "oldname")
-	if code != exit.Invalid || !strings.Contains(stdout, "oldname.yaml: name: holds a control or bidirectional character (U+001B); use plain text (line 1)") {
+	if code != exit.Invalid || !strings.Contains(stdout, "oldname.yaml: name: holds a control, bidirectional or invisible character (U+001B); use plain text (line 1)") {
 		t.Fatalf("validate oldname: %d %s", code, stdout)
 	}
 	runEnv(t, nil, "--data", dir, "run", "hostile")
