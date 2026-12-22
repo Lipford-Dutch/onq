@@ -2177,8 +2177,10 @@ mod tests {
     fn release_desktop_workflow_is_hardened() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
-        let wf =
-            fs::read_to_string(repo_root.join(".github/workflows/release-desktop.yml")).unwrap();
+        // A Windows checkout may turn line ends into CRLF.
+        let wf = fs::read_to_string(repo_root.join(".github/workflows/release-desktop.yml"))
+            .unwrap()
+            .replace("\r\n", "\n");
 
         assert!(
             wf.contains("permissions:\n  contents: read"),
@@ -2437,8 +2439,16 @@ touch "{d}/ready"; cat >/dev/null"#,
         let lock = hold_lock(&dir);
         assert!(data_folder_locked(&dir.join("data")));
         let held = dir.join("held");
+        let count = dir.join("count");
         let releaser = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(600));
+            // Let go once serve has been refused once, not after a fixed
+            // time: a new script's first run can be slow (macOS scans it).
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !fs::read_to_string(&count).is_ok_and(|c| c.trim() == "1") {
+                assert!(Instant::now() < deadline, "serve was never started");
+                thread::sleep(Duration::from_millis(20));
+            }
+            thread::sleep(Duration::from_millis(300));
             fs::remove_file(&held).unwrap();
             drop(lock);
         });
