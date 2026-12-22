@@ -509,6 +509,48 @@ func TestMCPServeDrainsBeforeEOFAndBadLine(t *testing.T) {
 		}
 	}
 
+	// 2b. An id of the wrong type, a second initialize, an id already in
+	// flight and a line over 4 MiB each get a JSON-RPC error; the session
+	// goes on and answers the request after them.
+	odd := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":{"a":1},"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":[1],"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":true,"method":"tools/list"}`,
+		strings.Replace(initReq, `"id":1`, `"id":9`, 1),
+		`{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"get_health","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"list_workflows","arguments":{}}}`,
+		strings.Repeat("a", 4<<20+10),
+		`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`,
+	}, "\n") + "\n"
+	code, stdout, stderr = runStdio(initReq+"\n"+notif+"\n"+odd, "--data", data, "mcp", "serve")
+	if code != exit.OK {
+		t.Fatalf("odd frames exited %d: %s", code, stderr)
+	}
+	for _, want := range []string{
+		`"message":"Invalid Request: an id is a string, a number or null"},"id":null`,
+		`"message":"Invalid Request: the session is already initialized"},"id":9`,
+		`"message":"Parse error: the line is longer than 4 MiB"},"id":null`,
+		`"id":50,"result"`,
+		`"id":7,"result"`,
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("odd frames: stdout lacks %s", want)
+		}
+	}
+	// The second request with id 50 gets an error if the first is still in
+	// flight, else its own answer: never silence.
+	if n := strings.Count(stdout, `"id":50`); n != 2 {
+		t.Errorf("%d answers for the two requests with id 50, want 2", n)
+	}
+	if n := strings.Count(stdout, "an id is a string"); n != 3 {
+		t.Errorf("%d wrong-type id answers, want 3", n)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		if !json.Valid([]byte(line)) || strings.Contains(line, `"code":0`) {
+			t.Fatalf("stdout line: %.200q", line)
+		}
+	}
+
 	// 3. A request id sent twice while in flight does not hold the exit.
 	done := make(chan int, 1)
 	go func() {
