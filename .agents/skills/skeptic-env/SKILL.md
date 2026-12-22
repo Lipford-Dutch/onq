@@ -18,7 +18,7 @@ CGO_ENABLED=0 go build -o "$SCRATCH/onq" ./cmd/onq    # pure Go; build outside t
 go test -race ./...
 test -z "$(gofmt -l .)" && go vet ./... && staticcheck ./...   # staticcheck v0.8.2, in $(go env GOPATH)/bin
 bash scripts/accept.sh                                # tests, lint, build, goldens, live checks, examples, docs
-scripts/build-release.sh 0.0.0-review                 # the four archives and checksums.txt into dist/
+DIST="$SCRATCH/dist" scripts/build-release.sh 0.0.0-review   # six archives (linux, darwin, windows; amd64, arm64) and checksums.txt
 docker build -t skeptic-onq .                          # the image; deploy/ has compose and the systemd unit
 uvx --with-requirements docs/requirements.txt mkdocs build --strict -d "$(mktemp -d)"
 ```
@@ -45,8 +45,8 @@ Scratch data: `ONQ_DATA` or `--data <dir>` moves workflows, `config.yaml`,
 | Platform | Ships | Review on | Notes |
 |---|---|---|---|
 | Linux | yes (amd64, arm64 archives; Docker; systemd unit) | a Linux machine | |
-| macOS | yes (amd64, arm64 archives) | a Mac | CI runs `accept.sh` there; nobody has used it by hand |
-| Windows | no | not reviewed | |
+| macOS | yes (amd64, arm64 archives; the desktop app as a signed, notarized DMG) | a Mac | Build the bundle (`release-desktop.yml` shows the steps; `npx --yes @tauri-apps/cli@2.13.1 build`) and launch THE BUNDLE with `open --env HOME=<scratch>`. Without Screen Recording and Accessibility permission a reviewer cannot screenshot the app or click its menus: verify from the process list, ports, logs and CGWindowList, and list the rest as not run. |
+| Windows | yes (amd64, arm64 `.zip`; the desktop installer, signed) | read for it | CI runs a subset of packages; `desktop-ci.yml` runs `cargo test` there |
 
 ## What to attack
 
@@ -62,7 +62,10 @@ Scratch data: `ONQ_DATA` or `--data <dir>` moves workflows, `config.yaml`,
   admin; the shared `web_password` before and after the first account; a
   session after its account is removed or demoted; `trust_proxy` and forwarded
   headers; serve beyond loopback with no password.
-- **`/mcp` and `onq mcp serve`.** Bearer `mcp_token` only, outside the login:
+- **`/mcp`, `/api/v1` and `onq mcp serve`.** Scoped tokens (`onq tokens create`,
+  scopes read, run, edit, admin, an optional workflow list) and the legacy
+  `mcp_token`, outside the login: every scope against every route and tool, a
+  token limited to one workflow against another's runs and events,
   no token, a wrong one, the web password as token, Origin checks, malformed
   JSON-RPC, huge frames, a write of an invalid or hostile workflow file, a
   slug with `..`, running and reading runs.
@@ -103,8 +106,17 @@ Scratch data: `ONQ_DATA` or `--data <dir>` moves workflows, `config.yaml`,
 - With no `mcp_token` set, `/mcp` answers 404 on purpose.
 - Deleting a workflow leaves its queued runs to finish; the page says so.
 - `ONQ_TEST_CLOCK` is honored only by a binary built with `-tags onq_test_clock`; a release build ignores it.
-- The Docker image has no health check (known). No Windows build, no Homebrew
-  formula, no image in a registry, by design.
+- The Docker image has a health check (`onq healthcheck`). No Homebrew formula and
+  no image in a registry, by design.
+- A re-run from a stored payload is refused when a step would read a value the
+  history did not keep (a masked header, a redacted secret); that is the rule,
+  not a bug. A masked header no step reads must still re-run.
+- A cancelled run is `cancelled`, runs no `on_failure` and is not a failure.
+- The desktop app's local server listens on a new loopback port at each launch
+  with no login, by design; a system quit ends the app at once and the server
+  drains on its own.
+- `default_profile` applies only to commands that can work remotely; `--data`
+  always means local.
 - Editing is a text box, not a visual editor; Save refuses invalid text.
 
 ## Earlier rounds
@@ -112,3 +124,5 @@ Scratch data: `ONQ_DATA` or `--data <dir>` moves workflows, `config.yaml`,
 - 2026-12-03, a three-model read of main before v0.1.0 (not a run of the
   app); its fixes are on main. No skeptic round has run on v0.1 or v0.2.
 - 2026-12-05, main at 75f2dc9, worklog/reports/onq-review-2026-12-05.md, issues #34 to #41.
+- 2026-12-21, main at 1e8c527, a whole-app review (worklog/reports/onq-review-2026-12-21.md) and its fix round, issues #67 to #74.
+- 2026-12-21, main at ba2f3ff, round 2 on Linux and macOS (the desktop bundle launched for the first time), worklog/reports/onq-review-2026-12-21-r2.md, issues #85 to #95.

@@ -851,8 +851,9 @@ onq serve [--listen <addr>] [--stop-on-stdin-eof]   default: listen in config.ya
   (those runs are `failed`), and exits 0. Firings still waiting in a queue
   are `failed` too. A second signal exits at once. Open event streams
   (`GET /api/v1/events`) end at once, and an API call waiting on a run is
-  answered at once with its run id and `"completed": false`. A webhook that
-  arrives while it stops gets `503` with `Retry-After`.
+  answered at once with its run id and `"completed": false`. A webhook on a
+  connection that is already open gets `503` with `Retry-After`; a new
+  connection is refused, so the sender retries.
   With `--stop-on-stdin-eof`, closing standard input starts the same graceful
   shutdown. The desktop app closes its pipe when it quits. At its own
   **Quit OnQ** it allows 45 seconds in all before forcing the server to quit;

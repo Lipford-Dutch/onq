@@ -86,6 +86,19 @@ validator and the route table; 19 MCP tools with `dry_run_workflow`;
 `tauri-plugin-single-instance`, its version stamped from the tag, and
 `desktop-ci.yml`; the web UI polish pass. Exit codes 6 and 130 are new
 (`internal/exit`).
+Skeptic round 2 (2026-12-21, main at ba2f3ff, issues #85 to #95, PRs #96 and
+#97): a re-run decides by what an expression reads from a masked value
+(`workflow.Reads`, CEL partial evaluation) and one plan serves the CLI, REST,
+MCP and the run page (`api.PlanFor`); `onq mcp serve` answers bad frames
+instead of exiting; names refuse control, bidirectional and invisible
+characters; the lockout waits on the sixth try; the desktop app hands the
+server off at a system quit, waits for a draining server at launch and keeps
+remote settings out of the sidecar's environment. Reports:
+`worklog/reports/onq-review-2026-12-21-r2.md`.
+**v0.4.0 is released** (tagged 2026-12-21): the fix round and skeptic round 2
+above, on top of everything unreleased since v0.3.0. The desktop release
+workflow stamps and checks the version, signs and notarizes; a dispatch from
+`main` with no tag is a signed dry run that publishes nothing.
 Last touched 2026-12-21.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.

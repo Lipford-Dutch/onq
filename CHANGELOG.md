@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
-## Unreleased
+## 0.4.0 (2026-12-21)
 
 Security:
 
@@ -27,6 +27,12 @@ Security:
 - `git_commit_on_save` never commits into an enclosing repository, and
   `serve` warns when the data folder is the repository and the secrets file
   is not ignored.
+- A workflow `name` may not hold control characters, bidirectional
+  controls or invisible characters; the CLI and the web pages print any
+  that an older file has escaped, never raw.
+- A re-run never hands a step a value the history did not keep (a masked
+  credential header, a redacted secret), however an expression transforms
+  it: the re-run is refused and names the field.
 
 Changed:
 
@@ -50,6 +56,21 @@ Changed:
 - The desktop app keeps running in the tray (the menu bar on macOS) when its
   window closes, so local schedules keep firing; Quit stops it. A second
   launch focuses the running window.
+- A workflow whose `name` holds a tab, a line break inside it, or an
+  invisible character is now invalid and stops until it is renamed.
+  Surrounding space is ignored, and the joiners Persian and Indic words
+  need are allowed.
+- The login wait starts on the sixth try after five wrong passwords for an
+  account (the twenty-first from one address), as Settings says.
+- A re-run from a stored payload is refused when a step it would run reads
+  a masked value; re-run with a payload that has it. A masked header no
+  step reads re-runs as before.
+- In a parallel `for_each`, an item cut off by another item's failure is
+  `cancelled`, and one that never started is `not reached`.
+- REST and MCP share one idempotency keyspace per token and workflow.
+- `If-Match` with a weak tag (`W/"..."`) no longer matches.
+- Quitting the desktop app from the Dock or at logout ends it at once; the
+  local server finishes its own shutdown within `shutdown_grace`.
 
 Fixed:
 
@@ -77,12 +98,24 @@ Fixed:
 - Saving a workflow whose webhook path another workflow uses is refused by
   the API and MCP as it is by the editor. `If-Match: *` works.
 - Stopping `serve` ends open event streams and run waits at once; a webhook
-  that arrives while it stops gets 503 with `Retry-After`.
+  on a connection that is already open gets 503 with `Retry-After`.
 - Concurrent `onq secrets set` and browser secret changes no longer lose
   one another's writes.
 - A git commit that fails after a save is reported, in the browser and in
   REST and MCP answers, with git's reason; the save stands.
 - Desktop builds carry the version of their tag.
+- The desktop app's local server uses the app's own data folder even when
+  the app is started from a shell that sets `ONQ_URL` or `ONQ_PROFILE`;
+  a failed first-run setup shows its reason and is retried; reopening the
+  app while the previous one finishes its runs waits for it.
+- `onq mcp serve` answers a malformed line, an id of the wrong type and a
+  line over 4 MiB with a JSON-RPC error and keeps the session.
+- `onq rerun --check` lists only what a re-run would really reuse.
+- Long words wrap on the workflow and run pages.
+- A refused `onq secrets set` creates nothing. On Windows, `secrets set`,
+  `tokens create` and `users add` retry a file replace a scanner blocks.
+- `If-Match` accepts a list of ETags. A deduplicated webhook delivery
+  answers with the run's current status. Notification times are UTC.
 - Web UI: a failed run lists every step in order, with the ones it never
   reached marked and `on_failure` steps in their own section; the re-run
   controls are one group; a `for_each` step shows a row for each item; a
