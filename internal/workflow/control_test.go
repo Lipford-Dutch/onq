@@ -43,3 +43,35 @@ func TestNameRefusesControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+// Zero-width joiners are allowed where a script needs them (Arabic,
+// Brahmic, emoji) and nowhere else; characters with nothing to see are
+// refused, and so is a name made only of them.
+func TestNameJoinersAndInvisibles(t *testing.T) {
+	parse := func(name string) []Error {
+		src := "name: " + name + "\non: {webhook: {path: /hooks/x}}\nsteps:\n  - name: s\n    stop: ok\n"
+		_, errs := Parse("x.yaml", []byte(src), nil)
+		return errs
+	}
+	for _, ok := range []string{`"می‌خواهم گزارش"`, `"گزارش‌ها"`, `"क्‍ष"`, `"Family 👨‍👩‍👧"`} {
+		if errs := parse(ok); len(errs) != 0 {
+			t.Errorf("name %s refused: %v", ok, errs)
+		}
+	}
+	for _, bad := range []string{
+		`"Night\u200cly"`, `"Night\u200dly"`, `"\u200cگزارش"`, `"گزارش\u200c"`, `"گزار\u200c\u200cش"`, `"\u200c"`,
+		`"soft\u00adhyphen"`, `"word\u2060joiner"`, `"inv\u2064plus"`, `"han\u115fgul"`, `"han\u1160gul"`, `"han\u3164gul"`, `"han\uffa0gul"`,
+		`"braille\u2800blank"`, `"mvs\u180ex"`, `"tag\U000E0041x"`,
+	} {
+		errs := parse(bad)
+		if len(errs) != 1 || !strings.Contains(errs[0].Message, "invisible character (U+") {
+			t.Errorf("name %s: %v", bad, errs)
+		}
+	}
+	for _, blank := range []string{`"\u0301\u0301"`, `"\ufe0f"`, `"\u034f"`} {
+		errs := parse(blank)
+		if len(errs) != 1 || !strings.Contains(errs[0].Message, "nothing to see") {
+			t.Errorf("blank name %s: %v", blank, errs)
+		}
+	}
+}

@@ -35,7 +35,7 @@ A file has these keys:
 
 | Key | Required | What it is |
 |---|---|---|
-| `name` | yes | A short title, as text. Space around it is dropped (so `name: \|` with one line is fine); inside it, no control characters (tab and newline included), no bidirectional controls such as U+202E, and no invisible characters (U+200B, U+200C, U+FEFF, U+2028, U+2029, or U+200D other than inside an emoji such as 👨‍👩‍👧). |
+| `name` | yes | A short title, as text. Space around it is dropped (so `name: \|` with one line is fine); inside it, no control characters (tab and newline included), no bidirectional controls such as U+202E, and no invisible characters: U+200B, U+FEFF, U+2028, U+2029, U+00AD, U+2060 to U+2064, U+180E, U+2800, the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0) and the tags (U+E0000 to U+E007F). The joiners U+200C and U+200D are allowed only between two letters of Arabic or a Brahmic script (`گزارش‌ها`, `क्‍ष`), and U+200D inside an emoji such as 👨‍👩‍👧. A name with nothing visible (only marks or format characters) is refused too. |
 | `enabled` | no | `true` (default) or `false`. When `false`, the workflow is paused: schedules, polls and `on.run` do not fire, webhooks return `503 Service Unavailable`, and manual runs still work. |
 | `on` | yes | The one trigger that starts a run. |
 | `steps` | yes | The steps, run in order, one at a time. At least one. |

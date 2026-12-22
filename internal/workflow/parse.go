@@ -134,6 +134,8 @@ func (p *parser) workflow(root *steps.Node) {
 		p.add("", "name", root.Line, "is required: a short title for the workflow")
 	} else if s, ok := n.Value.(string); !ok || n.Kind != steps.ScalarNode || strings.TrimSpace(s) == "" {
 		p.add("", "name", n.Line, "must be text that is not empty")
+	} else if out.FirstRefusedInName(strings.TrimSpace(s)) == "" && out.Blank(s) {
+		p.add("", "name", n.Line, "must be text that shows something: it holds only characters with nothing to see")
 	} else if c := out.FirstRefusedInName(strings.TrimSpace(s)); c != "" {
 		// Space around the name (a block scalar's line end) is dropped;
 		// inside it, control, bidirectional and invisible characters are not.
