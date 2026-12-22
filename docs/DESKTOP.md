@@ -101,8 +101,11 @@ and the server finishes the same graceful shutdown on its own, within
 
 If you open OnQ again while that server is still finishing its runs, OnQ shows
 "Waiting for the previous OnQ to finish its runs…" and starts as soon as the
-data folder is free. After 50 seconds it shows the error screen with
-**Retry** instead.
+data folder is free. It waits `shutdown_grace` plus 20 seconds, and at least
+50 seconds. If the folder is still in use after that (for example by an
+`onq serve` started from a terminal), OnQ names that server's process and
+shows the error screen: close that server or choose another workspace, then
+choose **Retry**.
 
 ## Where your data lives
 
