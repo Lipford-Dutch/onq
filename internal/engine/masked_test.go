@@ -9,6 +9,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
 // A re-run whose stored payload holds a value history did not keep never
@@ -67,12 +68,34 @@ func TestMaskedFields(t *testing.T) {
 		"query":   map[string]any{"token": "•••• ${secrets.api}"},
 		"body":    map[string]any{"list": []any{"a", "x •••• ${secrets.b} y"}},
 	}
-	got := strings.Join(engine.MaskedFields(p), " ")
+	ctx := secrets.WithStore(context.Background(), secrets.Map{"api": "api-value-long", "b": "b-value-long"})
+	got := strings.Join(engine.MaskedFields(ctx, p), " ")
 	if got != `trigger.body.list[1] trigger.headers["x-api-key"] trigger.query.token` {
 		t.Errorf("MaskedFields = %s", got)
 	}
-	if engine.MaskedFields(map[string]any{"body": map[string]any{}}) != nil {
+	if engine.MaskedFields(ctx, map[string]any{"body": map[string]any{}}) != nil {
 		t.Error("masked fields in a clean payload")
+	}
+}
+
+// The mark of a redacted secret counts only when there is such a secret:
+// else it is text a caller sent, which history kept, and a re-run reads it.
+func TestRerunSecretMarkNeedsTheSecret(t *testing.T) {
+	wf := parse(t, `
+name: Note
+on: {webhook: {path: /hooks/note}}
+steps:
+  - name: say
+    command: {argv: [echo, '${trigger.body.note}']}
+`, nil)
+	payload := map[string]any{"body": map[string]any{"note": "•••• ${secrets.foo}"}}
+	res := engine.Run(context.Background(), wf, payload, engine.Options{Rerun: true, Secrets: secrets.Map{"foo": "foo-value-long"}})
+	if res.Status != out.Failed || !strings.Contains(res.Error, `its input uses a value the history did not keep (trigger.body.note)`) {
+		t.Errorf("with secret foo: %s %s", res.Status, res.Error)
+	}
+	res = engine.Run(context.Background(), wf, payload, engine.Options{Rerun: true, Secrets: secrets.Map{"bar": "bar-value-long"}})
+	if res.Status != out.OK {
+		t.Errorf("without secret foo: %s %s", res.Status, res.Error)
 	}
 }
 

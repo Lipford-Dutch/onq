@@ -327,3 +327,28 @@ on_failure:
 		t.Errorf("onf --check: %d %s", code, stdout)
 	}
 }
+
+// rerun --check treats the mark of a redacted secret as one only when that
+// secret exists.
+func TestRerunCheckSecretMark(t *testing.T) {
+	skipWithoutShell(t)
+	dir := dataDir(t)
+	os.WriteFile(filepath.Join(dir, "workflows", "note.yaml"), []byte(`name: Note
+on: {webhook: {path: /hooks/note}}
+steps:
+  - name: b
+    command: {argv: ["false"]}
+  - name: say
+    command: {argv: [echo, '${trigger.body.note}']}
+`), 0o644)
+	p := filepath.Join(t.TempDir(), "p.json")
+	os.WriteFile(p, []byte(`{"body":{"note":"•••• ${secrets.foo}"}}`), 0o600)
+	runEnv(t, nil, "--data", dir, "run", "note", "--payload", p)
+	if code, _, stderr := runEnv(t, nil, "--data", dir, "rerun", "1", "--all", "--check"); code != exit.OK {
+		t.Errorf("no secret foo: %d %s", code, stderr)
+	}
+	env := map[string]string{"ONQ_SECRET_FOO": "foo-value-long"}
+	if code, _, stderr := runEnv(t, env, "--data", dir, "rerun", "1", "--all", "--check"); code != exit.Invalid || !strings.Contains(stderr, "(trigger.body.note)") {
+		t.Errorf("with secret foo: %d %s", code, stderr)
+	}
+}

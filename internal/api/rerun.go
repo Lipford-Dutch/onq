@@ -84,7 +84,9 @@ func (p *RerunPlan) Refusal(api bool) string {
 // names another step to start at, and all runs every step. It refuses as
 // `onq rerun` does: for a changed step, a stored output that was redacted
 // or cut, or a step it can resolve whose input would hold a value the
-// history did not keep. The caller sets the Meta's Trigger and FiredBy.
+// history did not keep. ctx carries the secrets (secrets.WithStore), to tell
+// a redacted secret in the payload from text that only looks like one. The
+// caller sets the Meta's Trigger and FiredBy.
 func PlanFor(ctx context.Context, old *store.Run, wf *workflow.Workflow, from string, all bool, payload any) *RerunPlan {
 	meta := old.Rerun(from, all)
 	plan := &RerunPlan{RunID: old.ID, FromStep: meta.FromStep, Reused: []string{}, ReusedItems: []int{}, Meta: meta}
@@ -130,7 +132,7 @@ func PlanFor(ctx context.Context, old *store.Run, wf *workflow.Workflow, from st
 		plan.Masked = first
 		return plan
 	}
-	plan.MaskedPayload = len(engine.MaskedFields(payload)) > 0
+	plan.MaskedPayload = len(engine.MaskedFields(ctx, payload)) > 0
 	return plan
 }
 

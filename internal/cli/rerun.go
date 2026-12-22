@@ -11,6 +11,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
@@ -79,7 +80,7 @@ func runRerun(c *Context) int {
 	if file != "" {
 		payload = body["payload"]
 	}
-	plan := api.PlanFor(context.Background(), old, wf, from, all, payload)
+	plan := api.PlanFor(secrets.WithStore(context.Background(), sec), old, wf, from, all, payload)
 	plan.Meta.Trigger = "manual"
 	if check {
 		return printPlan(c, wf, plan)

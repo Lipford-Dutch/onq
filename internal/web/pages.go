@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -1333,9 +1335,9 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 	if run.Status != out.Running && run.Status != out.Queued {
 		if wf := s.liveWorkflow(run.Workflow); wf != nil {
 			if p.FailedStep != "" {
-				p.MaskedResume = s.maskedReason(api.PlanFor(r.Context(), run, wf, "", false, run.Payload))
+				p.MaskedResume = s.maskedReason(api.PlanFor(s.secretsCtx(r), run, wf, "", false, run.Payload))
 			}
-			p.MaskedAll = s.maskedReason(api.PlanFor(r.Context(), run, wf, "", true, run.Payload))
+			p.MaskedAll = s.maskedReason(api.PlanFor(s.secretsCtx(r), run, wf, "", true, run.Payload))
 		}
 	}
 	if run.Status != out.Running && run.Status != out.Queued {
@@ -1414,7 +1416,7 @@ func (s *server) rerun(w http.ResponseWriter, r *http.Request) {
 	from, all := r.PostFormValue("from_step"), r.PostFormValue("all") == "true"
 	meta := run.Rerun(from, all)
 	if wf := s.liveWorkflow(run.Workflow); wf != nil {
-		plan := api.PlanFor(r.Context(), run, wf, from, all, run.Payload)
+		plan := api.PlanFor(s.secretsCtx(r), run, wf, from, all, run.Payload)
 		if why := s.maskedReason(plan); why != "" {
 			s.fail(w, r, http.StatusUnprocessableEntity, "Not started", why, nil)
 			return
@@ -1426,6 +1428,20 @@ func (s *server) rerun(w http.ResponseWriter, r *http.Request) {
 		meta = plan.Meta
 	}
 	s.start(w, r, run.Workflow, run.Payload, meta)
+}
+
+// secretsCtx is r's context with the names of the secrets serve has, so a
+// plan tells a redacted secret from text that only looks like one. Without
+// the names, every such text counts as redacted.
+func (s *server) secretsCtx(r *http.Request) context.Context {
+	if s.Settings.SecretNames == nil {
+		return r.Context()
+	}
+	names := secrets.Map{}
+	for _, n := range s.Settings.SecretNames() {
+		names[n] = "-"
+	}
+	return secrets.WithStore(r.Context(), names)
 }
 
 // liveWorkflow is the workflow a rerun of slug would run, or nil.

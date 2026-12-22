@@ -145,7 +145,7 @@ func (s *ServedBackend) RunWorkflow(ctx context.Context, slug string, payload an
 		if l.Workflow == nil {
 			return RunResult{}, errors.New(strings.Join(l.Invalid, "\n"))
 		}
-		meta, err := rerun.meta(ctx, l.Workflow, payload)
+		meta, err := rerun.meta(secrets.WithStore(ctx, s.service.Secrets()), l.Workflow, payload)
 		if err != nil {
 			return RunResult{}, err
 		}
@@ -433,7 +433,7 @@ func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload an
 	if len(errs) > 0 {
 		return RunResult{}, &wfiles.InvalidError{Errors: errs}
 	}
-	meta, err := rerun.meta(ctx, wf, payload)
+	meta, err := rerun.meta(secrets.WithStore(ctx, sec), wf, payload)
 	if err != nil {
 		return RunResult{}, err
 	}

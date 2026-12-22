@@ -147,7 +147,7 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	}
 	// A kind that reads secrets from config.yaml finds them in the context.
 	ctx = secrets.WithStore(ctx, store)
-	if opts.Rerun && len(maskedLeaves(payload)) > 0 {
+	if opts.Rerun && len(maskedLeaves(payload, store)) > 0 {
 		ctx = withMaskedPayload(ctx)
 	}
 	res := &Result{

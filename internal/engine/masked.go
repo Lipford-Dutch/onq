@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
@@ -29,17 +30,18 @@ type maskedLeaf struct {
 }
 
 // maskedLeaves lists the values in payload history did not keep: a header
-// or query value stored as "•••• (not stored)", and any text holding a
-// redacted secret. A body field a caller sent with the mask text in it is
-// not one: history kept what was sent.
-func maskedLeaves(payload any) []maskedLeaf {
+// or query value stored as "•••• (not stored)", and any text holding the
+// mark of a redacted secret that sec has (a nil sec has every secret). A
+// body field a caller sent that merely holds the mask text, or the mark of
+// a secret there is none of, is not one: history kept what was sent.
+func maskedLeaves(payload any, sec secrets.Store) []maskedLeaf {
 	var leaves []maskedLeaf
 	var walk func(v any, path string, keys []any)
 	walk = func(v any, path string, keys []any) {
 		switch t := v.(type) {
 		case string:
 			credential := len(keys) == 2 && (keys[0] == "headers" || keys[0] == "query") && t == notStoredMark
-			if credential || strings.Contains(t, redactedMark) {
+			if credential || redactsKnownSecret(t, sec) {
 				leaves = append(leaves, maskedLeaf{path: path, keys: slices.Clone(keys)})
 			}
 		case map[string]any:
@@ -57,11 +59,28 @@ func maskedLeaves(payload any) []maskedLeaf {
 	return leaves
 }
 
+var secretMark = regexp.MustCompile(`•••• \$\{secrets\.([a-z0-9_]+)\}`)
+
+// redactsKnownSecret reports whether t holds the mark of a secret sec has.
+func redactsKnownSecret(t string, sec secrets.Store) bool {
+	for _, m := range secretMark.FindAllStringSubmatch(t, -1) {
+		if sec == nil {
+			return true
+		}
+		if _, ok := sec.Get(m[1]); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // MaskedFields lists where payload holds a value history did not keep, as
-// the paths a workflow reads them by: trigger.headers["x-api-key"].
-func MaskedFields(payload any) []string {
+// the paths a workflow reads them by: trigger.headers["x-api-key"]. The
+// secrets in ctx (secrets.WithStore) tell a redacted secret from text that
+// only looks like one; with none, every such text counts.
+func MaskedFields(ctx context.Context, payload any) []string {
 	var paths []string
-	for _, l := range maskedLeaves(payload) {
+	for _, l := range maskedLeaves(payload, secrets.FromContext(ctx)) {
 		paths = append(paths, l.path)
 	}
 	return paths
@@ -115,7 +134,7 @@ func checkMasked(ctx context.Context, st *workflow.Step, partName string, n *ste
 
 // maskedReads names the masked trigger fields n depends on with vars.
 func maskedReads(ctx context.Context, n *steps.Node, vars workflow.Vars) []string {
-	leaves := maskedLeaves(vars.Trigger)
+	leaves := maskedLeaves(vars.Trigger, secrets.FromContext(ctx))
 	if len(leaves) == 0 {
 		return nil
 	}
@@ -138,7 +157,7 @@ func maskedReads(ctx context.Context, n *steps.Node, vars workflow.Vars) []strin
 // re-run reuses. A step whose if cannot be told yet (it reads a step that
 // has not run) is left to the run, which checks it then.
 func MaskedSteps(ctx context.Context, wf *workflow.Workflow, from string, prior []StepResult, payload any) (first *MaskedInputError, onFailure []*MaskedInputError) {
-	if len(maskedLeaves(payload)) == 0 {
+	if len(maskedLeaves(payload, secrets.FromContext(ctx))) == 0 {
 		return nil, nil
 	}
 	ctx = withMaskedPayload(ctx)
