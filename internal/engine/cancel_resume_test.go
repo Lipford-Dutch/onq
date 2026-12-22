@@ -478,3 +478,29 @@ steps:
 		}
 	}
 }
+
+// In a parallel for_each, an item cut off when another item fails is
+// cancelled; only the item that failed is failed.
+func TestForEachParallelCutOffIsCancelled(t *testing.T) {
+	wf := parse(t, `
+name: Par
+on: {webhook: {path: /hooks/p}}
+steps:
+  - name: work
+    for_each: ["0", "1", "2", "3", "4"]
+    max_parallel: 2
+    command: {argv: [sh, -c, 'if [ $0 = 2 ]; then sleep 0.2; exit 1; fi; if [ $0 = 3 ]; then sleep 5; fi', "${item}"]}
+`, nil)
+	res := engine.Run(context.Background(), wf, nil, engine.Options{})
+	o, _ := res.Steps[0].Output.(map[string]any)
+	st, _ := o["statuses"].([]any)
+	if res.Status != out.Failed || o["failed_index"] != int64(2) || len(st) != 5 {
+		t.Fatalf("%+v", res.Steps[0])
+	}
+	want := []any{"ok", "ok", "failed", "cancelled", "not reached"}
+	for i := range want {
+		if st[i] != want[i] {
+			t.Fatalf("statuses %v, want %v", st, want)
+		}
+	}
+}

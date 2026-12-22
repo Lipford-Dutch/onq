@@ -558,7 +558,8 @@ func runForEachStep(
 	// reused or not reached. Kept only when the step has a retry.
 	tries := make([]int64, len(items))
 	// statuses is how each item ended, kept when the step fails: ok, failed
-	// (it ran and did not finish), cancelled, or not reached.
+	// (it ran and did not finish), cancelled (stopped by a person, or cut
+	// off when another item failed), or not reached.
 	statuses := make([]string, len(items))
 	for i := range statuses {
 		statuses[i] = "not reached"
@@ -612,7 +613,8 @@ func runForEachStep(
 		return finish(out.OK, nil)
 	}
 
-	gctx, cancel := context.WithCancel(ctx)
+	gctx, cancelCause := context.WithCancelCause(ctx)
+	cancel := func() { cancelCause(errOtherItemFailed) }
 	defer cancel()
 
 	var (
@@ -645,11 +647,15 @@ func runForEachStep(
 					return
 				}
 				if err != nil {
-					statuses[i] = out.Failed
 					errMu.Lock()
-					if firstErr == nil {
-						firstErr = err
-						firstErrIdx = i
+					switch {
+					case cutOff(gctx, ctx, err):
+						statuses[i] = out.Cancelled
+					case firstErr == nil:
+						firstErr, firstErrIdx = err, i
+						statuses[i] = out.Failed
+					default:
+						statuses[i] = out.Failed
 					}
 					errMu.Unlock()
 					cancel()
@@ -670,6 +676,21 @@ func runForEachStep(
 	}
 	sr.Output = output(-1)
 	return finish(out.OK, nil)
+}
+
+// errOtherItemFailed is why a parallel for_each stops its other items.
+var errOtherItemFailed = errors.New("another item failed")
+
+// cutOff reports whether an item of a parallel for_each failed with err only
+// because another item failed first and stopped it (gctx), not on its own
+// and not because the run (ctx) was stopped.
+func cutOff(gctx, ctx context.Context, err error) bool {
+	if ctx.Err() != nil || !errors.Is(context.Cause(gctx), errOtherItemFailed) {
+		return false
+	}
+	msg := err.Error()
+	return errors.Is(err, context.Canceled) || strings.Contains(msg, errOtherItemFailed.Error()) ||
+		strings.Contains(msg, "the run was stopped") || strings.Contains(msg, "context canceled")
 }
 
 // firstNull is the index of the first item without a result.

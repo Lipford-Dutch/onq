@@ -450,10 +450,15 @@ nesting. Inside the step's settings, `item` is the current element and
   `attempts` with `retry`). `results` holds each finished item's output and
   `null` for every other item. `failed_index` is the index of the item
   whose error the step reports. `statuses` says how each item ended, in
-  input order: `ok`, `failed` (it ran and did not finish: it failed, or
-  was stopped when another item failed), `cancelled` (it was running when
-  a person or a token cancelled the run), or `not reached` (it never
-  started). `onq show` prints one line per item: index, status, and with
+  input order, one of four:
+  - `ok`: it finished.
+  - `failed`: it ran and failed on its own.
+  - `cancelled`: it was running when a person or a token cancelled the run,
+    or, with `max_parallel`, it was cut off when another item failed (it
+    has no error of its own).
+  - `not reached`: it never started.
+
+  `onq show` prints one line per item: index, status, and with
   `retry` the attempts. A resume of the step
   (`onq rerun`) runs only the items whose result is `null` and keeps the
   others, in input order, when the list gives the same items as before;
