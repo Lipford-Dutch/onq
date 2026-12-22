@@ -7,6 +7,7 @@ use profiles::{
     ServerMode, ServerProfile, SwitchPlan,
 };
 use serde::Serialize;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -51,6 +52,15 @@ const TRAY_QUIT_ONQ: &str = "tray_quit_onq";
 const MAX_LOCAL_START_ATTEMPTS: usize = 3;
 const LOG_TAIL_MAX_LINES: usize = 12;
 const LOG_TAIL_MAX_CHARS: usize = 1500;
+
+// Variables that point the `onq` CLI at a remote server or another data
+// folder. The bundled server always runs on the app's own data folder, so
+// they are removed from every `onq` the app starts. `ONQ_SECRET_*` stays.
+const SIDECAR_ENV_REMOVED: [&str; 4] = ["ONQ_URL", "ONQ_PROFILE", "ONQ_TOKEN", "ONQ_DATA"];
+
+// How long the app waits for the server to stop before it kills it: serve's
+// default 30s shutdown_grace for running workflows, plus room to drain.
+const SERVER_STOP_BACKSTOP: Duration = Duration::from_secs(45);
 
 const TRAY_NOTICE_WIDTH: f64 = 480.0;
 const TRAY_NOTICE_HEIGHT: f64 = 260.0;
@@ -188,6 +198,28 @@ fn should_hide_on_close(tray_active: bool, quitting: bool) -> bool {
     tray_active && !quitting
 }
 
+/// What to do with `RunEvent::ExitRequested`.
+#[derive(Debug, PartialEq, Eq)]
+enum ExitRequestAction {
+    /// The quit already hid the windows and stopped the server: let it end.
+    Allow,
+    /// The last window closed but the tray keeps OnQ running.
+    KeepRunning,
+    /// Prevent this exit and quit the way the Quit item does: hide the
+    /// windows now, stop the server on another thread, then exit.
+    Quit,
+}
+
+fn exit_request_action(code: Option<i32>, tray_active: bool, quitting: bool) -> ExitRequestAction {
+    if quitting {
+        ExitRequestAction::Allow
+    } else if code.is_none() && tray_active {
+        ExitRequestAction::KeepRunning
+    } else {
+        ExitRequestAction::Quit
+    }
+}
+
 fn is_port_in_use_error(log_excerpt: &str) -> bool {
     let lower = log_excerpt.to_ascii_lowercase();
     lower.contains("address already in use")
@@ -211,7 +243,11 @@ fn read_log_tail(
     if file.read_to_end(&mut buf).is_err() || buf.is_empty() {
         return None;
     }
-    let text = String::from_utf8_lossy(&buf);
+    tail_lines(&String::from_utf8_lossy(&buf), max_lines, max_chars)
+}
+
+/// The last non-blank lines of `text`, at most `max_chars` of them.
+fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> Option<String> {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim_end)
@@ -383,72 +419,166 @@ fn resolve_onq_binary(app: &AppHandle) -> Result<PathBuf, String> {
     ))
 }
 
-fn ensure_data_dir_initialized(bin_path: &Path, data_dir: &Path) -> Result<(), String> {
-    let workflows_dir = data_dir.join("workflows");
-    if workflows_dir.is_dir() {
-        return Ok(());
-    }
-
-    let config_path = data_dir.join("config.yaml");
-    if !config_path.exists() {
-        let mut init_cmd = Command::new(bin_path);
-        init_cmd
-            .arg("init")
-            .arg(data_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        #[cfg(target_os = "windows")]
-        {
-            init_cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let _ = init_cmd.status();
-    }
-
-    fs::create_dir_all(&workflows_dir).map_err(|e| {
-        format!(
-            "failed to create workflows directory {}: {e}",
-            workflows_dir.display()
-        )
-    })?;
-
-    Ok(())
-}
-
-fn spawn_onq(bin_path: &Path, data_dir: &Path, port: u16) -> Result<Child, String> {
-    let addr = format!("127.0.0.1:{port}");
-
-    let log_path = data_dir.join("onq.log");
-    let (stdout_cfg, stderr_cfg) =
-        match OpenOptions::new().create(true).append(true).open(&log_path) {
-            Ok(file) => match file.try_clone() {
-                Ok(err_file) => (Stdio::from(file), Stdio::from(err_file)),
-                Err(_) => (Stdio::null(), Stdio::from(file)),
-            },
-            Err(_) => (Stdio::null(), Stdio::null()),
-        };
-
+/// A command for the bundled `onq` on the app's data folder: `--data <dir>`
+/// first, and none of the variables that would point it elsewhere.
+fn sidecar_command<I, A>(bin_path: &Path, data_dir: &Path, args: I) -> Command
+where
+    I: IntoIterator<Item = A>,
+    A: AsRef<OsStr>,
+{
     let mut cmd = Command::new(bin_path);
-    cmd.arg("--data")
-        .arg(data_dir)
-        .arg("serve")
-        .arg("--stop-on-stdin-eof")
-        .arg("--listen")
-        .arg(&addr)
-        .env("ONQ_DATA", data_dir)
-        .stdin(Stdio::piped())
-        .stdout(stdout_cfg)
-        .stderr(stderr_cfg);
+    cmd.arg("--data").arg(data_dir).args(args);
+    for name in SIDECAR_ENV_REMOVED {
+        cmd.env_remove(name);
+    }
 
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    cmd.spawn()
-        .map_err(|e| format!("failed to launch {}: {e}", bin_path.display()))
+    cmd
+}
+
+fn init_command(bin_path: &Path, data_dir: &Path) -> Command {
+    sidecar_command(
+        bin_path,
+        data_dir,
+        [OsStr::new("init"), data_dir.as_os_str()],
+    )
+}
+
+fn serve_command(bin_path: &Path, data_dir: &Path, port: u16) -> Command {
+    let addr = format!("127.0.0.1:{port}");
+    sidecar_command(
+        bin_path,
+        data_dir,
+        ["serve", "--stop-on-stdin-eof", "--listen", addr.as_str()],
+    )
+}
+
+/// Creates a folder OnQ needs. The error names the folder and the reason,
+/// for the error screen, where Retry tries again.
+fn prepare_folder(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| folder_error(dir, &e))
+}
+
+fn folder_error(dir: &Path, err: &std::io::Error) -> String {
+    format!(
+        "OnQ cannot create its folder {}: {err}.\n\nMake sure you can write there, then choose Retry.",
+        dir.display()
+    )
+}
+
+/// Runs `onq init` when the data folder has no config.yaml yet. A failed
+/// init is an error with the last lines init wrote, and nothing is created
+/// in its place, so the next launch tries again.
+fn ensure_data_dir_initialized(bin_path: &Path, data_dir: &Path) -> Result<(), String> {
+    if data_dir.join("config.yaml").is_file() {
+        return prepare_folder(&data_dir.join("workflows"));
+    }
+    prepare_folder(data_dir)?;
+
+    // Init's stderr is read here, not sent to onq.log, so its reason is
+    // shown even when the folder (and so the log) cannot be written.
+    let output = init_command(bin_path, data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("failed to launch {}: {e}", bin_path.display()))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        if let Ok(mut log) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data_dir.join("onq.log"))
+        {
+            let _ = log.write_all(stderr.as_bytes());
+        }
+    }
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let summary = format!(
+        "OnQ could not set up its data folder {} (onq init: {}).",
+        data_dir.display(),
+        output.status
+    );
+    Err(
+        match tail_lines(&stderr, LOG_TAIL_MAX_LINES, LOG_TAIL_MAX_CHARS) {
+            Some(tail) => format!("{summary}\n\nonq init said:\n{tail}"),
+            None => summary,
+        },
+    )
+}
+
+/// The last lines a server wrote to stderr, kept in memory when onq.log
+/// cannot be opened.
+struct CapturedStderr {
+    lines: Arc<Mutex<std::collections::VecDeque<String>>>,
+    reader: thread::JoinHandle<()>,
+}
+
+impl CapturedStderr {
+    fn start(stderr: std::process::ChildStderr) -> Self {
+        let lines = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let sink = Arc::clone(&lines);
+        let reader = thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stderr).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(mut l) = sink.lock() {
+                    l.push_back(line);
+                    while l.len() > LOG_TAIL_MAX_LINES {
+                        l.pop_front();
+                    }
+                }
+            }
+        });
+        Self { lines, reader }
+    }
+
+    /// Everything the server wrote, once it has exited.
+    fn finish(self) -> Option<String> {
+        let _ = self.reader.join();
+        let lines = self.lines.lock().ok()?;
+        let text = lines.iter().cloned().collect::<Vec<_>>().join("\n");
+        tail_lines(&text, LOG_TAIL_MAX_LINES, LOG_TAIL_MAX_CHARS)
+    }
+}
+
+/// Starts `onq serve`. Its output goes to onq.log; when that cannot be
+/// opened, stderr is kept in memory instead so a failure can say why.
+fn spawn_onq(
+    bin_path: &Path,
+    data_dir: &Path,
+    port: u16,
+) -> Result<(Child, Option<CapturedStderr>), String> {
+    let log_path = data_dir.join("onq.log");
+    let log = OpenOptions::new().create(true).append(true).open(&log_path);
+    let capture = log.is_err();
+    let (stdout_cfg, stderr_cfg) = match log {
+        Ok(file) => match file.try_clone() {
+            Ok(err_file) => (Stdio::from(file), Stdio::from(err_file)),
+            Err(_) => (Stdio::null(), Stdio::from(file)),
+        },
+        Err(_) => (Stdio::null(), Stdio::piped()),
+    };
+
+    let mut child = serve_command(bin_path, data_dir, port)
+        .stdin(Stdio::piped())
+        .stdout(stdout_cfg)
+        .stderr(stderr_cfg)
+        .spawn()
+        .map_err(|e| format!("failed to launch {}: {e}", bin_path.display()))?;
+    let captured = if capture {
+        child.stderr.take().map(CapturedStderr::start)
+    } else {
+        None
+    };
+    Ok((child, captured))
 }
 
 fn check_child_exited(child_slot: &Arc<Mutex<Option<Child>>>) -> Option<String> {
@@ -462,25 +592,378 @@ fn check_child_exited(child_slot: &Arc<Mutex<Option<Child>>>) -> Option<String> 
     None
 }
 
-fn stop_child(mut child: Child) {
+/// Closes the server's stdin, its signal to stop gracefully, and returns at
+/// once. The server finishes its shutdown on its own.
+fn hand_off(child: &mut Child) {
     drop(child.stdin.take());
-    // Allow HTTP draining and the default 30s workflow grace period.
-    let deadline = Instant::now() + Duration::from_secs(45);
-    while Instant::now() < deadline {
+}
+
+/// Closes the server's stdin (its signal to stop gracefully) and waits up to
+/// `wait` for it to exit. Returns whether it did. Never kills it.
+fn close_and_wait(child: &mut Child, wait: Duration) -> bool {
+    drop(child.stdin.take());
+    let deadline = Instant::now() + wait;
+    loop {
         match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => thread::sleep(Duration::from_millis(50)),
-            Err(_) => break,
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            _ => return false,
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+fn stop_child_within(mut child: Child, backstop: Duration) {
+    if !close_and_wait(&mut child, backstop) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn stop_child(child: Child) {
+    stop_child_within(child, SERVER_STOP_BACKSTOP);
+}
+
+fn take_child(child_slot: &Arc<Mutex<Option<Child>>>) -> Option<Child> {
+    child_slot.lock().ok().and_then(|mut guard| guard.take())
 }
 
 fn stop_server(child_slot: &Arc<Mutex<Option<Child>>>) {
-    if let Ok(mut guard) = child_slot.lock() {
-        if let Some(child) = guard.take() {
+    // Take the child out first so the slot is not locked while it stops.
+    if let Some(child) = take_child(child_slot) {
+        stop_child(child);
+    }
+}
+
+/// Why the bundled server stopped before it was ready.
+#[derive(Debug, PartialEq, Eq)]
+enum StartFailure {
+    /// Another process took the port between picking it and listening.
+    PortTaken,
+    /// Another `onq serve` holds the data folder: usually the previous OnQ,
+    /// still finishing its runs after a quit.
+    FolderBusy,
+    Other,
+}
+
+fn classify_start_failure(log_tail: Option<&str>) -> StartFailure {
+    match log_tail {
+        Some(t) if is_port_in_use_error(t) => StartFailure::PortTaken,
+        Some(t) if t.contains("another onq serve") && t.contains("is using the data folder") => {
+            StartFailure::FolderBusy
+        }
+        _ => StartFailure::Other,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AfterFailure {
+    RetryNow,
+    RetryAfter(Duration),
+    GiveUp,
+}
+
+struct StartTimings {
+    /// How long a started server has to answer.
+    ready_timeout: Duration,
+    /// While the folder is busy, how often to try again ...
+    busy_retry_every: Duration,
+    /// ... and for how long in all (see busy_wait_for).
+    busy_wait_for: Duration,
+}
+
+/// The wait for a busy data folder: the server's shutdown_grace plus 20s,
+/// and never under 50s.
+fn busy_wait_for(grace: Option<Duration>) -> Duration {
+    let floor = Duration::from_secs(50);
+    grace
+        .map(|g| g.saturating_add(Duration::from_secs(20)).max(floor))
+        .unwrap_or(floor)
+}
+
+/// `shutdown_grace` from the data folder's config.yaml, when it is set to
+/// a plain duration such as `90s`, `2m` or `1m30s`. Anything else: None.
+fn read_shutdown_grace(data_dir: &Path) -> Option<Duration> {
+    let text = fs::read_to_string(data_dir.join("config.yaml")).ok()?;
+    let mut found = None;
+    for line in text.lines() {
+        let Some(value) = line.strip_prefix("shutdown_grace:") else {
+            continue;
+        };
+        if found.is_some() {
+            return None; // set twice: unclear
+        }
+        let value = value.split(" #").next().unwrap_or("").trim();
+        let value = value.trim_matches(|c| c == '"' || c == '\'');
+        found = Some(parse_duration(value)?);
+    }
+    found
+}
+
+/// A Go-style duration made of whole numbers with h, m, s or ms units.
+fn parse_duration(text: &str) -> Option<Duration> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut total = Duration::ZERO;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        if digits == 0 {
+            return None;
+        }
+        let n: u64 = rest[..digits].parse().ok()?;
+        rest = &rest[digits..];
+        let (unit, len) = if rest.starts_with("ms") {
+            (Duration::from_millis(1), 2)
+        } else if rest.starts_with('h') {
+            (Duration::from_secs(3600), 1)
+        } else if rest.starts_with('m') {
+            (Duration::from_secs(60), 1)
+        } else if rest.starts_with('s') {
+            (Duration::from_secs(1), 1)
+        } else {
+            return None;
+        };
+        total = total.checked_add(unit.checked_mul(u32::try_from(n).ok()?)?)?;
+        rest = &rest[len..];
+    }
+    Some(total)
+}
+
+impl StartTimings {
+    fn for_data_dir(data_dir: &Path) -> Self {
+        Self {
+            busy_wait_for: busy_wait_for(read_shutdown_grace(data_dir)),
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for StartTimings {
+    fn default() -> Self {
+        Self {
+            ready_timeout: Duration::from_secs(30),
+            busy_retry_every: Duration::from_millis(1500),
+            busy_wait_for: Duration::from_secs(50),
+        }
+    }
+}
+
+const WAITING_FOR_PREVIOUS: &str = "Waiting for the previous OnQ to finish its runs…";
+
+/// What to do after a failed start: `port_attempts` is how many starts
+/// have lost the port race so far, `busy_for` how long the folder has
+/// been busy (zero until it first is).
+fn after_start_failure(
+    kind: &StartFailure,
+    port_attempts: usize,
+    busy_for: Duration,
+    timings: &StartTimings,
+) -> AfterFailure {
+    match kind {
+        StartFailure::PortTaken if port_attempts < MAX_LOCAL_START_ATTEMPTS => {
+            AfterFailure::RetryNow
+        }
+        StartFailure::FolderBusy if busy_for < timings.busy_wait_for => {
+            AfterFailure::RetryAfter(timings.busy_retry_every)
+        }
+        _ => AfterFailure::GiveUp,
+    }
+}
+
+/// What `start_local_server` reports to the app, without Tauri in it.
+struct StartHooks<'a> {
+    /// False once the user has switched elsewhere: stop quietly.
+    still_wanted: &'a dyn Fn() -> bool,
+    status: &'a dyn Fn(&str),
+    /// A server was started on this port.
+    spawned: &'a dyn Fn(u16),
+    /// The server that was started is gone.
+    stopped: &'a dyn Fn(),
+    /// Whether the server on this port answers.
+    ready: &'a dyn Fn(u16) -> bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StartOutcome {
+    Ready(u16),
+    Abandoned,
+    Failed(String),
+}
+
+/// Sleeps for `d` in short steps; false if the start stopped being wanted.
+fn sleep_while_wanted(d: Duration, still_wanted: &dyn Fn() -> bool) -> bool {
+    let deadline = Instant::now() + d;
+    while Instant::now() < deadline {
+        if !still_wanted() {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50).min(deadline - Instant::now()));
+    }
+    still_wanted()
+}
+
+/// Whether a running `onq serve` holds the data folder's serve.lock. serve
+/// locks the whole file on Unix and a byte of it on Windows; a whole-file
+/// try_lock overlaps both. On any doubt, false: starting serve tells.
+fn data_folder_locked(data_dir: &Path) -> bool {
+    let Ok(file) = File::open(data_dir.join("serve.lock")) else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(_) => false,
+    }
+}
+
+/// The pid in serve's "another onq serve (process N) is using ..." line.
+fn holder_pid(text: &str) -> Option<&str> {
+    let rest = &text[text.rfind("another onq serve (process ")? + 27..];
+    let pid = &rest[..rest.find(')')?];
+    (!pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit())).then_some(pid)
+}
+
+fn folder_busy_message(output: Option<&str>) -> String {
+    let who = match output.and_then(holder_pid) {
+        Some(pid) => format!("Another OnQ server (process {pid})"),
+        None => "Another OnQ server".to_string(),
+    };
+    format!(
+        "{who} is using this data folder. Close it, or choose another workspace, then choose Retry."
+    )
+}
+
+/// The failure message with the server's own last lines, from onq.log or,
+/// when the log could not be written, from memory.
+fn failure_with_output(
+    summary: &str,
+    output: Option<&str>,
+    from_log: bool,
+    log_path: &Path,
+) -> String {
+    match output {
+        Some(out) if !from_log => format!("{summary}\n\nonq said:\n{out}"),
+        _ => format_startup_failure(summary, output, log_path),
+    }
+}
+
+/// Starts the bundled server and waits for it to answer. A lost port race
+/// is retried at once. A data folder held by another `onq serve` (usually
+/// the previous OnQ, finishing its runs after a quit) is watched without
+/// starting serve again, so onq.log gets only the first refusal and, if
+/// the wait runs out, the last one.
+fn start_local_server(
+    bin_path: &Path,
+    data_dir: &Path,
+    child_slot: &Arc<Mutex<Option<Child>>>,
+    hooks: &StartHooks,
+    timings: &StartTimings,
+) -> StartOutcome {
+    let log_path = data_dir.join("onq.log");
+    let mut port_attempts = 0;
+    let mut busy_since: Option<Instant> = None;
+
+    loop {
+        if !(hooks.still_wanted)() {
+            return StartOutcome::Abandoned;
+        }
+        let log_offset = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+        let port = match pick_free_port() {
+            Ok(p) => p,
+            Err(e) => return StartOutcome::Failed(e),
+        };
+        let (child, captured) = match spawn_onq(bin_path, data_dir, port) {
+            Ok(c) => c,
+            Err(e) => return StartOutcome::Failed(e),
+        };
+        if !(hooks.still_wanted)() {
             stop_child(child);
+            return StartOutcome::Abandoned;
+        }
+        if let Ok(mut guard) = child_slot.lock() {
+            *guard = Some(child);
+        }
+        (hooks.spawned)(port);
+
+        let deadline = Instant::now() + timings.ready_timeout;
+        let mut exited = None;
+        while Instant::now() < deadline {
+            if !(hooks.still_wanted)() {
+                return StartOutcome::Abandoned;
+            }
+            if let Some(exit_err) = check_child_exited(child_slot) {
+                exited = Some(exit_err);
+                break;
+            }
+            if (hooks.ready)(port) {
+                return StartOutcome::Ready(port);
+            }
+            thread::sleep(Duration::from_millis(150));
+        }
+
+        stop_server(child_slot);
+        (hooks.stopped)();
+        let from_log = captured.is_none();
+        let output = match captured {
+            Some(c) => c.finish(),
+            None => read_log_tail(
+                &log_path,
+                log_offset,
+                LOG_TAIL_MAX_LINES,
+                LOG_TAIL_MAX_CHARS,
+            ),
+        };
+        let Some(exit_err) = exited else {
+            return StartOutcome::Failed(failure_with_output(
+                &format!("Timed out waiting for OnQ on http://127.0.0.1:{port}/."),
+                output.as_deref(),
+                from_log,
+                &log_path,
+            ));
+        };
+
+        let kind = classify_start_failure(output.as_deref());
+        if kind == StartFailure::PortTaken {
+            port_attempts += 1;
+        }
+        let since = match kind {
+            StartFailure::FolderBusy => *busy_since.get_or_insert_with(Instant::now),
+            _ => Instant::now(),
+        };
+        match after_start_failure(&kind, port_attempts, since.elapsed(), timings) {
+            AfterFailure::RetryNow => {
+                (hooks.status)("Local port was taken; retrying on a new port…");
+            }
+            AfterFailure::RetryAfter(pause) => {
+                (hooks.status)(WAITING_FOR_PREVIOUS);
+                // Wait for the lock to go, or for the wait to run out; then
+                // start serve once more.
+                loop {
+                    if !sleep_while_wanted(pause, hooks.still_wanted) {
+                        return StartOutcome::Abandoned;
+                    }
+                    if !data_folder_locked(data_dir) || since.elapsed() >= timings.busy_wait_for {
+                        break;
+                    }
+                }
+            }
+            AfterFailure::GiveUp => {
+                let summary = if kind == StartFailure::FolderBusy {
+                    folder_busy_message(output.as_deref())
+                } else {
+                    exit_err
+                };
+                return StartOutcome::Failed(failure_with_output(
+                    &summary,
+                    output.as_deref(),
+                    from_log,
+                    &log_path,
+                ));
+            }
         }
     }
 }
@@ -686,10 +1169,8 @@ fn show_tray_notice_window(handle: &AppHandle) {
     }
 }
 
-fn request_quit(handle: &AppHandle, state: &AppState) {
-    if state.quitting.swap(true, Ordering::SeqCst) {
-        return;
-    }
+/// Hides every window and shows "Stopping OnQ…" in the tray.
+fn show_stopping(handle: &AppHandle, state: &AppState) {
     for label in ["main", "tray-notice"] {
         if let Some(win) = handle.get_webview_window(label) {
             let _ = win.hide();
@@ -703,6 +1184,13 @@ fn request_quit(handle: &AppHandle, state: &AppState) {
             let _ = item.set_text("Stopping OnQ…");
         }
     }
+}
+
+fn request_quit(handle: &AppHandle, state: &AppState) {
+    if state.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    show_stopping(handle, state);
     let handle_clone = handle.clone();
     let child_slot = Arc::clone(&state.child_slot);
     thread::spawn(move || {
@@ -919,139 +1407,61 @@ fn activate_profile(handle: AppHandle, state: AppState, target: ServerProfile) {
                     return;
                 }
 
-                let log_path = state.app_data_dir.join("onq.log");
-
-                for attempt in 1..=MAX_LOCAL_START_ATTEMPTS {
-                    if !state.is_current_generation(generation) {
-                        return;
-                    }
-
-                    let log_offset = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-
-                    let port = match pick_free_port() {
-                        Ok(p) => p,
-                        Err(e) => {
-                            if state.is_current_generation(generation) {
-                                show_ui_error(&handle, &state, &e);
-                            }
-                            return;
-                        }
-                    };
-
-                    if !state.is_current_generation(generation) {
-                        return;
-                    }
-
-                    let child = match spawn_onq(&bin_path, &state.app_data_dir, port) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            if state.is_current_generation(generation) {
-                                show_ui_error(&handle, &state, &e);
-                            }
-                            return;
-                        }
-                    };
-
-                    if !state.is_current_generation(generation) {
-                        stop_child(child);
-                        return;
-                    }
-
-                    if let Ok(mut guard) = state.child_slot.lock() {
-                        *guard = Some(child);
-                    }
-
-                    let local_origin = format!("http://127.0.0.1:{port}");
+                let gen_ok = || state.is_current_generation(generation);
+                let status = |msg: &str| show_ui_status(&handle, &state, msg);
+                let spawned = |port: u16| {
                     if let Ok(mut rt) = state.runtime.lock() {
                         if rt.generation == generation {
                             rt.local_port = Some(port);
-                            rt.allowed_origin = Some(local_origin.clone());
+                            rt.allowed_origin = Some(format!("http://127.0.0.1:{port}"));
                         }
                     }
-
-                    let mut retry_port_race = false;
-                    let deadline = Instant::now() + Duration::from_secs(30);
-                    while Instant::now() < deadline {
+                };
+                let stopped = || {
+                    if let Ok(mut rt) = state.runtime.lock() {
+                        if rt.generation == generation {
+                            rt.local_port = None;
+                            rt.active_origin = None;
+                        }
+                    }
+                };
+                let hooks = StartHooks {
+                    still_wanted: &gen_ok,
+                    status: &status,
+                    spawned: &spawned,
+                    stopped: &stopped,
+                    ready: &probe_http_ready,
+                };
+                let outcome = start_local_server(
+                    &bin_path,
+                    &state.app_data_dir,
+                    &state.child_slot,
+                    &hooks,
+                    &StartTimings::for_data_dir(&state.app_data_dir),
+                );
+                match outcome {
+                    StartOutcome::Ready(port) => {
                         if !state.is_current_generation(generation) {
                             return;
                         }
-                        if let Some(exit_err) = check_child_exited(&state.child_slot) {
-                            stop_server(&state.child_slot);
-                            if !state.is_current_generation(generation) {
-                                return;
-                            }
-                            if let Ok(mut rt) = state.runtime.lock() {
-                                if rt.generation == generation {
-                                    rt.local_port = None;
-                                    rt.active_origin = None;
-                                }
-                            }
-                            let tail = read_log_tail(
-                                &log_path,
-                                log_offset,
-                                LOG_TAIL_MAX_LINES,
-                                LOG_TAIL_MAX_CHARS,
-                            );
-                            if attempt < MAX_LOCAL_START_ATTEMPTS
-                                && tail.as_deref().is_some_and(is_port_in_use_error)
-                            {
-                                show_ui_status(
-                                    &handle,
-                                    &state,
-                                    "Local port was taken; retrying on a new port…",
-                                );
-                                retry_port_race = true;
-                                break;
-                            }
-                            let msg = format_startup_failure(&exit_err, tail.as_deref(), &log_path);
-                            show_ui_error(&handle, &state, &msg);
-                            return;
-                        }
-                        if probe_http_ready(port) {
-                            if !state.is_current_generation(generation) {
-                                return;
-                            }
-                            if let Ok(mut rt) = state.runtime.lock() {
-                                rt.local_port = Some(port);
-                                rt.allowed_origin = Some(local_origin.clone());
-                                rt.active_origin = Some(local_origin.clone());
-                                rt.status_message = "Connected to local workspace.".to_string();
-                                rt.last_error = None;
-                            }
-                            if let Ok(url) = Url::parse(&format!("{local_origin}/")) {
-                                navigate_webview(&handle, &url);
-                            }
-                            return;
-                        }
-                        thread::sleep(Duration::from_millis(150));
-                    }
-
-                    if retry_port_race {
-                        continue;
-                    }
-
-                    if state.is_current_generation(generation) {
-                        stop_server(&state.child_slot);
+                        let local_origin = format!("http://127.0.0.1:{port}");
                         if let Ok(mut rt) = state.runtime.lock() {
-                            if rt.generation == generation {
-                                rt.local_port = None;
-                                rt.active_origin = None;
-                            }
+                            rt.local_port = Some(port);
+                            rt.allowed_origin = Some(local_origin.clone());
+                            rt.active_origin = Some(local_origin.clone());
+                            rt.status_message = "Connected to local workspace.".to_string();
+                            rt.last_error = None;
                         }
-                        let tail = read_log_tail(
-                            &log_path,
-                            log_offset,
-                            LOG_TAIL_MAX_LINES,
-                            LOG_TAIL_MAX_CHARS,
-                        );
-                        let msg = format_startup_failure(
-                            &format!("Timed out waiting for OnQ on http://127.0.0.1:{port}/."),
-                            tail.as_deref(),
-                            &log_path,
-                        );
-                        show_ui_error(&handle, &state, &msg);
+                        if let Ok(url) = Url::parse(&format!("{local_origin}/")) {
+                            navigate_webview(&handle, &url);
+                        }
                     }
-                    return;
+                    StartOutcome::Failed(msg) => {
+                        if state.is_current_generation(generation) {
+                            show_ui_error(&handle, &state, &msg);
+                        }
+                    }
+                    StartOutcome::Abandoned => {}
                 }
             });
         }
@@ -1227,6 +1637,12 @@ fn connect_profile(
 
 #[tauri::command]
 fn retry_active(handle: AppHandle, state: State<'_, AppState>) -> DesktopStateSnapshot {
+    if let Some(dir) = state.config_path.parent() {
+        if let Err(msg) = prepare_folder(dir) {
+            show_ui_error(&handle, state.inner(), &msg);
+            return state.snapshot();
+        }
+    }
     let target = {
         let rt = state.runtime.lock().expect("runtime mutex poisoned");
         rt.store.active_profile()
@@ -1367,7 +1783,8 @@ fn main() {
                 .app_config_dir()
                 .map_err(|e| format!("app_config_dir failed: {e}"))?;
 
-            fs::create_dir_all(&app_config_dir)?;
+            // An unwritable folder is shown on the error screen, not a crash.
+            let folder_error = prepare_folder(&app_config_dir).err();
             let config_path = app_config_dir.join("server-profiles.json");
             let store = ProfileStore::load(&config_path);
             let initial_profile = store.active_profile();
@@ -1511,19 +1928,30 @@ fn main() {
                 _ => {}
             });
 
-            activate_profile(handle, state, initial_profile);
+            match folder_error {
+                Some(msg) => show_ui_error(&handle, &state, &msg),
+                None => activate_profile(handle, state, initial_profile),
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building OnQ desktop application");
 
     app.run(move |app_handle, event| match event {
-        RunEvent::ExitRequested { api, .. } => {
-            if should_hide_on_close(
+        RunEvent::ExitRequested { code, api, .. } => {
+            match exit_request_action(
+                code,
                 tray_active_for_run.load(Ordering::SeqCst),
                 quitting_for_run.load(Ordering::SeqCst),
             ) {
-                api.prevent_exit();
+                ExitRequestAction::Allow => {}
+                ExitRequestAction::KeepRunning => api.prevent_exit(),
+                ExitRequestAction::Quit => {
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        api.prevent_exit();
+                        request_quit(app_handle, state.inner());
+                    }
+                }
             }
         }
         #[cfg(target_os = "macos")]
@@ -1534,8 +1962,14 @@ fn main() {
             show_and_focus_main_window(app_handle);
         }
         RunEvent::Exit => {
+            // The process ends when this returns, so do not wait: the window
+            // goes with the process, and a busy server finishes its own
+            // shutdown. A relaunch meanwhile waits for it (start_local_server).
             let _ = app_handle;
-            stop_server(&child_for_exit);
+            quitting_for_run.store(true, Ordering::SeqCst);
+            if let Some(mut child) = take_child(&child_for_exit) {
+                hand_off(&mut child);
+            }
         }
         _ => {}
     });
@@ -1743,8 +2177,10 @@ mod tests {
     fn release_desktop_workflow_is_hardened() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
-        let wf =
-            fs::read_to_string(repo_root.join(".github/workflows/release-desktop.yml")).unwrap();
+        // A Windows checkout may turn line ends into CRLF.
+        let wf = fs::read_to_string(repo_root.join(".github/workflows/release-desktop.yml"))
+            .unwrap()
+            .replace("\r\n", "\n");
 
         assert!(
             wf.contains("permissions:\n  contents: read"),
@@ -1775,6 +2211,16 @@ mod tests {
             "Tauri CLI version must be pinned"
         );
 
+        assert!(
+            !wf.lines()
+                .any(|l| l.contains("gh release view") && l.contains("| grep -q")),
+            "the publish wait must not pipe gh into grep -q under pipefail"
+        );
+        assert!(
+            wf.contains("secrets.PPLE_NOTARY_PASSWORD"),
+            "keep the PPLE_NOTARY_PASSWORD fallback: the secret may be stored under that name"
+        );
+
         for line in wf.lines() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed
@@ -1790,6 +2236,601 @@ mod tests {
                     "action must be pinned by 40-char commit SHA: {spec}"
                 );
             }
+        }
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("onq-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn exit_requests_quit_like_the_quit_item() {
+        use ExitRequestAction::*;
+        // Our own quit already stopped the server: let it end.
+        assert_eq!(exit_request_action(Some(0), true, true), Allow);
+        assert_eq!(exit_request_action(Some(0), false, true), Allow);
+        assert_eq!(exit_request_action(None, true, true), Allow);
+        assert_eq!(exit_request_action(None, false, true), Allow);
+        // The last window closed while the tray keeps OnQ running.
+        assert_eq!(exit_request_action(None, true, false), KeepRunning);
+        // The last window closed without a tray, or an exit OnQ did not
+        // start: hide the windows and stop the server off the main thread.
+        assert_eq!(exit_request_action(None, false, false), Quit);
+        assert_eq!(exit_request_action(Some(0), true, false), Quit);
+        assert_eq!(exit_request_action(Some(1), false, false), Quit);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_system_quit_hands_off_without_waiting() {
+        let mut child = spawn_sh("cat >/dev/null; sleep 1");
+        let started = Instant::now();
+        hand_off(&mut child);
+        assert!(started.elapsed() < Duration::from_millis(100), "no wait");
+        // The server stops on its own once its stdin is closed.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the server did not stop on EOF");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_busy_data_folder_is_waited_for_then_reported() {
+        let t = StartTimings::default();
+        assert_eq!(t.busy_retry_every, Duration::from_millis(1500));
+        assert_eq!(t.busy_wait_for, Duration::from_secs(50));
+        assert!(t.busy_wait_for > SERVER_STOP_BACKSTOP);
+
+        let busy = "onq: another onq serve (process 53137) is using the data folder /x";
+        let port = "listen tcp 127.0.0.1:5000: bind: address already in use";
+        assert_eq!(classify_start_failure(Some(busy)), StartFailure::FolderBusy);
+        assert_eq!(classify_start_failure(Some(port)), StartFailure::PortTaken);
+        assert_eq!(
+            classify_start_failure(Some("onq: config.yaml: bad")),
+            StartFailure::Other
+        );
+        assert_eq!(classify_start_failure(None), StartFailure::Other);
+
+        use AfterFailure::*;
+        let fb = StartFailure::FolderBusy;
+        assert_eq!(
+            after_start_failure(&fb, 0, Duration::ZERO, &t),
+            RetryAfter(t.busy_retry_every)
+        );
+        assert_eq!(
+            after_start_failure(&fb, 0, Duration::from_secs(49), &t),
+            RetryAfter(t.busy_retry_every)
+        );
+        assert_eq!(
+            after_start_failure(&fb, 0, Duration::from_secs(50), &t),
+            GiveUp
+        );
+        let pt = StartFailure::PortTaken;
+        assert_eq!(after_start_failure(&pt, 1, Duration::ZERO, &t), RetryNow);
+        assert_eq!(
+            after_start_failure(&pt, MAX_LOCAL_START_ATTEMPTS, Duration::ZERO, &t),
+            GiveUp
+        );
+        assert_eq!(
+            after_start_failure(&StartFailure::Other, 0, Duration::ZERO, &t),
+            GiveUp
+        );
+    }
+
+    #[cfg(unix)]
+    fn busy_then_serving_onq(dir: &Path, refusals: u32) -> PathBuf {
+        // Refuses `refusals` times the way serve does while another serve
+        // holds the folder, then "serves" (writes `ready`) until stdin EOF.
+        fake_onq(
+            dir,
+            &format!(
+                r#"n=$(cat "{d}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{d}/count"
+if [ $n -le {refusals} ]; then echo "onq: another onq serve (process 4242) is using the data folder $2" >&2; exit 1; fi
+touch "{d}/ready"; cat >/dev/null"#,
+                d = dir.display()
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    fn run_start(dir: &Path, bin: &Path, timings: &StartTimings) -> (StartOutcome, Vec<String>) {
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let statuses = Mutex::new(Vec::new());
+        let ready_file = dir.join("ready");
+        let hooks = StartHooks {
+            still_wanted: &|| true,
+            status: &|m: &str| statuses.lock().unwrap().push(m.to_string()),
+            spawned: &|_| {},
+            stopped: &|| {},
+            ready: &|_| ready_file.exists(),
+        };
+        let outcome = start_local_server(bin, &data, &slot, &hooks, timings);
+        stop_server(&slot);
+        let statuses = statuses.into_inner().unwrap();
+        (outcome, statuses)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relaunch_waits_for_the_previous_server_to_let_go() {
+        let dir = scratch_dir("start-busy");
+        let bin = busy_then_serving_onq(&dir, 2);
+        let timings = StartTimings {
+            ready_timeout: Duration::from_secs(10),
+            busy_retry_every: Duration::from_millis(50),
+            busy_wait_for: Duration::from_secs(10),
+        };
+        let (outcome, statuses) = run_start(&dir, &bin, &timings);
+        assert!(matches!(outcome, StartOutcome::Ready(_)), "{outcome:?}");
+        assert_eq!(fs::read_to_string(dir.join("count")).unwrap().trim(), "3");
+        assert_eq!(statuses, vec![WAITING_FOR_PREVIOUS, WAITING_FOR_PREVIOUS]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_stays_busy_ends_on_the_error_screen() {
+        let dir = scratch_dir("start-busy-forever");
+        let bin = busy_then_serving_onq(&dir, 1000);
+        let timings = StartTimings {
+            ready_timeout: Duration::from_secs(10),
+            busy_retry_every: Duration::from_millis(50),
+            busy_wait_for: Duration::from_millis(400),
+        };
+        let started = Instant::now();
+        let (outcome, statuses) = run_start(&dir, &bin, &timings);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let StartOutcome::Failed(msg) = outcome else {
+            panic!("want Failed, got {outcome:?}");
+        };
+        assert!(
+            msg.starts_with("Another OnQ server (process 4242) is using this data folder."),
+            "{msg}"
+        );
+        assert!(msg.contains("choose another workspace"), "{msg}");
+        assert!(statuses.len() >= 2);
+        assert!(statuses.iter().all(|s| s == WAITING_FOR_PREVIOUS));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn held_onq(dir: &Path) -> PathBuf {
+        // Refuses while the test holds serve.lock (marked by `held`).
+        fake_onq(
+            dir,
+            &format!(
+                r#"n=$(cat "{d}/count" 2>/dev/null || echo 0); echo $((n+1)) > "{d}/count"
+if [ -e "{d}/held" ]; then echo "onq: another onq serve (process 777) is using the data folder $2" >&2; exit 1; fi
+touch "{d}/ready"; cat >/dev/null"#,
+                d = dir.display()
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    fn hold_lock(dir: &Path) -> File {
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let lock = File::create(data.join("serve.lock")).unwrap();
+        lock.lock().unwrap();
+        fs::write(dir.join("held"), "").unwrap();
+        lock
+    }
+
+    #[cfg(unix)]
+    fn refusals_logged(dir: &Path) -> usize {
+        fs::read_to_string(dir.join("data/onq.log"))
+            .unwrap_or_default()
+            .matches("another onq serve (process 777)")
+            .count()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_held_folder_is_watched_without_restarting_serve() {
+        let dir = scratch_dir("start-held");
+        let bin = held_onq(&dir);
+        let lock = hold_lock(&dir);
+        assert!(data_folder_locked(&dir.join("data")));
+        let held = dir.join("held");
+        let count = dir.join("count");
+        let releaser = thread::spawn(move || {
+            // Let go once serve has been refused once, not after a fixed
+            // time: a new script's first run can be slow (macOS scans it).
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !fs::read_to_string(&count).is_ok_and(|c| c.trim() == "1") {
+                assert!(Instant::now() < deadline, "serve was never started");
+                thread::sleep(Duration::from_millis(20));
+            }
+            thread::sleep(Duration::from_millis(300));
+            fs::remove_file(&held).unwrap();
+            drop(lock);
+        });
+        let timings = StartTimings {
+            ready_timeout: Duration::from_secs(10),
+            busy_retry_every: Duration::from_millis(50),
+            busy_wait_for: Duration::from_secs(10),
+        };
+        let (outcome, _) = run_start(&dir, &bin, &timings);
+        releaser.join().unwrap();
+        assert!(matches!(outcome, StartOutcome::Ready(_)), "{outcome:?}");
+        // One refused start, then one that worked: no start every 50ms.
+        assert_eq!(fs::read_to_string(dir.join("count")).unwrap().trim(), "2");
+        assert_eq!(refusals_logged(&dir), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_held_folder_logs_the_first_and_last_refusal_only() {
+        let dir = scratch_dir("start-held-forever");
+        let bin = held_onq(&dir);
+        let _lock = hold_lock(&dir);
+        let timings = StartTimings {
+            ready_timeout: Duration::from_secs(10),
+            busy_retry_every: Duration::from_millis(50),
+            busy_wait_for: Duration::from_millis(600),
+        };
+        let (outcome, _) = run_start(&dir, &bin, &timings);
+        let StartOutcome::Failed(msg) = outcome else {
+            panic!("want Failed, got {outcome:?}");
+        };
+        assert!(msg.starts_with("Another OnQ server (process 777)"), "{msg}");
+        assert_eq!(fs::read_to_string(dir.join("count")).unwrap().trim(), "2");
+        assert_eq!(refusals_logged(&dir), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serve_without_a_log_reports_what_it_said() {
+        let dir = scratch_dir("serve-nolog");
+        // onq.log cannot be opened: a folder stands in its place.
+        fs::create_dir_all(dir.join("data/onq.log")).unwrap();
+        let bin = fake_onq(
+            &dir,
+            r#"echo "onq: open $2/serve.lock: permission denied" >&2; exit 1"#,
+        );
+        let (outcome, _) = run_start(&dir, &bin, &StartTimings::default());
+        let StartOutcome::Failed(msg) = outcome else {
+            panic!("want Failed, got {outcome:?}");
+        };
+        assert!(msg.contains("onq said:"), "{msg}");
+        assert!(msg.contains("serve.lock: permission denied"), "{msg}");
+        assert!(!msg.contains("Check onq.log"), "{msg}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_busy_wait_follows_shutdown_grace() {
+        assert_eq!(parse_duration("120s"), Some(Duration::from_secs(120)));
+        assert_eq!(parse_duration("2m"), Some(Duration::from_secs(120)));
+        assert_eq!(parse_duration("1m30s"), Some(Duration::from_secs(90)));
+        assert_eq!(parse_duration("1h"), Some(Duration::from_secs(3600)));
+        assert_eq!(parse_duration("500ms"), Some(Duration::from_millis(500)));
+        for bad in ["", "30", "1.5m", "-5s", "s", "soon", "30 s", "5d"] {
+            assert_eq!(parse_duration(bad), None, "{bad}");
+        }
+
+        let floor = Duration::from_secs(50);
+        assert_eq!(busy_wait_for(None), floor);
+        assert_eq!(busy_wait_for(Some(Duration::from_secs(10))), floor);
+        assert_eq!(busy_wait_for(Some(Duration::from_secs(30))), floor);
+        assert_eq!(
+            busy_wait_for(Some(Duration::from_secs(31))),
+            Duration::from_secs(51)
+        );
+        assert_eq!(
+            busy_wait_for(Some(Duration::from_secs(120))),
+            Duration::from_secs(140)
+        );
+
+        let dir = scratch_dir("grace");
+        let grace = |config: Option<&str>| {
+            let _ = fs::remove_file(dir.join("config.yaml"));
+            if let Some(c) = config {
+                fs::write(dir.join("config.yaml"), c).unwrap();
+            }
+            read_shutdown_grace(&dir)
+        };
+        assert_eq!(grace(None), None);
+        assert_eq!(grace(Some("listen: 127.0.0.1:8377\n")), None);
+        assert_eq!(
+            grace(Some("max_runs: 2\nshutdown_grace: 120s\n")),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            grace(Some("shutdown_grace: \"2m\" # drain\n")),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(grace(Some("shutdown_grace: soon\n")), None);
+        assert_eq!(
+            grace(Some("shutdown_grace: 1m\nshutdown_grace: 2m\n")),
+            None
+        );
+        assert_eq!(grace(Some("# shutdown_grace: 5m\n")), None);
+        assert_eq!(grace(Some("other:\n  shutdown_grace: 5m\n")), None);
+        assert_eq!(
+            StartTimings::for_data_dir(&dir).busy_wait_for,
+            floor,
+            "nested key ignored"
+        );
+        grace(Some("shutdown_grace: 120s\n"));
+        assert_eq!(
+            StartTimings::for_data_dir(&dir).busy_wait_for,
+            Duration::from_secs(140)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_folder_becomes_an_error_with_its_reason() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("folder-ro");
+        let parent = dir.join("Application Support");
+        fs::create_dir_all(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let target = parent.join("com.lipforddutch.onq");
+        let result = prepare_folder(&target);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        if target.exists() {
+            // Running as root: permissions do not apply.
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        let msg = result.unwrap_err();
+        assert!(msg.contains(&target.display().to_string()), "{msg}");
+        assert!(msg.to_lowercase().contains("permission denied"), "{msg}");
+        assert!(msg.contains("Retry"), "{msg}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_in_a_read_only_folder_reports_what_init_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("init-ro");
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let bin = fake_onq(
+            &dir,
+            r#"echo "onq: open $4/config.yaml: permission denied" >&2; exit 1"#,
+        );
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data.join("onq.log"))
+            .is_ok();
+        let result = ensure_data_dir_initialized(&bin, &data);
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        if !writable {
+            let msg = result.unwrap_err();
+            assert!(msg.contains("onq init said:"), "{msg}");
+            assert!(msg.contains("config.yaml: permission denied"), "{msg}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn command_args(cmd: &Command) -> Vec<String> {
+        cmd.get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn removed_env(cmd: &Command) -> Vec<String> {
+        let mut names: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn set_env(cmd: &Command) -> Vec<String> {
+        cmd.get_envs()
+            .filter(|(_, v)| v.is_some())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn sidecar_commands_use_the_app_data_folder_and_drop_remote_settings() {
+        let bin = Path::new("/app/resources/bin/onq");
+        let data = Path::new("/home/u/Library/Application Support/com.lipforddutch.onq");
+        let d = data.display().to_string();
+        let want_removed = vec!["ONQ_DATA", "ONQ_PROFILE", "ONQ_TOKEN", "ONQ_URL"];
+
+        let init = init_command(bin, data);
+        assert_eq!(init.get_program(), bin.as_os_str());
+        assert_eq!(command_args(&init), vec!["--data", &d, "init", &d]);
+        assert_eq!(removed_env(&init), want_removed);
+        assert!(set_env(&init).is_empty(), "init sets no variables");
+
+        let serve = serve_command(bin, data, 51234);
+        assert_eq!(serve.get_program(), bin.as_os_str());
+        assert_eq!(
+            command_args(&serve),
+            vec![
+                "--data",
+                &d,
+                "serve",
+                "--stop-on-stdin-eof",
+                "--listen",
+                "127.0.0.1:51234"
+            ]
+        );
+        assert_eq!(removed_env(&serve), want_removed);
+        assert!(set_env(&serve).is_empty(), "serve sets no variables");
+        // Secrets reach workflows through ONQ_SECRET_*: never removed.
+        for cmd in [&init, &serve] {
+            assert!(!removed_env(cmd).iter().any(|k| k.starts_with("ONQ_SECRET")));
+        }
+    }
+
+    #[cfg(unix)]
+    fn fake_onq(dir: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("onq");
+        fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_init_is_shown_and_tried_again_next_launch() {
+        let dir = scratch_dir("init-retry");
+        let data = dir.join("data");
+
+        let refusing = fake_onq(
+            &dir,
+            "echo 'onq: `onq init` works only on the machine OnQ runs on' >&2; exit 2",
+        );
+        let err = ensure_data_dir_initialized(&refusing, &data).unwrap_err();
+        assert!(err.contains("could not set up its data folder"), "{err}");
+        assert!(err.contains("onq init said:"), "{err}");
+        assert!(
+            err.contains("works only on the machine OnQ runs on"),
+            "{err}"
+        );
+        assert!(
+            !data.join("workflows").exists(),
+            "no workflows/ before init succeeds"
+        );
+        assert!(!data.join("config.yaml").exists());
+
+        // The next launch runs init again, with --data and the folder.
+        fs::remove_file(&refusing).unwrap();
+        let working = fake_onq(
+            &dir,
+            r#"[ "$1" = --data ] && [ "$3" = init ] || exit 9
+mkdir -p "$4/workflows" && echo 'listen: 127.0.0.1:8377' > "$4/config.yaml" && echo ok > "$4/workflows/hello.yaml""#,
+        );
+        ensure_data_dir_initialized(&working, &data).unwrap();
+        assert!(data.join("config.yaml").is_file());
+        assert!(data.join("workflows/hello.yaml").is_file());
+
+        // An initialised folder does not run init again.
+        fs::remove_file(&working).unwrap();
+        let never = fake_onq(&dir, "exit 3");
+        ensure_data_dir_initialized(&never, &data).unwrap();
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_config_from_a_skipped_init_is_repaired() {
+        // What a first launch with ONQ_URL set used to leave behind.
+        let dir = scratch_dir("init-repair");
+        let data = dir.join("data");
+        fs::create_dir_all(data.join("workflows")).unwrap();
+        let working = fake_onq(&dir, r#"echo 'listen: x' > "$4/config.yaml""#);
+        ensure_data_dir_initialized(&working, &data).unwrap();
+        assert!(data.join("config.yaml").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn spawn_sh(script: &str) -> Child {
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_and_wait_signals_the_server_and_never_kills_it() {
+        // A server that stops on stdin EOF is waited for.
+        let mut quick = spawn_sh("cat >/dev/null");
+        assert!(close_and_wait(&mut quick, Duration::from_secs(5)));
+
+        // A busy server is left running once the wait is over.
+        let mut busy = spawn_sh("cat >/dev/null; sleep 30");
+        let started = Instant::now();
+        assert!(!close_and_wait(&mut busy, Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            busy.try_wait().unwrap().is_none(),
+            "the handoff must not kill"
+        );
+        let _ = busy.kill();
+        let _ = busy.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_server_kills_after_the_backstop_and_frees_the_slot() {
+        let slot: Arc<Mutex<Option<Child>>> =
+            Arc::new(Mutex::new(Some(spawn_sh("cat >/dev/null"))));
+        stop_server(&slot);
+        assert!(slot.lock().unwrap().is_none());
+
+        let stubborn = spawn_sh("trap '' TERM; cat >/dev/null; sleep 30");
+        let started = Instant::now();
+        stop_child_within(stubborn, Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn bundle_ships_licences_and_no_developer_note() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
+        let conf_raw = fs::read_to_string(manifest_dir.join("tauri.conf.json")).unwrap();
+        let conf: serde_json::Value = serde_json::from_str(&conf_raw).unwrap();
+        let resources = conf["bundle"]["resources"]
+            .as_object()
+            .expect("bundle.resources maps each source to its place in the bundle");
+
+        // The licence texts are the very files the CLI archive ships.
+        let release = fs::read_to_string(repo_root.join("scripts/build-release.sh")).unwrap();
+        let script_var = |name: &str| {
+            release
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{name}=")))
+                .unwrap_or_else(|| panic!("{name} not in build-release.sh"))
+                .to_string()
+        };
+        let want = [
+            ("../../LICENSE".to_string(), "LICENSE"),
+            (
+                format!("../../{}", script_var("fonts_licence")),
+                "licenses/OFL-Geist.txt",
+            ),
+            (
+                format!("../../{}", script_var("icons_licence")),
+                "licenses/ISC-Lucide.txt",
+            ),
+            ("resources/bin/".to_string(), "resources/bin/"),
+        ];
+        for (src, dest) in &want {
+            assert_eq!(
+                resources.get(src).and_then(|v| v.as_str()),
+                Some(*dest),
+                "bundle.resources must map {src} to {dest}"
+            );
+            assert!(manifest_dir.join(src).exists(), "{src} must exist");
+        }
+        assert_eq!(resources.len(), want.len(), "unexpected bundle resources");
+
+        // Only the sidecar lives in resources/: no build note ships.
+        for entry in fs::read_dir(manifest_dir.join("resources")).unwrap() {
+            let name = entry.unwrap().file_name();
+            assert_eq!(name, "bin", "unexpected file in resources/: {name:?}");
         }
     }
 }
