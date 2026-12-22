@@ -71,3 +71,7 @@ jobs:
       - name: Cargo check
         working-directory: desktop/src-tauri
         run: cargo check
+
+      - name: Test
+        working-directory: desktop/src-tauri
+        run: cargo test
