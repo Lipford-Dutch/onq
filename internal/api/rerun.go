@@ -40,7 +40,26 @@ type RerunPlan struct {
 	// keep (a credential header, a secret) that no step will read.
 	MaskedPayload bool       `json:"masked_payload,omitempty"`
 	Meta          store.Meta `json:"-"`
-	refused       error
+	// Masked is the step the rerun is refused for because it would read a
+	// value the history did not keep; nil otherwise.
+	Masked    *engine.MaskedInputError `json:"-"`
+	refused   error
+	onFailure []error
+}
+
+// OnFailure lists the on_failure steps that would fail if a step fails,
+// because they read a value the history did not keep: for REST and MCP
+// when api is true, else for the CLI.
+func (p *RerunPlan) OnFailure(api bool) []string {
+	out := []string{}
+	for _, e := range p.onFailure {
+		if api {
+			out = append(out, engine.ForAPI(e.Error()))
+		} else {
+			out = append(out, e.Error())
+		}
+	}
+	return out
 }
 
 // Refused is why the rerun would not start, in the CLI's words, or "".
@@ -102,8 +121,13 @@ func PlanFor(ctx context.Context, old *store.Run, wf *workflow.Workflow, from st
 	if plan.refused != nil {
 		return plan
 	}
-	if m := engine.MaskedStep(ctx, wf, meta.FromStep, meta.Prior, payload); m != nil {
-		plan.refused = fmt.Errorf("cannot re-run: step %q: %s", m.Step, m.Error())
+	first, onFailure := engine.MaskedSteps(ctx, wf, meta.FromStep, meta.Prior, payload)
+	for _, m := range onFailure {
+		plan.onFailure = append(plan.onFailure, fmt.Errorf("on_failure step %q would fail if a step fails: %s", m.Step, m.Error()))
+	}
+	if first != nil {
+		plan.refused = fmt.Errorf("cannot re-run: step %q: %s", first.Step, first.Error())
+		plan.Masked = first
 		return plan
 	}
 	plan.MaskedPayload = len(engine.MaskedFields(payload)) > 0

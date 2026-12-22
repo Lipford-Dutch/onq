@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -15,39 +14,60 @@ import (
 
 // A re-run that uses a stored trigger payload may find in it a value
 // history did not keep: a credential header or query value stored as
-// "•••• (not stored)", or a secret stored as "•••• ${secrets.name}". Such a
-// value reaching a step would be sent on as if it were real, so a step
-// whose input holds one does not run.
+// "•••• (not stored)", or a secret stored as "•••• ${secrets.name}". A step
+// whose expressions depend on such a value (its if, its for_each list, or
+// its input, however the expression transforms it) does not run: what it
+// would send or decide would come from the placeholder, not the value.
+// Whether an expression depends on a value is decided by evaluating it with
+// that value unknown (workflow.Reads), never by looking for the mask text.
+
+// maskedLeaf is one value history did not keep: its path as a workflow
+// reads it (trigger.headers["x-api-key"]) and as keys from trigger.
+type maskedLeaf struct {
+	path string
+	keys []any
+}
+
+// maskedLeaves lists the values in payload history did not keep: a header
+// or query value stored as "•••• (not stored)", and any text holding a
+// redacted secret. A body field a caller sent with the mask text in it is
+// not one: history kept what was sent.
+func maskedLeaves(payload any) []maskedLeaf {
+	var leaves []maskedLeaf
+	var walk func(v any, path string, keys []any)
+	walk = func(v any, path string, keys []any) {
+		switch t := v.(type) {
+		case string:
+			credential := len(keys) == 2 && (keys[0] == "headers" || keys[0] == "query") && t == notStoredMark
+			if credential || strings.Contains(t, redactedMark) {
+				leaves = append(leaves, maskedLeaf{path: path, keys: slices.Clone(keys)})
+			}
+		case map[string]any:
+			for k, e := range t {
+				walk(e, childPath(path, k), append(keys, k))
+			}
+		case []any:
+			for i, e := range t {
+				walk(e, path+"["+strconv.Itoa(i)+"]", append(keys, i))
+			}
+		}
+	}
+	walk(payload, "trigger", nil)
+	slices.SortFunc(leaves, func(a, b maskedLeaf) int { return strings.Compare(a.path, b.path) })
+	return leaves
+}
 
 // MaskedFields lists where payload holds a value history did not keep, as
-// the paths a workflow reads them by: trigger.headers.x-api-key.
+// the paths a workflow reads them by: trigger.headers["x-api-key"].
 func MaskedFields(payload any) []string {
 	var paths []string
-	walkMasked(payload, "trigger", func(path string) { paths = append(paths, path) })
-	slices.Sort(paths)
+	for _, l := range maskedLeaves(payload) {
+		paths = append(paths, l.path)
+	}
 	return paths
 }
 
 var plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// walkMasked calls found with the path of every string under v that holds
-// a mask.
-func walkMasked(v any, path string, found func(string)) {
-	switch t := v.(type) {
-	case string:
-		if holdsMask(t) {
-			found(path)
-		}
-	case map[string]any:
-		for k, e := range t {
-			walkMasked(e, childPath(path, k), found)
-		}
-	case []any:
-		for i, e := range t {
-			walkMasked(e, path+"["+strconv.Itoa(i)+"]", found)
-		}
-	}
-}
 
 func childPath(path, key string) string {
 	if plainKey.MatchString(key) {
@@ -56,34 +76,20 @@ func childPath(path, key string) string {
 	return path + "[" + strconv.Quote(key) + "]"
 }
 
-func holdsMask(s string) bool {
-	return strings.Contains(s, redactedMark) || strings.Contains(s, notStoredMark)
-}
-
-// inputHoldsMask reports whether a resolved input holds a mask anywhere.
-func inputHoldsMask(v any) bool {
-	found := false
-	walkMasked(v, "", func(string) { found = true })
-	if m, ok := v.(map[string]any); ok && !found {
-		for k := range m {
-			found = found || holdsMask(k)
-		}
-	}
-	return found
-}
-
 type maskedKey struct{}
 
-// withMaskedPayload marks ctx as a re-run whose payload holds masks.
+// withMaskedPayload marks ctx as a re-run whose payload holds values
+// history did not keep.
 func withMaskedPayload(ctx context.Context) context.Context {
 	return context.WithValue(ctx, maskedKey{}, true)
 }
 
-// MaskedInputError is the refusal for a step whose input uses a value the
-// history did not keep. Fields names the trigger fields it read, when they
-// could be told.
+// MaskedInputError is the refusal for a step whose if, for_each list or
+// input depends on a value the history did not keep. Fields names the
+// trigger fields it read.
 type MaskedInputError struct {
 	Step   string
+	Part   string // "if", "for_each list" or "input"
 	Fields []string
 }
 
@@ -92,96 +98,48 @@ func (e *MaskedInputError) Error() string {
 	if len(e.Fields) > 0 {
 		what += " (" + strings.Join(e.Fields, ", ") + ")"
 	}
-	return "its input uses " + what + ": re-run with a payload that has it " + cliPayloadWay
+	return "its " + e.Part + " uses " + what + ": re-run with a payload that has it " + cliPayloadWay
 }
 
-// checkMaskedInput fails a step of a masked re-run whose resolved input in
-// holds a mask. It resolves the step once more against a payload whose
-// masked values are marked one by one, to name the fields it read.
-func checkMaskedInput(ctx context.Context, st *workflow.Step, vars workflow.Vars, in any) error {
-	if ctx.Value(maskedKey{}) == nil || !inputHoldsMask(in) {
+// checkMasked is the refusal for part of st (its if, for_each list or
+// input, in n) when a masked re-run's n depends on a masked value, or nil.
+func checkMasked(ctx context.Context, st *workflow.Step, partName string, n *steps.Node, vars workflow.Vars) error {
+	if ctx.Value(maskedKey{}) == nil || n == nil {
 		return nil
 	}
-	return &MaskedInputError{Step: st.Name, Fields: fieldsRead(ctx, st.Config, vars)}
+	if fields := maskedReads(ctx, n, vars); len(fields) > 0 {
+		return &MaskedInputError{Step: st.Name, Part: partName, Fields: fields}
+	}
+	return nil
 }
 
-// fieldsRead is which masked trigger fields config reads, found by
-// resolving it against a copy of the payload with each masked value
-// replaced by a marker of its own.
-func fieldsRead(ctx context.Context, config *steps.Node, vars workflow.Vars) []string {
-	var paths []string
-	probe := markMasked(vars.Trigger, "trigger", &paths)
-	vars.Trigger = probe
-	got, err := workflow.Resolve(ctx, config, vars)
-	if err != nil {
+// maskedReads names the masked trigger fields n depends on with vars.
+func maskedReads(ctx context.Context, n *steps.Node, vars workflow.Vars) []string {
+	leaves := maskedLeaves(vars.Trigger)
+	if len(leaves) == 0 {
 		return nil
 	}
-	var used []string
-	walkStrings(got, func(s string) {
-		for i, p := range paths {
-			if strings.Contains(s, marker(i)) && !slices.Contains(used, p) {
-				used = append(used, p)
-			}
-		}
-	})
-	slices.Sort(used)
-	return used
-}
-
-func marker(i int) string { return fmt.Sprintf("\x00onq-masked-%d\x00", i) }
-
-// markMasked copies v, replacing each string that holds a mask with a
-// marker, and appends its path to paths.
-func markMasked(v any, path string, paths *[]string) any {
-	switch t := v.(type) {
-	case string:
-		if holdsMask(t) {
-			*paths = append(*paths, path)
-			return marker(len(*paths) - 1)
-		}
-		return t
-	case map[string]any:
-		cp := make(map[string]any, len(t))
-		for k, e := range t {
-			cp[k] = markMasked(e, childPath(path, k), paths)
-		}
-		return cp
-	case []any:
-		cp := make([]any, len(t))
-		for i, e := range t {
-			cp[i] = markMasked(e, path+"["+strconv.Itoa(i)+"]", paths)
-		}
-		return cp
+	keys := make([][]any, len(leaves))
+	for i, l := range leaves {
+		keys[i] = l.keys
 	}
-	return v
-}
-
-func walkStrings(v any, f func(string)) {
-	switch t := v.(type) {
-	case string:
-		f(t)
-	case map[string]any:
-		for k, e := range t {
-			f(k)
-			walkStrings(e, f)
-		}
-	case []any:
-		for _, e := range t {
-			walkStrings(e, f)
-		}
+	var fields []string
+	for _, i := range workflow.Reads(ctx, n, vars, keys) {
+		fields = append(fields, leaves[i].path)
 	}
+	return fields
 }
 
-// MaskedStep finds, before a re-run starts, the first step it would run
-// whose input uses a value history did not keep: the steps from from (all
-// of them when from is ""), resolved against payload and the outputs in
-// prior that the re-run reuses. A step that cannot be resolved yet, because
-// it reads a step that has not run or its if cannot be told, is left to the
-// run itself, which fails it then. It returns nil when payload holds no
-// such value.
-func MaskedStep(ctx context.Context, wf *workflow.Workflow, from string, prior []StepResult, payload any) *MaskedInputError {
-	if len(MaskedFields(payload)) == 0 {
-		return nil
+// MaskedSteps finds, before a re-run starts, the steps whose if, for_each
+// list or input would depend on a value history did not keep: the first
+// such step among the steps it would run (from from, all of them when from
+// is ""), and every such on_failure step, which would fail if a step fails.
+// Each is resolved against payload and the outputs in prior that the
+// re-run reuses. A step whose if cannot be told yet (it reads a step that
+// has not run) is left to the run, which checks it then.
+func MaskedSteps(ctx context.Context, wf *workflow.Workflow, from string, prior []StepResult, payload any) (first *MaskedInputError, onFailure []*MaskedInputError) {
+	if len(maskedLeaves(payload)) == 0 {
+		return nil, nil
 	}
 	ctx = withMaskedPayload(ctx)
 	vars := planVars(wf, from, prior, payload)
@@ -190,36 +148,51 @@ func MaskedStep(ctx context.Context, wf *workflow.Workflow, from string, prior [
 		if st.Name == from {
 			started = true
 		}
-		if !started {
-			continue
+		if started && first == nil {
+			first = stepMasked(ctx, st, vars)
 		}
-		if st.If != nil {
-			v, err := workflow.Resolve(ctx, st.If, vars)
-			if b, ok := v.(bool); err != nil || !ok || !b {
-				continue
-			}
+	}
+	for _, st := range wf.OnFailure {
+		if e := stepMasked(ctx, st, vars); e != nil {
+			onFailure = append(onFailure, e)
 		}
-		if st.ForEach != nil {
-			raw, err := workflow.Resolve(ctx, st.ForEach, vars)
-			items, _ := raw.([]any)
-			if err != nil {
-				continue
-			}
-			for i, item := range items {
-				iv := vars
-				iv.Item, iv.Index = item, int64(i)
-				if in, err := workflow.Resolve(ctx, st.Config, iv); err == nil {
-					if e := checkMaskedInput(ctx, st, iv, in); e != nil {
-						return e.(*MaskedInputError)
-					}
-				}
-			}
-			continue
+	}
+	return first, onFailure
+}
+
+// stepMasked is the refusal for st, resolved ahead with vars, or nil.
+func stepMasked(ctx context.Context, st *workflow.Step, vars workflow.Vars) *MaskedInputError {
+	as := func(err error) *MaskedInputError {
+		if err == nil {
+			return nil
 		}
-		if in, err := workflow.Resolve(ctx, st.Config, vars); err == nil {
-			if e := checkMaskedInput(ctx, st, vars, in); e != nil {
-				return e.(*MaskedInputError)
-			}
+		return err.(*MaskedInputError)
+	}
+	if st.If != nil {
+		if e := as(checkMasked(ctx, st, "if", st.If, vars)); e != nil {
+			return e
+		}
+		v, err := workflow.Resolve(ctx, st.If, vars)
+		if b, ok := v.(bool); err != nil || !ok || !b {
+			return nil
+		}
+	}
+	if st.ForEach == nil {
+		return as(checkMasked(ctx, st, "input", st.Config, vars))
+	}
+	if e := as(checkMasked(ctx, st, "for_each list", st.ForEach, vars)); e != nil {
+		return e
+	}
+	raw, err := workflow.Resolve(ctx, st.ForEach, vars)
+	items, _ := raw.([]any)
+	if err != nil {
+		return nil
+	}
+	for i, item := range items {
+		iv := vars
+		iv.Item, iv.Index = item, int64(i)
+		if e := as(checkMasked(ctx, st, "input", st.Config, iv)); e != nil {
+			return e
 		}
 	}
 	return nil

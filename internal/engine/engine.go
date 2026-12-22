@@ -147,7 +147,7 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	}
 	// A kind that reads secrets from config.yaml finds them in the context.
 	ctx = secrets.WithStore(ctx, store)
-	if opts.Rerun && len(MaskedFields(payload)) > 0 {
+	if opts.Rerun && len(maskedLeaves(payload)) > 0 {
 		ctx = withMaskedPayload(ctx)
 	}
 	res := &Result{
@@ -362,6 +362,10 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 		return sr
 	}
 	if st.If != nil {
+		if err := checkMasked(ctx, st, "if", st.If, vars); err != nil {
+			sr.Attempt, sr.Attempts = 1, attempts
+			return finish(out.Failed, err)
+		}
 		v, err := workflow.Resolve(ctx, st.If, vars)
 		if err == nil {
 			if b, ok := v.(bool); !ok {
@@ -388,12 +392,11 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 	if st.ForEach != nil {
 		return runForEachStep(ctx, st, kind, vars, attempts, clock, sr, onStart, prev, emit)
 	}
-	in, err := workflow.Resolve(ctx, st.Config, vars)
-	if err != nil {
+	if err := checkMasked(ctx, st, "input", st.Config, vars); err != nil {
 		return finish(out.Failed, err)
 	}
-	if err := checkMaskedInput(ctx, st, vars, in); err != nil {
-		sr.Input = in
+	in, err := workflow.Resolve(ctx, st.Config, vars)
+	if err != nil {
 		return finish(out.Failed, err)
 	}
 	timeout := st.Timeout
@@ -506,6 +509,9 @@ func runForEachStep(
 		return sr
 	}
 	sr.Attempt, sr.Attempts = 1, 1
+	if err := checkMasked(ctx, st, "for_each list", st.ForEach, vars); err != nil {
+		return finish(out.Failed, err)
+	}
 	rawItems, err := workflow.Resolve(ctx, st.ForEach, vars)
 	if err != nil {
 		return finish(out.Failed, fmt.Errorf("for_each: %w", err))
@@ -692,11 +698,11 @@ func runForEachItem(
 	itemVars := vars
 	itemVars.Item = item
 	itemVars.Index = int64(index)
-	in, err := workflow.Resolve(ctx, st.Config, itemVars)
-	if err != nil {
+	if err := checkMasked(ctx, st, "input", st.Config, itemVars); err != nil {
 		return nil, 0, err
 	}
-	if err := checkMaskedInput(ctx, st, itemVars, in); err != nil {
+	in, err := workflow.Resolve(ctx, st.Config, itemVars)
+	if err != nil {
 		return nil, 0, err
 	}
 	for n := 1; ; n++ {

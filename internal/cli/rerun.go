@@ -106,8 +106,9 @@ func printPlan(c *Context, wf *workflow.Workflow, plan *api.RerunPlan) int {
 	if c.JSON {
 		c.writeJSON(struct {
 			*api.RerunPlan
-			Refused string `json:"refused"`
-		}{plan, refused})
+			Refused   string   `json:"refused"`
+			OnFailure []string `json:"on_failure"`
+		}{plan, refused, plan.OnFailure(false)})
 		return code
 	}
 	w := c.Env.Stdout
@@ -131,6 +132,9 @@ func printPlan(c *Context, wf *workflow.Workflow, plan *api.RerunPlan) int {
 			}
 			fmt.Fprintf(w, "keeps items %s of %s and runs the others\n", andList(idx), plan.FromStep)
 		}
+	}
+	for _, f := range plan.OnFailure(false) {
+		fmt.Fprintln(w, f)
 	}
 	if refused != "" {
 		fmt.Fprintf(c.Env.Stderr, "onq: %s\n", refused)
