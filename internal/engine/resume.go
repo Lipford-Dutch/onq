@@ -113,6 +113,13 @@ func ForRun(msg string, id int64) string {
 	return strings.ReplaceAll(msg, "onq rerun <id>", "onq rerun "+strconv.FormatInt(id, 10))
 }
 
+// ForWeb words a resume refusal's advice in the run page's terms: its
+// buttons and its payload editor, never a CLI flag.
+func ForWeb(msg string) string {
+	msg = strings.ReplaceAll(msg, cliAdvice, "Re-run all steps re-runs every step")
+	return strings.ReplaceAll(msg, cliPayloadWay, "(edit the trigger payload)")
+}
+
 // ForAPI words a resume refusal's advice in REST and MCP terms: all,
 // from_step and payload rather than the CLI's flags.
 func ForAPI(msg string) string {

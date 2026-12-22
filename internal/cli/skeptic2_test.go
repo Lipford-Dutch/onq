@@ -291,3 +291,39 @@ func TestInitTryItLine(t *testing.T) {
 		t.Errorf("init of another folder: %d\n%s", code, stdout)
 	}
 }
+
+// --check refuses a step that transforms a masked value (N1) and lists an
+// on_failure step that would read one (N8).
+func TestRerunCheckByDependence(t *testing.T) {
+	skipWithoutShell(t)
+	dir := dataDir(t)
+	os.WriteFile(filepath.Join(dir, "workflows", "b64.yaml"), []byte(`name: B64
+on: {webhook: {path: /hooks/b64}}
+steps:
+  - name: b
+    command: {argv: ["false"]}
+  - name: send
+    command: {argv: [echo, '${"Basic " + base64.encode(bytes("user:" + trigger.headers["x-api-key"]))}']}
+`), 0o644)
+	os.WriteFile(filepath.Join(dir, "workflows", "onf.yaml"), []byte(`name: Onf
+on: {webhook: {path: /hooks/onf}}
+steps:
+  - name: b
+    command: {argv: ["false"]}
+on_failure:
+  - name: alert
+    command: {argv: [echo, '${trigger.headers["x-api-key"]}']}
+`), 0o644)
+	p := filepath.Join(t.TempDir(), "p.json")
+	os.WriteFile(p, []byte(`{"headers":{"x-api-key":"•••• (not stored)"}}`), 0o600)
+	runEnv(t, nil, "--data", dir, "run", "b64", "--payload", p)
+	runEnv(t, nil, "--data", dir, "run", "onf", "--payload", p)
+	code, _, stderr := runEnv(t, nil, "--data", dir, "rerun", "1", "--check")
+	if code != exit.Invalid || !strings.Contains(stderr, `step "send": its input uses a value the history did not keep (trigger.headers["x-api-key"])`) {
+		t.Errorf("b64 --check: %d %s", code, stderr)
+	}
+	code, stdout, _ := runEnv(t, nil, "--data", dir, "rerun", "2", "--check")
+	if code != exit.OK || !strings.Contains(stdout, `on_failure step "alert" would fail if a step fails: its input uses a value the history did not keep (trigger.headers["x-api-key"])`) {
+		t.Errorf("onf --check: %d %s", code, stdout)
+	}
+}
