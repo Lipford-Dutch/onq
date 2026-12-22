@@ -30,6 +30,7 @@ import (
 	"sync"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/fsutil"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -523,7 +524,7 @@ func writeAtomic(dir, path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := rename(tmpPath, path); err != nil {
+	if err := fsutil.Rename(tmpPath, path); err != nil {
 		return err
 	}
 	ok = true

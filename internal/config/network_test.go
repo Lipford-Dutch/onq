@@ -18,6 +18,10 @@ func TestNetwork(t *testing.T) {
 		// NAT64 or 6to4 is checked as if it were dialed.
 		{"{}", []string{"64:ff9b::a00:1", "2002:a00:1::1", "64:ff9b::808:808"}, []string{"169.254.170.2", "169.254.1.1", "fe80::1", "fe80::1%eth0", "64:ff9b::a9fe:a9fe", "64:ff9b::a9fe:aa02", "2002:a9fe:a9fe::1", "64:ff9b::6464:64c8"}},
 		{"{allow_private: false}", []string{"64:ff9b::808:808", "2002:808:808::1"}, []string{"64:ff9b::a00:1", "64:ff9b::7f00:1", "2002:c0a8:101::1", "2002:a00:1::"}},
+		// The local-use NAT64 prefix, IPv4-compatible and Teredo addresses too.
+		{"{}", []string{"64:ff9b:1::808:808", "::808:808", "2001:0:808:808::f7f7:f7f7", "::1", "::"}, []string{"64:ff9b:1::a9fe:a9fe", "::a9fe:a9fe", "2001::5601:5601", "2001:0:a9fe:a9fe::f7f7:f7f7"}},
+		// Strict mode reaches public IPv4 through the local-use NAT64 prefix.
+		{"{allow_private: false}", []string{"::808:808", "2001:0:808:808::f7f7:f7f7", "64:ff9b:1::808:808"}, []string{"::a00:1", "64:ff9b:1::a00:1", "2001:0:808:808::f5ff:fffe"}},
 		{"{block_metadata: false}", []string{"169.254.170.2", "fe80::1", "64:ff9b::a9fe:a9fe"}, nil},
 		{"{block_metadata: false, deny_cidrs: [10.0.0.0/8]}", nil, []string{"64:ff9b::a00:1", "2002:a00:1::1"}},
 	} {

@@ -407,7 +407,7 @@ func TestPass2UX(t *testing.T) {
 		`workflows · 1 failing`,
 		`invalid</span>`,
 		`<span class="trigger__kind">schedule</span>`,
-		`<span class="trigger__detail data">0 7 * * * (Europe/London)</span>`,
+		`<span class="trigger__detail data trigger__detail--whole">0 7 * * * (Europe/London)</span>`,
 	} {
 		if !strings.Contains(wfList, w) {
 			t.Errorf("/ lacks %q", w)

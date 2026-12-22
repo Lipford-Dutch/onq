@@ -77,7 +77,8 @@ cancelled `for_each` step's `output` is
 item that did not finish and each item's end in `statuses` (`ok`,
 `failed`, `cancelled`, `not reached`); a rerun runs only the `null` ones. Before a rerun,
 `onq rerun <id> --check` says what it would reuse, or why it would be
-refused.
+refused. A step whose input would hold a masked stored value (`•••• (not
+stored)`, `•••• ${secrets.<name>}`) never runs: rerun with `payload`.
 
 ```json
 {"id":10,"rerun_of":null,"workflow":"f","status":"failed","error":"step \"boom\": exit code 3: oops","started":"2026-11-30T11:57:51Z","duration_ms":23,"payload":{},
@@ -228,7 +229,8 @@ args = ["--data", "/path/to/onq-data", "mcp", "serve"]
 Tools answer redacted JSON; a mistake you can fix is a tool error saying
 what to change. On `serve`, writes reload before they return, runs record the
 trigger `mcp`, and `/mcp` behind a proxy needs `trust_proxy: true`. Scope is
-the least a token needs; stdio `onq mcp serve` has every scope.
+the least a token needs; stdio `onq mcp serve` has every scope. Stdio takes one
+message per line, 4 MiB at most; a longer line gets a parse error, `id: null`.
 
 ### Tools
 

@@ -42,6 +42,9 @@ type part struct {
 	text string      // literal text, when prg is nil
 	src  string      // the expression's source
 	prg  cel.Program // nil for literal text
+	// partial evaluates with some inputs unknown, to tell whether the
+	// value depends on them (Reads).
+	partial cel.Program
 }
 
 // rawPart is a piece of a scanned string: text or an expression's source.
@@ -328,7 +331,7 @@ func compileString(s string, sc *scope) (*Template, steps.Type, []string) {
 			t.parts = append(t.parts, part{text: r.text})
 			continue
 		}
-		prg, et, errs := compileExpr(r.text, sc)
+		prg, partial, et, errs := compileExpr(r.text, sc)
 		msgs = append(msgs, errs...)
 		if len(errs) > 0 {
 			continue
@@ -338,7 +341,7 @@ func compileString(s string, sc *scope) (*Template, steps.Type, []string) {
 		} else if et != steps.Text && et != steps.Int && et != steps.Float && et != steps.Bool && et != steps.Any {
 			msgs = append(msgs, fmt.Sprintf("${%s} gives %s, but an expression inside text must give text, a number or true or false", r.text, et.Word()))
 		}
-		t.parts = append(t.parts, part{src: r.text, prg: prg})
+		t.parts = append(t.parts, part{src: r.text, prg: prg, partial: partial})
 	}
 	if len(msgs) > 0 {
 		return nil, steps.Any, msgs
@@ -349,30 +352,35 @@ func compileString(s string, sc *scope) (*Template, steps.Type, []string) {
 	return t, typ, nil
 }
 
-// compileExpr parses, checks and plans one expression.
-func compileExpr(src string, sc *scope) (cel.Program, steps.Type, []string) {
+// compileExpr parses, checks and plans one expression, once to evaluate
+// it and once to evaluate it with some inputs unknown.
+func compileExpr(src string, sc *scope) (cel.Program, cel.Program, steps.Type, []string) {
 	parsed, iss := baseEnv.Parse(src)
 	if iss.Err() != nil {
-		return nil, steps.Any, []string{parseMessage(src, iss.Errors())}
+		return nil, nil, steps.Any, []string{parseMessage(src, iss.Errors())}
 	}
 	var msgs []string
 	sc.refs(parsed.NativeRep().Expr(), map[string]bool{}, &msgs)
 	if len(msgs) > 0 {
-		return nil, steps.Any, msgs
+		return nil, nil, steps.Any, msgs
 	}
 	env, err := sc.env()
 	if err != nil {
-		return nil, steps.Any, []string{err.Error()}
+		return nil, nil, steps.Any, []string{err.Error()}
 	}
 	checked, iss := env.Check(parsed)
 	if iss.Err() != nil {
-		return nil, steps.Any, celMessages(src, iss.Errors())
+		return nil, nil, steps.Any, celMessages(src, iss.Errors())
 	}
 	prg, err := env.Program(checked, cel.CostLimit(costLimit), cel.InterruptCheckFrequency(interruptEvery))
 	if err != nil {
-		return nil, steps.Any, []string{err.Error()}
+		return nil, nil, steps.Any, []string{err.Error()}
 	}
-	return prg, typeOf(checked.OutputType()), nil
+	partial, err := env.Program(checked, cel.CostLimit(costLimit), cel.InterruptCheckFrequency(interruptEvery), cel.EvalOptions(cel.OptPartialEval))
+	if err != nil {
+		return nil, nil, steps.Any, []string{err.Error()}
+	}
+	return prg, partial, typeOf(checked.OutputType()), nil
 }
 
 // refs checks every name e uses against the scope. bound holds the
@@ -982,4 +990,69 @@ func native(v ref.Val) (any, error) {
 		return out, nil
 	}
 	return nil, fmt.Errorf("gave a value of type %s", v.Type().TypeName())
+}
+
+// Reads reports which of paths the expressions in n depend on when
+// evaluated with v: each path is keys from trigger (a string for a map key,
+// an int for a list index). An expression depends on a path when its value
+// cannot be known without the value there; a mere mention that does not
+// change the value (false && ..., x || true) is not a dependence, and
+// neither is an expression that fails for another reason. It returns the
+// indexes of the paths read, in order.
+func Reads(ctx context.Context, n *steps.Node, v Vars, paths [][]any) []int {
+	var parts []part
+	collectParts(n, &parts)
+	if len(parts) == 0 || len(paths) == 0 {
+		return nil
+	}
+	act := v.activation()
+	var read []int
+	for i, path := range paths {
+		pat := cel.AttributePattern("trigger")
+		for _, q := range path {
+			switch k := q.(type) {
+			case string:
+				pat = pat.QualString(k)
+			case int:
+				pat = pat.QualInt(int64(k))
+			}
+		}
+		pact, err := cel.PartialVars(act, pat)
+		if err != nil {
+			continue
+		}
+		for _, p := range parts {
+			if val, _, err := p.partial.ContextEval(ctx, pact); err == nil && types.IsUnknown(val) {
+				read = append(read, i)
+				break
+			}
+		}
+	}
+	return read
+}
+
+// collectParts appends every expression in n.
+func collectParts(n *steps.Node, out *[]part) {
+	if n == nil {
+		return
+	}
+	switch n.Kind {
+	case steps.MapNode:
+		for _, k := range n.Keys {
+			collectParts(n.Map[k], out)
+		}
+		return
+	case steps.ListNode:
+		for _, e := range n.List {
+			collectParts(e, out)
+		}
+		return
+	}
+	if t, ok := n.Expr.(*Template); ok {
+		for _, p := range t.parts {
+			if p.partial != nil {
+				*out = append(*out, p)
+			}
+		}
+	}
 }

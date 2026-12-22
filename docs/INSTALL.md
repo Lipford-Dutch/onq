@@ -51,6 +51,15 @@ build a release the way the maintainers do, run
 `scripts/build-release.sh 0.3.0`. `go install github.com/Lipford-Dutch/onq/cmd/onq@latest`
 also works and puts `onq` in `$(go env GOPATH)/bin`.
 
+### Desktop app
+
+The desktop app for macOS, Windows and Linux (a DMG, a Windows installer,
+and a `.deb` and an AppImage) is on the same releases page. It bundles
+`onq`, runs it for you on a loopback port with its own data folder, and can
+switch to a remote OnQ server instead. [DESKTOP.md](DESKTOP.md) covers where
+it keeps its data, how it stops, and remote profiles. The rest of this guide
+is about the `onq` command and `onq serve`, which the app runs for you.
+
 ## First run
 
 A data folder holds everything OnQ keeps: workflows, `config.yaml`, secrets
@@ -59,6 +68,7 @@ and the run history. Make one, and tell `onq` where it is.
 ```text
 $ onq init ~/onq-data
 Created /home/you/onq-data with a sample workflow, /home/you/onq-data/workflows/hello.yaml.
+Try it: onq --data /home/you/onq-data run hello
 $ export ONQ_DATA=~/onq-data
 $ onq validate
 hello.yaml: ok
@@ -72,8 +82,11 @@ STATUS   RUN  WORKFLOW  STARTED                TOOK  TRIGGER
 ok         1  hello     2026-11-30 06:40:19   0.00s  manual
 ```
 
-Without `ONQ_DATA` or `--data <dir>`, `onq` looks in `~/.local/share/onq` on
-Linux and `~/Library/Application Support/onq` on macOS. Every run is kept:
+(With `ONQ_DATA` already naming the folder, the second line is just
+`Try it: onq run hello`.) Without `ONQ_DATA` or `--data <dir>`, `onq` looks
+in `~/.local/share/onq` on Linux (`$XDG_DATA_HOME/onq` when that is set),
+`~/Library/Application Support/onq` on macOS, and `%LocalAppData%\onq` on
+Windows. Every run is kept:
 `onq show 1` prints its steps with their input and output, and
 `onq show 1 --json` the same for a program to read.
 
@@ -142,8 +155,11 @@ credential services by default even on those networks: all of link-local
 (`169.254.0.0/16`, which holds `169.254.169.254` and the ECS credentials
 address `169.254.170.2`, and `fe80::/10`), `fd00:ec2::254`,
 `100.100.100.200` and `168.63.129.16`. An IPv6 address that carries an IPv4
-one, NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`), must pass every rule for
-the IPv4 address too, as if that were dialed.
+one, NAT64 (`64:ff9b::/96`, and the local-use `64:ff9b:1::/48`, read the
+same way: the IPv4 address is its last 32 bits, so the other RFC 6052
+prefix lengths under the local-use prefix are not unwrapped), 6to4
+(`2002::/16`), Teredo (`2001::/32`) or IPv4-compatible (`::a.b.c.d`), must
+pass every rule for the IPv4 address too, as if that were dialed.
 
 To restrict private access, add this to `config.yaml` and restart `onq serve`.
 This example permits the LAN except for its gateway.
@@ -336,7 +352,9 @@ write, delete and run workflows and inspect runs:
 
 - **Over stdio:** run `onq --data <dir> mcp serve`. It writes only MCP frames
   to standard output and can run beside a live `onq serve` on the same data
-  folder.
+  folder. It reads one message per line, 4 MiB at most; a longer line, or one
+  that is not a JSON-RPC message, is answered with an error (`id: null` when
+  the line has no usable id) and the session goes on.
 - **Over HTTP on `onq serve` (`POST /mcp`):** set the secret `mcp_token` (at
   least 8 characters) before starting `serve`, then send
   `Authorization: Bearer <token>` on requests to `/mcp`:
@@ -583,7 +601,9 @@ A login lasts 30 days, until Log out, or until `serve` restarts. Wrong
 passwords are counted for each name from each address: after 5 wrong
 passwords for one name, the next try for that name waits a second, then
 longer, up to 5 minutes. After 20 wrong passwords from one address for any
-names, every try from it waits the same way. A right password clears only
+names, every try from it waits the same way. The refusal says which count
+it was: too many wrong passwords for this account, or from this address.
+A right password clears only
 its own name's count from that address, never another name's and never the
 address's, which empties an hour after its last wrong password. An IPv6
 address counts by its /64, the block one client usually holds. Only four passwords are checked at a time, so a flood of
@@ -685,14 +705,15 @@ and hand the file to Docker; it is never in the image or in a Compose file:
 ```text
 install -m 0600 /dev/null onq.env
 echo "ONQ_SECRET_WEB_PASSWORD=choose-a-long-password" >> onq.env
-docker build -t onq .
+docker build --build-arg VERSION="$(git describe --tags --always | sed 's/^v//')" -t onq .
 docker run -d --name onq --stop-timeout 45 -p 127.0.0.1:8377:8377 -v onq-data:/data --env-file onq.env onq
 docker cp my-workflow.yaml onq:/data/workflows/
 docker exec onq /onq runs
 printf '%s' "$VALUE" | docker exec -i onq /onq secrets set name
 ```
 
-Other `ONQ_SECRET_<NAME>` lines in the same file are secrets for workflows.
+`VERSION` is what `onq version` and `/healthz` report; without it the image
+says `dev`. Other `ONQ_SECRET_<NAME>` lines in the same file are secrets for workflows.
 Behind a proxy, add `trust_proxy: true` to `config.yaml` in the volume (see
 "Put it on the internet").
 Instead of the file, `printf '%s' "$PASSWORD" | docker run --rm -i -v onq-data:/data onq secrets set web_password`
@@ -717,10 +738,11 @@ MCP servers reached by `url` work. For `command` steps, build on a base
 that has what you need, with one line:
 
 ```text
-docker build --build-arg RUNTIME=alpine:3.22 -t onq .
+docker build --build-arg RUNTIME=alpine:3.22 --build-arg VERSION="$(git describe --tags --always | sed 's/^v//')" -t onq .
 ```
 
-In Compose, uncomment the `args` lines under `build`. A base with a shell is
+In Compose, uncomment the `RUNTIME` line under `build: args:`, and set
+`ONQ_VERSION` when you build so the image reports its version. A base with a shell is
 also what an MCP server started with `npx` or `uvx` needs, plus Node.js or
 Python in it. `onq init /data` in a new volume writes the sample
 `hello.yaml`, which uses `echo`, so it fails in the default image.
@@ -805,6 +827,10 @@ address.
 - **`X-Forwarded-For`** is read the same way: wrong passwords are counted by
   the browser's address, not the proxy's. OnQ takes the last address in the
   header, the one your proxy wrote; anything before it came from the client.
+  Behind two proxies (a CDN in front of your own proxy, say), the last
+  address is the first proxy's, so every client shares one count, and 20
+  wrong passwords from anyone slow everyone. Have the proxy next to OnQ
+  replace the header with the client address it trusts, or run one proxy.
 - Set `trust_proxy` only when a proxy you control is the one reaching OnQ,
   since anyone who can reach OnQ directly could send these headers. Keep
   OnQ's port closed to the outside.

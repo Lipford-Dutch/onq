@@ -35,7 +35,7 @@ A file has these keys:
 
 | Key | Required | What it is |
 |---|---|---|
-| `name` | yes | A short title, as text. |
+| `name` | yes | A short title, as text. Space around it is dropped (so `name: \|` with one line is fine); inside it, no control characters (tab and newline included), no bidirectional controls such as U+202E, and no invisible characters: U+200B, U+FEFF, U+2028, U+2029, U+00AD, U+2060 to U+2064, U+180E, U+2800, the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0) and the tags (U+E0000 to U+E007F). The joiners U+200C and U+200D are allowed only between two letters of Arabic or a Brahmic script (`گزارش‌ها`, `क्‍ष`), and U+200D inside an emoji such as 👨‍👩‍👧. A name with nothing visible (only marks or format characters) is refused too. |
 | `enabled` | no | `true` (default) or `false`. When `false`, the workflow is paused: schedules, polls and `on.run` do not fire, webhooks return `503 Service Unavailable`, and manual runs still work. |
 | `on` | yes | The one trigger that starts a run. |
 | `steps` | yes | The steps, run in order, one at a time. At least one. |
@@ -66,8 +66,8 @@ may use an expression except where the table says so. Whatever the trigger,
 | `webhook` | `path` | yes | Starts with `/hooks/`, then letters, digits, `.`, `_`, `~`, `-` and `/`. A POST to this path starts a run. |
 | | `secret` | no | The name of a secret. Without `signature`, the sender sends it in `X-OnQ-Secret`; with `signature`, it is the signing secret. A request with a missing or wrong secret/signature is refused with 401 and starts no run. |
 | | `signature` | no | Verify signed webhook bodies over the raw bytes: `{scheme: hmac-sha256, header: X-Hub-Signature-256, prefix: "sha256=", encoding: hex\|base64}` or `{scheme: standard-webhooks, tolerance: 5m}`. Requires `secret`. |
-| | `respond` | no | `{mode: sync, timeout: 10s}` waits for a `respond` step (or run completion) up to `timeout` (default `10s`, max `60s`) before answering the HTTP caller. Default `mode` is `async`. |
-| | `dedupe` | no | An expression over `trigger` that identifies a delivery, like `${trigger.headers['webhook-id']}` or `${trigger.body.delivery}`. Repeated deliveries resolving to the same non-empty key within 24 hours return the original `run_id` (`"duplicate": true`) without starting a second run. Only deliveries that start or queue a run are remembered; deliveries answered `skipped` or `429` leave no key so a retry can run. |
+| | `respond` | no | `{mode: sync, timeout: 10s}` waits for a `respond` step (or run completion) up to `timeout` (default `10s`, max `60s`) before answering the HTTP caller. `mode` is required, with no default: `sync`, or `async` to answer `202` at once as a webhook without `respond` does. |
+| | `dedupe` | no | An expression over `trigger` that identifies a delivery, like `${trigger.headers['webhook-id']}` or `${trigger.body.delivery}`. Repeated deliveries resolving to the same non-empty key within 24 hours return the original `run_id` and that run's status now (`"duplicate": true`) without starting a second run. Only deliveries that start or queue a run are remembered; deliveries answered `skipped` or `429` leave no key so a retry can run. |
 | `poll` | `url` | yes | An `http` or `https` URL fetched every `every`. May use `secrets` (and `cursor` when `cursor` is set). |
 | | `headers` | no | A map of header name to text. May use `secrets` (and `cursor` when `cursor` is set). |
 | | `every` | yes | How often to fetch, a duration of at least `10s`. |
@@ -139,7 +139,9 @@ history:
 - `standard-webhooks` verifies `webhook-id`, `webhook-timestamp` (within
   `tolerance`, default `5m`), and `webhook-signature` (`v1,<base64>`),
   stripping an optional `whsec_` prefix from the secret and base64-decoding
-  the signing key.
+  the signing key. A signed request sent again inside the tolerance passes
+  the check; set `dedupe: ${trigger.headers['webhook-id']}` to refuse such
+  a replay, as the Standard Webhooks spec advises.
 
 Put OnQ behind HTTPS (a proxy or a tunnel) so traffic is not sent in the
 clear.
@@ -448,10 +450,15 @@ nesting. Inside the step's settings, `item` is the current element and
   `attempts` with `retry`). `results` holds each finished item's output and
   `null` for every other item. `failed_index` is the index of the item
   whose error the step reports. `statuses` says how each item ended, in
-  input order: `ok`, `failed` (it ran and did not finish: it failed, or
-  was stopped when another item failed), `cancelled` (it was running when
-  a person or a token cancelled the run), or `not reached` (it never
-  started). `onq show` prints one line per item: index, status, and with
+  input order, one of four:
+  - `ok`: it finished.
+  - `failed`: it ran and failed on its own.
+  - `cancelled`: it was running when a person or a token cancelled the run,
+    or, with `max_parallel`, it was cut off when another item failed (it
+    has no error of its own).
+  - `not reached`: it never started.
+
+  `onq show` prints one line per item: index, status, and with
   `retry` the attempts. A resume of the step
   (`onq rerun`) runs only the items whose result is `null` and keeps the
   others, in input order, when the list gives the same items as before;
@@ -525,9 +532,11 @@ Names, the same in every field of every step:
   `base64.encode(bytes(s))`, `string(base64.decode(b64))`,
   `math.greatest(a, b)`, `math.floor(x)`, `parse_json(text)`,
   `to_json(val)`, and `now()` (current UTC time in RFC 3339).
-  `parse_json` reads numbers as `trigger.body` does: a whole number that
-  fits in 64 bits stays exact (`1234567890123456789`), any other is a
-  floating-point number.
+  `parse_json` reads numbers as `trigger.body` does: it is exact for whole
+  numbers that fit in 64 bits (`1234567890123456789`,
+  `-9223372036854775808`); any other number, a larger whole number
+  included, is a floating-point number (`18446744073709551615` reads as
+  `1.8446744073709552e+19`).
 - An expression is stopped if it does too much work, so a mistake cannot
   hang a run.
 
@@ -730,13 +739,43 @@ A resume never passes on a value history did not keep whole. If the stored
 output of a step it would reuse holds a redacted secret
 (`•••• ${secrets.<name>}`) or a `[cut at ...]` note, the rerun is refused,
 naming the step: `onq rerun 42 --all` re-runs every step, and
-`--from <step>` re-runs from an earlier one. The CLI exits 4, REST answers
-`422`, the MCP `rerun` tool answers `VALIDATION_FAILED`, all in the same
-words, and the run page shows the reason in place of its resume button.
-`onq rerun 42 --check` prints the plan (the steps it would reuse, the step
-it starts at, the `for_each` items it keeps, or why it is refused) and
-starts nothing: exit 0 when the rerun would start, 4 when it would be
-refused.
+`--from <step>` re-runs from an earlier one (REST and MCP say `all: true`
+and `from_step`). The CLI exits 4, REST answers `422`, the MCP `rerun`
+tool answers `VALIDATION_FAILED`, and the run page shows the reason in
+place of its resume button.
+
+Nor does any rerun with the stored payload (a resume, `--all`, REST, MCP or
+the run page's buttons) hand a step a value the stored payload holds
+masked: a credential header or query value (`•••• (not stored)`) or a
+secret (`•••• ${secrets.<name>}`). What counts is what a step's
+expressions read, not the text they give: a step whose `if`, `for_each`
+list or input depends on a masked value, however it transforms it
+(`base64.encode(...)`, `.upperAscii()`, `size(...)`, a comparison), does not
+run; it fails with `step "send": its input uses a value the history did
+not keep (trigger.headers["x-api-key"]): re-run with a payload that has it
+(`--payload <file>`)`. When the rerun can tell before it starts (the step
+reads only the payload and the outputs it reuses), it is refused up front
+and nothing runs: the CLI exits 4, REST answers `422`, MCP answers
+`VALIDATION_FAILED`, and the run page says so in place of the buttons that
+would be refused, leaving "Re-run with this payload". A step that does not
+read a masked value runs as before, so a webhook with a signature header no
+step reads re-runs fine, and a workflow or a body field that merely contains
+the mask text is not refused, nor one that holds the mark of a secret
+there is none of; a rerun given a new payload is not affected. Reading a
+whole object that holds a masked value counts as reading it: `size(trigger.headers)`,
+`"x" in trigger.query`, `trigger.headers.map(...)` or `to_json(trigger)`
+depend on every masked value in that object.
+An `on_failure` step that would read one is listed by `--check` as "would
+fail if a step fails". The CLI's note "secret values in it were stored
+redacted" appears only when the stored payload really holds a masked value.
+
+`onq rerun 42 --check` prints the plan and starts nothing: the step it
+starts at, the steps whose stored output it reuses, the `for_each` items it
+keeps (`keeps item 0`, `keeps items 0 and 2`; every item runs again when the
+new payload's list differs from the run's), or why it is refused (then
+only the outputs that could still be reused are listed). It exits 0 when
+the rerun would start, 4 when it would be refused. REST and MCP plan a
+rerun the same way and answer a refusal in their own terms.
 
 Use `--all` to start over. Runs that did not fail and were not cancelled start over by default.
 The new run records `rerun_of`. The REST endpoint

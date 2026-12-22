@@ -20,6 +20,8 @@ import (
 	yaml "go.yaml.in/yaml/v4"
 
 	"github.com/Lipford-Dutch/onq/internal/filelock"
+	"github.com/Lipford-Dutch/onq/internal/fsutil"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
@@ -140,6 +142,9 @@ func checkDisplay(d string) error {
 		if unicode.IsControl(r) {
 			return errors.New("the display name holds a control character")
 		}
+	}
+	if out.FirstRefusedInName(d) != "" {
+		return errors.New("the display name holds a control, bidirectional or invisible character")
 	}
 	return nil
 }
@@ -413,7 +418,7 @@ func (s *Set) save(path string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := fsutil.Rename(tmp.Name(), path); err != nil {
 		return err
 	}
 	if len(s.accounts) > 0 {

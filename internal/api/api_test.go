@@ -256,6 +256,27 @@ func TestWorkflowCRUDRunIdempotencyAndRedaction(t *testing.T) {
 	if putBad.Code != http.StatusPreconditionFailed {
 		t.Fatalf("stale If-Match: status=%d, want 412", putBad.Code)
 	}
+	// A list of ETags matches when any of them is current.
+	putList := env.do("PUT", "/api/v1/workflows/echo", env.adminToken, `{"text":"name: X\non:\n  webhook:\n    path: /hooks/echo\nsteps:\n  - name: s\n    stop: ok\n"}`, map[string]string{
+		"If-Match": `"zzz", ` + getRR.Header().Get("ETag"),
+	})
+	if putList.Code != http.StatusOK {
+		t.Fatalf("If-Match list with the current ETag: status=%d %s, want 200", putList.Code, putList.Body.String())
+	}
+	putList = env.do("PUT", "/api/v1/workflows/echo", env.adminToken, `{"text":"name: Y\non:\n  webhook:\n    path: /hooks/echo\nsteps:\n  - name: s\n    stop: ok\n"}`, map[string]string{
+		"If-Match": `"zzz", W/"yyy"`,
+	})
+	if putList.Code != http.StatusPreconditionFailed {
+		t.Fatalf("If-Match list of stale ETags: status=%d, want 412", putList.Code)
+	}
+	// A weak tag never matches, even the current one.
+	cur := env.do("GET", "/api/v1/workflows/echo", env.adminToken, "", nil).Header().Get("ETag")
+	putWeak := env.do("PUT", "/api/v1/workflows/echo", env.adminToken, `{"text":"name: Z\non:\n  webhook:\n    path: /hooks/echo\nsteps:\n  - name: s\n    stop: ok\n"}`, map[string]string{
+		"If-Match": "W/" + cur,
+	})
+	if putWeak.Code != http.StatusPreconditionFailed {
+		t.Fatalf("If-Match with a weak current ETag: status=%d, want 412", putWeak.Code)
+	}
 
 	// Skill.md has no secret values
 	skillRR := env.do("GET", "/api/v1/skill.md", env.readToken, "", nil)
@@ -397,11 +418,8 @@ func TestValidTokenDoesNotClearFailures(t *testing.T) {
 			t.Fatalf("valid token after wrong %d: %d", i+1, rr.Code)
 		}
 	}
-	if rr := env.do("GET", "/api/v1/health", wrong, "", nil); rr.Code != http.StatusUnauthorized {
-		t.Fatalf("sixth wrong token: %d", rr.Code)
-	}
 	if rr := env.do("GET", "/api/v1/health", "not-a-scoped-token", "", nil); rr.Code != http.StatusTooManyRequests {
-		t.Fatalf("seventh wrong token after valid ones between: %d, want 429", rr.Code)
+		t.Fatalf("sixth wrong token after valid ones between: %d, want 429", rr.Code)
 	}
 	burst()
 }

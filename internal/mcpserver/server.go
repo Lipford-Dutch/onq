@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -489,8 +490,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, RunResult{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
 		}
-		scope := api.IdempotencyScope("mcp:run:"+in.Slug, principalFor(ctx))
-		fp := store.Fingerprint(scope, map[string]any{"payload": payload})
+		scope, fp := api.RunIdempotency(in.Slug, principalFor(ctx), payload)
 		res, err := idempotentRun(ctx, b, scope, in.IdempotencyKey, fp, RunResult{Workflow: in.Slug}, in.Wait, in.WaitTimeoutMS, func() (RunResult, error) {
 			res, err := b.RunWorkflow(ctx, in.Slug, payload, nil)
 			if err != nil {
@@ -612,13 +612,14 @@ func NewServer(b Backend, version string) *sdk.Server {
 			return nil, RunResult{}, codedError("INVALID_ARGUMENT", api.ErrRerunOptions.Error())
 		}
 		payload := old.Payload
+		var newPayload any
 		if in.Payload != nil {
 			if payload, err = decodePayload(in.Payload); err != nil {
 				return nil, RunResult{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
 			}
+			newPayload = payload
 		}
-		scope := api.IdempotencyScope(fmt.Sprintf("mcp:rerun:%d", in.ID), principalFor(ctx))
-		fp := store.Fingerprint(scope, map[string]any{"id": in.ID, "from_step": in.FromStep, "all": in.All, "payload": in.Payload})
+		scope, fp := api.RerunIdempotency(in.ID, principalFor(ctx), in.FromStep, in.All, newPayload)
 		res, err := idempotentRun(ctx, b, scope, in.IdempotencyKey, fp, RunResult{Workflow: old.Workflow, RerunOf: &old.ID}, in.Wait, in.WaitTimeoutMS, func() (RunResult, error) {
 			res, err := b.RunWorkflow(ctx, old.Workflow, payload, &Rerun{Old: old, From: in.FromStep, All: in.All})
 			if err != nil {
@@ -1155,7 +1156,12 @@ func idempotentRun(ctx context.Context, b Backend, scope, key, fp string, base R
 	res = waitResult(ctx, b, res, wait, waitMS)
 	if claim != nil {
 		if raw, err := json.Marshal(res); err == nil {
-			claim.Finish(200, raw)
+			// The status REST answers, so either surface can replay it.
+			status := http.StatusAccepted
+			if res.Completed != nil && *res.Completed {
+				status = http.StatusOK
+			}
+			claim.Finish(status, raw)
 		}
 	}
 	return res, nil

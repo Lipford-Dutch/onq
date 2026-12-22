@@ -299,7 +299,7 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 	if f.responder != nil {
 		execCtx = steps.WithResponder(execCtx, f.responder)
 	}
-	res := engine.Run(execCtx, f.wf, f.payload, engine.Options{FromStep: f.meta.FromStep, Prior: f.meta.Prior, Secrets: sec, Recorder: f.rec, Clock: r.clock})
+	res := engine.Run(execCtx, f.wf, f.payload, engine.Options{FromStep: f.meta.FromStep, Prior: f.meta.Prior, Rerun: f.meta.RerunOf != 0, Secrets: sec, Recorder: f.rec, Clock: r.clock})
 	if f.responder != nil {
 		f.responder.Finish(res)
 	}

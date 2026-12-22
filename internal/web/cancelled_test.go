@@ -44,7 +44,7 @@ func TestCancelledRunPage(t *testing.T) {
 	}
 
 	_, body = fetch(t, srv.URL+"/runs/2")
-	if !strings.Contains(body, `Cannot re-run from b: the stored output of step &#34;login&#34; (a secret in it was redacted) cannot be passed on; onq rerun 2 --all`) {
+	if !strings.Contains(body, `Cannot re-run from b: the stored output of step &#34;login&#34; (a secret in it was redacted) cannot be passed on; Re-run all steps re-runs every step`) || strings.Contains(body, "onq rerun") {
 		t.Errorf("/runs/2 does not say why it cannot resume:\n%s", body)
 	}
 	if strings.Contains(body, "Re-run from failed step") || !strings.Contains(body, "Re-run all steps") {

@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -17,8 +18,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
@@ -205,7 +208,7 @@ type wfRow struct {
 
 func (s *server) wfRow(f File) wfRow {
 	row := wfRow{
-		Slug: s.clean(f.Workflow.Slug), Name: s.clean(f.Workflow.Name),
+		Slug: s.clean(f.Workflow.Slug), Name: s.line(f.Workflow.Name),
 		Path: s.clean(f.Path), File: s.clean(filepath.Base(f.Path)),
 		Valid: len(f.Errors) == 0, Active: f.Active,
 		Paused: f.Workflow != nil && !f.Workflow.Enabled(),
@@ -236,9 +239,9 @@ func (s *server) pretty(v any) []seg {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(s.Redactor.Value(v)); err != nil {
-		return segments(s.clean(fmt.Sprint(v)))
+		return segments(s.text(fmt.Sprint(v)))
 	}
-	return segments(s.clean(strings.TrimSuffix(b.String(), "\n")))
+	return segments(s.text(strings.TrimSuffix(b.String(), "\n")))
 }
 
 // seg is a piece of a payload: plain text, a key (k), string (s), number (n),
@@ -1104,6 +1107,10 @@ type stepView struct {
 type runPage struct {
 	FailedStep, EditPayload string
 	ResumeRefused           string // why a resume from FailedStep would be refused; "" when it would start
+	// MaskedResume and MaskedAll say why a resume, or a re-run of every
+	// step, with the stored payload would be refused because a step reads
+	// a value history did not keep; "" when it would start.
+	MaskedResume, MaskedAll string
 	Cancelled               string // "cancelled by keith" for a cancelled run
 	base
 	Run            runRow
@@ -1189,7 +1196,7 @@ func (s *server) parseForEach(output any, stepStatus, stepErr string) ([]forEach
 		}
 		errStr := ""
 		if i == failedIdx && stepErr != "" {
-			errStr = s.clean(stepErr)
+			errStr = s.text(stepErr)
 		}
 		iv := forEachItemView{
 			Index:     i,
@@ -1207,7 +1214,7 @@ func (s *server) parseForEach(output any, stepStatus, stepErr string) ([]forEach
 }
 
 func (s *server) attempt(a store.Attempt) attemptView {
-	v := attemptView{Status: status(a.Status), Error: s.clean(a.Error), HasInput: a.Input != nil, HasOutput: a.Output != nil}
+	v := attemptView{Status: status(a.Status), Error: s.text(a.Error), HasInput: a.Input != nil, HasOutput: a.Output != nil}
 	if a.Status == out.Running && a.Duration == 0 && !a.Started.IsZero() {
 		v.Took = out.Duration(max(s.Now().Sub(a.Started), 0))
 	} else if a.Status != out.Skipped && a.Status != out.Reused {
@@ -1313,14 +1320,24 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := runPage{
-		base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.clean(run.Error),
+		base: s.base(w, r, "runs"), Run: s.runRow(*run), Error: s.text(run.Error),
 		Payload: s.pretty(run.Payload), EmptyPayload: isEmptyPayload(run.Payload),
 	}
 	if run.Status == out.Failed || run.Status == out.Cancelled {
 		m := run.Rerun("", false)
 		p.FailedStep = m.FromStep
 		if err := engine.CheckReuse(m.FromStep, m.Prior); err != nil {
-			p.ResumeRefused = s.clean(strings.TrimPrefix(engine.ForRun(err.Error(), run.ID), "cannot resume: "))
+			p.ResumeRefused = s.clean(strings.TrimPrefix(engine.ForWeb(err.Error()), "cannot resume: "))
+		}
+	}
+	// The plain buttons use the stored payload: say now if a step would
+	// read a value it did not keep, rather than after a click.
+	if run.Status != out.Running && run.Status != out.Queued {
+		if wf := s.liveWorkflow(run.Workflow); wf != nil {
+			if p.FailedStep != "" {
+				p.MaskedResume = s.maskedReason(api.PlanFor(s.secretsCtx(r), run, wf, "", false, run.Payload))
+			}
+			p.MaskedAll = s.maskedReason(api.PlanFor(s.secretsCtx(r), run, wf, "", true, run.Payload))
 		}
 	}
 	if run.Status != out.Running && run.Status != out.Queued {
@@ -1380,7 +1397,9 @@ func (s *server) cancelRun(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/runs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
 }
 
-// rerun starts a new run using stored or edited trigger JSON.
+// rerun starts a new run using stored or edited trigger JSON, planned as
+// the CLI, REST and MCP plan a rerun: a rerun that would be refused starts
+// nothing and records no run.
 func (s *server) rerun(w http.ResponseWriter, r *http.Request) {
 	run, ok := s.getRun(w, r)
 	if !ok {
@@ -1394,5 +1413,60 @@ func (s *server) rerun(w http.ResponseWriter, r *http.Request) {
 		}
 		run.Payload = v
 	}
-	s.start(w, r, run.Workflow, run.Payload, run.Rerun(r.PostFormValue("from_step"), r.PostFormValue("all") == "true"))
+	from, all := r.PostFormValue("from_step"), r.PostFormValue("all") == "true"
+	meta := run.Rerun(from, all)
+	if wf := s.liveWorkflow(run.Workflow); wf != nil {
+		plan := api.PlanFor(s.secretsCtx(r), run, wf, from, all, run.Payload)
+		if why := s.maskedReason(plan); why != "" {
+			s.fail(w, r, http.StatusUnprocessableEntity, "Not started", why, nil)
+			return
+		}
+		if why := plan.Refusal(false); why != "" {
+			s.fail(w, r, http.StatusUnprocessableEntity, "Not started", s.clean(engine.ForWeb(plan.Refused())), nil)
+			return
+		}
+		meta = plan.Meta
+	}
+	s.start(w, r, run.Workflow, run.Payload, meta)
+}
+
+// secretsCtx is r's context with the names of the secrets serve has, so a
+// plan tells a redacted secret from text that only looks like one. Without
+// the names, every such text counts as redacted.
+func (s *server) secretsCtx(r *http.Request) context.Context {
+	if s.Settings.SecretNames == nil {
+		return r.Context()
+	}
+	names := secrets.Map{}
+	for _, n := range s.Settings.SecretNames() {
+		names[n] = "-"
+	}
+	return secrets.WithStore(r.Context(), names)
+}
+
+// liveWorkflow is the workflow a rerun of slug would run, or nil.
+func (s *server) liveWorkflow(slug string) *workflow.Workflow {
+	f, ok, err := s.findWorkflow(slug)
+	if err != nil || !ok || !f.Active {
+		return nil
+	}
+	return f.Workflow
+}
+
+// maskedReason is the run page's words for a plan refused because a step
+// would read a value history did not keep, or "".
+func (s *server) maskedReason(plan *api.RerunPlan) string {
+	m := plan.Masked
+	if m == nil {
+		return ""
+	}
+	what := "a value that was not stored"
+	if len(m.Fields) > 0 {
+		what = strings.Join(m.Fields, ", ") + ", which was not stored"
+	}
+	part := ""
+	if m.Part != "input" {
+		part = "'s " + m.Part
+	}
+	return s.clean(fmt.Sprintf("Edit the trigger payload before re-running: step %q%s reads %s.", m.Step, part, what))
 }

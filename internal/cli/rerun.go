@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -8,11 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Lipford-Dutch/onq/internal/engine"
+	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/exit"
-	"github.com/Lipford-Dutch/onq/internal/out"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
-	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -76,85 +76,77 @@ func runRerun(c *Context) int {
 		}
 		return exit.Invalid
 	}
-	meta := old.Rerun(from, all)
-	meta.Trigger = "manual"
-	err = engine.ValidateResume(wf, meta.FromStep, meta.Prior)
-	if check {
-		return printPlan(c, old.ID, wf, meta, err)
+	payload := old.Payload
+	if file != "" {
+		payload = body["payload"]
 	}
-	if err != nil {
-		fmt.Fprintln(c.Env.Stderr, engine.ForRun(err.Error(), old.ID))
+	plan := api.PlanFor(secrets.WithStore(context.Background(), sec), old, wf, from, all, payload)
+	plan.Meta.Trigger = "manual"
+	if check {
+		return printPlan(c, wf, plan)
+	}
+	if msg := plan.Refused(); msg != "" {
+		fmt.Fprintln(c.Env.Stderr, msg)
 		return exit.Invalid
 	}
-	if file != "" {
-		old.Payload = body["payload"]
-	} else if !c.JSON {
+	if plan.MaskedPayload && file == "" && !c.JSON {
 		fmt.Fprintf(c.Env.Stdout, "rerun of run %d with its stored payload; secret values in it were stored redacted and stay so\n", old.ID)
 	}
-	return c.fire(wf, old.Payload, sec, meta)
-}
-
-// planJSON is rerun --check --json.
-type planJSON struct {
-	RunID       int64    `json:"run_id"`
-	FromStep    string   `json:"from_step"`    // "" when every step runs
-	Reused      []string `json:"reused"`       // steps whose stored output is passed on
-	ReusedItems []int    `json:"reused_items"` // items of from_step (a for_each) not run again
-	Refused     string   `json:"refused"`      // why the rerun would not start; "" when it would
+	return c.fire(wf, payload, sec, plan.Meta)
 }
 
 // printPlan prints what a rerun would do and starts nothing: exit 0 when
-// it would start, 4 when it would be refused.
-func printPlan(c *Context, id int64, wf *workflow.Workflow, meta store.Meta, refused error) int {
-	plan := planJSON{RunID: id, FromStep: meta.FromStep, Reused: []string{}, ReusedItems: []int{}}
-	if refused != nil {
-		plan.Refused = engine.ForRun(refused.Error(), id)
-	}
-	for _, p := range meta.Prior {
-		if p.Name == meta.FromStep {
-			o, _ := p.Output.(map[string]any)
-			results, _ := o["results"].([]any)
-			for i, r := range results {
-				if r != nil {
-					plan.ReusedItems = append(plan.ReusedItems, i)
-				}
-			}
-			break
-		}
-		if p.Status != out.Skipped {
-			plan.Reused = append(plan.Reused, p.Name)
-		}
-	}
-	if meta.FromStep == "" {
-		plan.Reused = []string{}
-	}
+// it would start, 4 when it would be refused. A refused plan names only
+// what could still be reused, then the refusal.
+func printPlan(c *Context, wf *workflow.Workflow, plan *api.RerunPlan) int {
 	code := exit.OK
-	if refused != nil {
+	refused := plan.Refused()
+	if refused != "" {
 		code = exit.Invalid
 	}
 	if c.JSON {
-		c.writeJSON(plan)
+		c.writeJSON(struct {
+			*api.RerunPlan
+			Refused   string   `json:"refused"`
+			OnFailure []string `json:"on_failure"`
+		}{plan, refused, plan.OnFailure(false)})
 		return code
 	}
 	w := c.Env.Stdout
 	switch {
-	case meta.FromStep == "":
-		fmt.Fprintf(w, "rerun of run %d runs every step of %s\n", id, wf.Slug)
+	case plan.FromStep == "":
+		fmt.Fprintf(w, "rerun of run %d runs every step of %s\n", plan.RunID, wf.Slug)
 	default:
-		fmt.Fprintf(w, "rerun of run %d starts at step %s\n", id, meta.FromStep)
+		fmt.Fprintf(w, "rerun of run %d starts at step %s\n", plan.RunID, plan.FromStep)
 		if len(plan.Reused) > 0 {
-			fmt.Fprintf(w, "reuses the stored output of %s\n", strings.Join(plan.Reused, ", "))
+			fmt.Fprintf(w, "reuses the stored output of %s\n", andList(plan.Reused))
 		}
-		if len(plan.ReusedItems) > 0 {
+		switch {
+		case plan.AllItems:
+			fmt.Fprintf(w, "runs every item of %s: its list differs from run %d's\n", plan.FromStep, plan.RunID)
+		case len(plan.ReusedItems) == 1:
+			fmt.Fprintf(w, "keeps item %d of %s and runs the others\n", plan.ReusedItems[0], plan.FromStep)
+		case len(plan.ReusedItems) > 1:
 			idx := make([]string, len(plan.ReusedItems))
 			for i, n := range plan.ReusedItems {
 				idx[i] = strconv.Itoa(n)
 			}
-			fmt.Fprintf(w, "keeps items %s of %s and runs the others\n", strings.Join(idx, ", "), meta.FromStep)
+			fmt.Fprintf(w, "keeps items %s of %s and runs the others\n", andList(idx), plan.FromStep)
 		}
 	}
-	if refused != nil {
-		fmt.Fprintf(c.Env.Stderr, "onq: %s\n", plan.Refused)
+	for _, f := range plan.OnFailure(false) {
+		fmt.Fprintln(w, f)
+	}
+	if refused != "" {
+		fmt.Fprintf(c.Env.Stderr, "onq: %s\n", refused)
 	}
 	return code
+}
+
+// andList is "a", "a and b", "a, b and c".
+func andList(s []string) string {
+	if len(s) < 2 {
+		return strings.Join(s, "")
+	}
+	return strings.Join(s[:len(s)-1], ", ") + " and " + s[len(s)-1]
 }

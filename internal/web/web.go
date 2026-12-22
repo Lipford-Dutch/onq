@@ -15,6 +15,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/lockout"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
@@ -329,3 +330,11 @@ func (s *server) dataDir() string {
 func (s *server) clean(text string) string {
 	return strings.ToValidUTF8(s.Redactor.String(text), "�")
 }
+
+// line is clean text for one line, a name or a heading: control and
+// bidirectional characters are written as \uXXXX, never sent raw.
+func (s *server) line(text string) string { return out.Line(s.clean(text)) }
+
+// text is clean text of several lines, an error or a message: control and
+// bidirectional characters other than tab and line ends are escaped.
+func (s *server) text(text string) string { return out.Text(s.clean(text)) }

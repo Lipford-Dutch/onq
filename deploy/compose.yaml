@@ -9,10 +9,13 @@ services:
   onq:
     build:
       context: ..
-      # The default image has no shell and no programs, so `command` steps
-      # cannot run in it. Uncomment to build on a base that has them:
-      # args:
-      #   RUNTIME: alpine:3.22
+      args:
+        # What `onq version` and /healthz report:
+        #   ONQ_VERSION=0.x.y docker compose -f deploy/compose.yaml up -d --build
+        VERSION: ${ONQ_VERSION:-dev}
+        # The default image has no shell and no programs, so `command` steps
+        # cannot run in it. Uncomment to build on a base that has them:
+        # RUNTIME: alpine:3.22
     image: onq:local
     restart: unless-stopped
     # Longer than shutdown_grace (30s by default), so runs in progress can

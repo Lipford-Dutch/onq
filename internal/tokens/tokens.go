@@ -24,6 +24,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v4"
 
+	"github.com/Lipford-Dutch/onq/internal/fsutil"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
 )
@@ -557,7 +558,7 @@ func (s *Set) save(path string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return fsutil.Rename(tmp.Name(), path)
 }
 
 // Update reads tokens.yaml under an exclusive lock, applies change, and writes atomically.

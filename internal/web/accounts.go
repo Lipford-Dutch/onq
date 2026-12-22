@@ -55,7 +55,7 @@ func (s *server) profilePage(w http.ResponseWriter, r *http.Request, code int, p
 	id := s.who(r)
 	p := profilePage{base: s.base(w, r, "profile"), Role: string(id.role), Problem: problem}
 	if a, ok := s.accounts().Get(id.account); ok && id.account != "" {
-		p.HasAccount, p.Name, p.Display = true, s.clean(a.Name), s.clean(a.Display)
+		p.HasAccount, p.Name, p.Display = true, s.clean(a.Name), s.line(a.Display)
 	}
 	if d := r.URL.Query().Get("done"); d == "display" || d == "password" {
 		p.Done = d
@@ -95,12 +95,12 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	defer done()
 	addr, now := s.clientAddr(r), s.Now()
-	wait, finish := s.lockout.ReserveFor(addr, id.account, now)
+	wait, limit, finish := s.lockout.ReserveFor(addr, id.account, now)
 	if wait > 0 {
 		done()
 		secs := max(int(wait.Round(time.Second)/time.Second), 1)
 		w.Header().Set("Retry-After", fmt.Sprint(secs))
-		s.profilePage(w, r, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords from this address. Try again in %ds.", secs))
+		s.profilePage(w, r, http.StatusTooManyRequests, fmt.Sprintf("%s Try again in %ds.", tooManyWrong(limit, id.account), secs))
 		return
 	}
 	_, ok := s.accounts().Verify(id.account, r.PostFormValue("current"))
@@ -174,7 +174,7 @@ func (s *server) showUsers(w http.ResponseWriter, r *http.Request, code int, pro
 		}
 	}
 	for _, a := range set.List() {
-		p.Users = append(p.Users, userRow{Name: s.clean(a.Name), Display: s.clean(a.Display), Role: string(a.Role), Self: a.Name == id.account})
+		p.Users = append(p.Users, userRow{Name: s.clean(a.Name), Display: s.line(a.Display), Role: string(a.Role), Self: a.Name == id.account})
 	}
 	s.page(w, code, "users", p)
 }
@@ -234,7 +234,7 @@ func (s *server) removeUserForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.page(w, http.StatusOK, "user-remove", removePage{
-		base: s.base(w, r, "users"), Name: s.clean(a.Name), Display: s.clean(a.Display), Role: string(a.Role),
+		base: s.base(w, r, "users"), Name: s.clean(a.Name), Display: s.line(a.Display), Role: string(a.Role),
 		Self: a.Name == s.who(r).account,
 	})
 }

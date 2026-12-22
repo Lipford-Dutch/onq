@@ -298,8 +298,16 @@ The components are the maintainers' delivered set, in the middle part of
 - **Phones:** every page reads at 360px wide with no sideways page scroll.
   Tables scroll sideways inside their frame, except Workflows, whose rows
   stack; the run header and its re-run group stack. At 1280px no table is
-  wider than its frame. A browser test (`TestNarrowViewportNoOverflow`)
-  checks both widths.
+  wider than its frame. A word too long for its line (a 300-character
+  name or error) wraps anywhere in a heading, a name cell and a step's
+  error line; in the Workflows table a long name wraps without squeezing
+  the trigger, which stays on one line. A browser test
+  (`TestNarrowViewportNoOverflow`) checks both widths.
+- **Control characters:** the validator refuses control, bidirectional
+  and invisible characters in a workflow name, so a file that has them is
+  listed as invalid. Text that can still hold them, a run's error or output,
+  shows them as `\u001b`, never raw, keeping tabs and line ends; the CLI
+  does the same.
 
 ## 7. CLI output
 

@@ -606,7 +606,7 @@ func (s *server) workflowDeleteAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	name := ""
 	if wf, ok, err := s.findWorkflow(slug); err == nil && ok && wf.Workflow != nil {
-		name = s.clean(wf.Workflow.Name)
+		name = s.line(wf.Workflow.Name)
 	}
 	p := deletePage{
 		base: s.base(w, r, "workflows"),

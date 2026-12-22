@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/engine"
@@ -187,9 +188,14 @@ func (h *Handler) handlePutWorkflow(w http.ResponseWriter, r *http.Request, p to
 		}
 		expected = f.Hash
 	} else if ifMatch != "" && expected == "" {
-		expected = strings.Trim(ifMatch, "\"")
-		expected = strings.TrimPrefix(expected, "W/")
-		expected = strings.Trim(expected, "\"")
+		tags := etagList(ifMatch)
+		expected = tags[0]
+		if len(tags) > 1 {
+			// A list matches when any of its tags is the current one.
+			if f, err := h.opts.Files.Read(slug); err == nil && slices.Contains(tags, f.Hash) {
+				expected = f.Hash
+			}
+		}
 	}
 	f, err := h.opts.Files.Save(r.Context(), slug, body.Text, expected)
 	if err != nil {
@@ -375,8 +381,7 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 	}
 
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	idemScope := IdempotencyScope("run:"+slug, p)
-	idemFP := store.Fingerprint(idemScope, map[string]any{"payload": payload})
+	idemScope, idemFP := RunIdempotency(slug, p, payload)
 	claim, answered := h.claimIdempotency(w, r, idemScope, idemKey, idemFP, map[string]any{"workflow": slug}, body.Wait, body.WaitTimeoutMS)
 	if answered {
 		return
@@ -458,4 +463,25 @@ func writeFileError(w http.ResponseWriter, slug string, err error) {
 // exist, and in the same words for one the token may not see.
 func writeWorkflowNotFound(w http.ResponseWriter, slug string) {
 	writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Workflow not found", fmt.Sprintf("no workflow %q", slug), nil)
+}
+
+// etagList splits an If-Match value into its tags, without quotes. A weak
+// tag (W/"...") keeps its W/, so it never matches: If-Match compares
+// strongly (RFC 9110).
+func etagList(v string) []string {
+	var tags []string
+	for _, t := range strings.Split(v, ",") {
+		t = strings.TrimSpace(t)
+		weak := strings.HasPrefix(t, "W/")
+		if t = strings.Trim(strings.TrimPrefix(t, "W/"), "\""); t != "" {
+			if weak {
+				t = "W/" + t
+			}
+			tags = append(tags, t)
+		}
+	}
+	if len(tags) == 0 {
+		return []string{strings.TrimSpace(v)}
+	}
+	return tags
 }

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/fsutil"
 )
 
 func TestRenameRetriesSharingViolation(t *testing.T) {
@@ -20,7 +22,7 @@ func TestRenameRetriesSharingViolation(t *testing.T) {
 	// os.Create does not share deletion. Simulate an indexer releasing its handle.
 	defer held.Close()
 	time.AfterFunc(40*time.Millisecond, func() { held.Close() })
-	if err := rename(from, to); err != nil {
+	if err := fsutil.Rename(from, to); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(to)

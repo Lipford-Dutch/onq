@@ -1567,7 +1567,7 @@
         "schema": {
           "type": "string"
         },
-        "description": "Start at most one run for this key and request, for 24 hours. A retry with the same key and body gets the first answer (header Idempotency-Replayed: true), waiting on the run if wait is set; a different body gets 409. Keys belong to the token that sent them."
+        "description": "Start at most one run for this key and request, for 24 hours. A retry with the same key and body gets the first answer (header Idempotency-Replayed: true), waiting on the run if wait is set; a different body gets 409. Keys belong to the token that sent them, and the run_workflow and rerun MCP tools share them: one key over REST and MCP starts one run."
       },
       "IfMatch": {
         "name": "If-Match",
@@ -1576,7 +1576,7 @@
         "schema": {
           "type": "string"
         },
-        "description": "The ETag from GET (or the hash): save only if the file is still that version, else 412. `*` saves only if the workflow exists. expected_hash in the body does the same."
+        "description": "The ETag from GET (or the hash), or a comma-separated list of them: save only if the file is still that version (or one in the list), else 412. A weak tag (W/\"...\") never matches. `*` saves only if the workflow exists. expected_hash in the body does the same."
       }
     },
     "responses": {

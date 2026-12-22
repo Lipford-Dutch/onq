@@ -406,7 +406,105 @@ steps:
 	res := engine.Run(context.Background(), wf, nil, engine.Options{})
 	o, _ := res.Steps[0].Output.(map[string]any)
 	st, _ := o["statuses"].([]any)
-	if res.Status != out.Failed || len(st) != 4 || st[0] != "failed" || st[1] != "failed" || st[2] != "not reached" || st[3] != "not reached" {
+	// The item reported failed; the other failed too, or was cut off by it
+	// in its last try (cancelled), whichever ended first.
+	fi, _ := o["failed_index"].(int64)
+	other := st[1-fi]
+	if res.Status != out.Failed || len(st) != 4 || st[fi] != "failed" || (other != "failed" && other != "cancelled") || st[2] != "not reached" || st[3] != "not reached" {
 		t.Fatalf("output %#v", o)
+	}
+}
+
+// A resume whose for_each list differs from the failed run's (same length,
+// other items) runs every item: one item's result never stands for another.
+func TestForEachResumeWithOtherItemsRunsAll(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "fe.log")
+	wf := parse(t, `
+name: Charge
+on: {webhook: {path: /hooks/f}}
+steps:
+  - name: charge
+    for_each: ${trigger.body.items}
+    command: {argv: [sh, -c, 'echo $0 >> `+log+`; test $0 != c', "${item}"]}
+`, nil)
+	db, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	first := map[string]any{"body": map[string]any{"items": []any{"a", "b", "c"}}}
+	res := engine.Run(context.Background(), wf, first, engine.Options{Recorder: db.Recorder(secrets.NewRedactor(secrets.Map{}), store.Meta{})})
+	if res.Status != out.Failed {
+		t.Fatalf("first run %s", res.Status)
+	}
+	old, err := db.Get(res.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := old.Rerun("", false)
+	other := map[string]any{"body": map[string]any{"items": []any{"d", "e", "f"}}}
+	again := engine.Run(context.Background(), wf, other, engine.Options{FromStep: m.FromStep, Prior: m.Prior})
+	if again.Status != out.OK {
+		t.Fatalf("resume %s %s", again.Status, again.Error)
+	}
+	b, _ := os.ReadFile(log)
+	if got := strings.Join(strings.Fields(string(b)), ""); got != "abcdef" {
+		t.Fatalf("items run %q, want abc then def", got)
+	}
+}
+
+// In a parallel for_each, an item that never started (no attempt) is
+// "not reached", as in the sequential path, never "failed".
+func TestForEachParallelNotReached(t *testing.T) {
+	wf := parse(t, `
+name: Par
+on: {webhook: {path: /hooks/p}}
+steps:
+  - name: work
+    for_each: ["0", "1", "2", "3", "4"]
+    max_parallel: 2
+    retry: {attempts: 2, delay: 1ms}
+    command: {argv: [sh, -c, 'test $0 != 2', "${item}"]}
+`, nil)
+	for range 100 {
+		res := engine.Run(context.Background(), wf, nil, engine.Options{})
+		o, _ := res.Steps[0].Output.(map[string]any)
+		if res.Status != out.Failed || o == nil || o["failed_index"] != int64(2) {
+			t.Fatalf("%+v", res.Steps[0])
+		}
+		st, _ := o["statuses"].([]any)
+		tries, _ := o["attempts"].([]any)
+		for i, s := range st {
+			if tries[i] == int64(0) && s != "not reached" {
+				t.Fatalf("item %d never started but is %q: statuses %v, attempts %v", i, s, st, tries)
+			}
+		}
+	}
+}
+
+// In a parallel for_each, an item cut off when another item fails is
+// cancelled; only the item that failed is failed.
+func TestForEachParallelCutOffIsCancelled(t *testing.T) {
+	wf := parse(t, `
+name: Par
+on: {webhook: {path: /hooks/p}}
+steps:
+  - name: work
+    for_each: ["0", "1", "2", "3", "4"]
+    max_parallel: 2
+    command: {argv: [sh, -c, 'if [ $0 = 2 ]; then sleep 0.2; exit 1; fi; if [ $0 = 3 ]; then sleep 5; fi', "${item}"]}
+`, nil)
+	res := engine.Run(context.Background(), wf, nil, engine.Options{})
+	o, _ := res.Steps[0].Output.(map[string]any)
+	st, _ := o["statuses"].([]any)
+	if res.Status != out.Failed || o["failed_index"] != int64(2) || len(st) != 5 {
+		t.Fatalf("%+v", res.Steps[0])
+	}
+	want := []any{"ok", "ok", "failed", "cancelled", "not reached"}
+	for i := range want {
+		if st[i] != want[i] {
+			t.Fatalf("statuses %v, want %v", st, want)
+		}
 	}
 }

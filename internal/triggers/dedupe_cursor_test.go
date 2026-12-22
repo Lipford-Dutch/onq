@@ -60,6 +60,10 @@ steps:
 	if code2 != http.StatusAccepted || f2.ID != f1.ID || !f2.Duplicate {
 		t.Fatalf("duplicate delivery: code=%d fired=%+v (want run_id=%d duplicate=true)", code2, f2, f1.ID)
 	}
+	// The answer says what became of that run, not what it was when it fired.
+	if f2.Status != "ok" {
+		t.Fatalf("duplicate delivery after the run finished: status %q, want ok", f2.Status)
+	}
 	if rs := f.runs("dedupe"); len(rs) != 1 {
 		t.Fatalf("got %d runs after duplicate, want 1", len(rs))
 	}

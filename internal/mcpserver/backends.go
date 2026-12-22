@@ -145,7 +145,7 @@ func (s *ServedBackend) RunWorkflow(ctx context.Context, slug string, payload an
 		if l.Workflow == nil {
 			return RunResult{}, errors.New(strings.Join(l.Invalid, "\n"))
 		}
-		meta, err := rerun.meta(ctx, l.Workflow)
+		meta, err := rerun.meta(secrets.WithStore(ctx, s.service.Secrets()), l.Workflow, payload)
 		if err != nil {
 			return RunResult{}, err
 		}
@@ -168,11 +168,11 @@ type Rerun struct {
 
 // meta is what a run started through MCP records, planned as REST plans a
 // rerun (api.PlanRerun) when r is not nil.
-func (r *Rerun) meta(ctx context.Context, wf *workflow.Workflow) (store.Meta, error) {
+func (r *Rerun) meta(ctx context.Context, wf *workflow.Workflow, payload any) (store.Meta, error) {
 	var m store.Meta
 	if r != nil {
 		var err error
-		if m, err = api.PlanRerun(r.Old, wf, r.From, r.All); err != nil {
+		if m, err = api.PlanRerun(ctx, r.Old, wf, r.From, r.All, payload); err != nil {
 			return store.Meta{}, err
 		}
 	}
@@ -433,7 +433,7 @@ func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload an
 	if len(errs) > 0 {
 		return RunResult{}, &wfiles.InvalidError{Errors: errs}
 	}
-	meta, err := rerun.meta(ctx, wf)
+	meta, err := rerun.meta(secrets.WithStore(ctx, sec), wf, payload)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -445,7 +445,7 @@ func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload an
 	red := secrets.NewRedactor(sec)
 	rec := db.Recorder(red, meta)
 	defer notify.Wait(rctx)
-	res := engine.Run(rctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Secrets: sec, Recorder: rec, Clock: f.clock})
+	res := engine.Run(rctx, wf, payload, engine.Options{FromStep: meta.FromStep, Prior: meta.Prior, Rerun: meta.RerunOf != 0, Secrets: sec, Recorder: rec, Clock: f.clock})
 	if err := rec.Err(); err != nil {
 		return RunResult{}, err
 	}

@@ -59,7 +59,7 @@ func CheckReuse(from string, prior []StepResult) error {
 	if from == "" {
 		return nil
 	}
-	var bad []string
+	var bad, names []string
 	for _, p := range prior {
 		if p.Name == from {
 			// A failed for_each step keeps its finished items' results.
@@ -67,6 +67,7 @@ func CheckReuse(from string, prior []StepResult) error {
 			if _, ok := o["failed_index"]; ok && (p.Status == out.Failed || p.Status == out.Cancelled) {
 				if why := notWhole(o["results"]); why != "" {
 					bad = append(bad, strconv.Quote(p.Name)+" ("+why+")")
+					names = append(names, p.Name)
 				}
 			}
 			break
@@ -76,6 +77,7 @@ func CheckReuse(from string, prior []StepResult) error {
 		}
 		if why := notWhole(p.Output); why != "" {
 			bad = append(bad, strconv.Quote(p.Name)+" ("+why+")")
+			names = append(names, p.Name)
 		}
 	}
 	if len(bad) == 0 {
@@ -85,12 +87,44 @@ func CheckReuse(from string, prior []StepResult) error {
 	if len(bad) > 1 {
 		what = "the stored outputs of steps " + strings.Join(bad[:len(bad)-1], ", ") + " and " + bad[len(bad)-1] + " cannot be passed on"
 	}
-	return fmt.Errorf("cannot resume: %s; onq rerun <id> --all re-runs every step, and --from <step> re-runs from an earlier step", what)
+	return &ReuseError{Steps: names, msg: "cannot resume: " + what + "; " + cliAdvice}
 }
+
+// ReuseError is CheckReuse's refusal; Steps are the steps whose stored
+// output (or, for the step resumed from, finished items) cannot be passed on.
+type ReuseError struct {
+	Steps []string
+	msg   string
+}
+
+func (e *ReuseError) Error() string { return e.msg }
+
+// The way out of a refused resume, as the CLI words it and as REST and MCP
+// do.
+const (
+	cliAdvice     = "onq rerun <id> --all re-runs every step, and --from <step> re-runs from an earlier step"
+	apiAdvice     = "all: true re-runs every step, and from_step re-runs from an earlier step"
+	cliPayloadWay = "(`--payload <file>`)"
+	apiPayloadWay = "(`payload`)"
+)
 
 // ForRun puts the run's id into a resume refusal's advice.
 func ForRun(msg string, id int64) string {
 	return strings.ReplaceAll(msg, "onq rerun <id>", "onq rerun "+strconv.FormatInt(id, 10))
+}
+
+// ForWeb words a resume refusal's advice in the run page's terms: its
+// buttons and its payload editor, never a CLI flag.
+func ForWeb(msg string) string {
+	msg = strings.ReplaceAll(msg, cliAdvice, "Re-run all steps re-runs every step")
+	return strings.ReplaceAll(msg, cliPayloadWay, "(edit the trigger payload)")
+}
+
+// ForAPI words a resume refusal's advice in REST and MCP terms: all,
+// from_step and payload rather than the CLI's flags.
+func ForAPI(msg string) string {
+	msg = strings.ReplaceAll(msg, cliAdvice, apiAdvice)
+	return strings.ReplaceAll(msg, cliPayloadWay, apiPayloadWay)
 }
 
 // notWhole says why v was not kept whole, or "".

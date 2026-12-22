@@ -98,6 +98,12 @@ func Publish(ctx context.Context, sec secrets.Store, e Event) {
 	}
 	e.Workflow, e.FailedStep = red.String(e.Workflow), red.String(e.FailedStep)
 	e.Error = red.String(e.Error)
+	// UTC with Z, like the API.
+	e.Started = e.Started.UTC()
+	if e.Finished != nil {
+		f := e.Finished.UTC()
+		e.Finished = &f
+	}
 	if r := []rune(e.Error); len(r) > 512 {
 		e.Error = string(r[:512]) + "…"
 	}

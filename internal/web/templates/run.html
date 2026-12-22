@@ -46,9 +46,12 @@
         <form method="post" action="/runs/{{.Run.ID}}/rerun">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <div class="page-heading__actions">
-            {{- if and .FailedStep (not .ResumeRefused)}}
+            {{- if and .FailedStep (not .ResumeRefused) (not .MaskedResume)}}
             <button class="button button--primary" type="submit" name="from_step" value="{{.FailedStep}}">{{icon "rotate-cw"}}Re-run from {{.FailedStep}}</button>
+            {{- if not .MaskedAll}}
             <button class="button" type="submit" name="all" value="true">{{icon "rotate-cw"}}Re-run all steps</button>
+            {{- end}}
+            {{- else if .MaskedAll}}
             {{- else if .FailedStep}}
             <button class="button button--primary" type="submit" name="all" value="true">{{icon "rotate-cw"}}Re-run all steps</button>
             {{- else}}
@@ -56,7 +59,12 @@
             {{- end}}
           </div>
         </form>
-        <details class="rerun-payload">
+        {{- if .MaskedResume}}
+        <p class="hint">{{.MaskedResume}}</p>
+        {{- else if .MaskedAll}}
+        <p class="hint">{{.MaskedAll}}</p>
+        {{- end}}
+        <details class="rerun-payload"{{if and .MaskedAll (or .MaskedResume (not .FailedStep) .ResumeRefused)}} open{{end}}>
           <summary>{{icon "chevron-right"}}Edit trigger payload before re-running</summary>
           <form method="post" action="/runs/{{.Run.ID}}/rerun" class="rerun-payload__form">
             <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -73,10 +81,12 @@
         </details>
         {{- if and .FailedStep .ResumeRefused}}
         <p class="hint">Cannot re-run from {{.FailedStep}}: {{.ResumeRefused}}</p>
-        {{- else if .FailedStep}}
+        {{- else if and .FailedStep (not .MaskedResume)}}
         <p class="hint">Re-run from {{.FailedStep}} keeps the outputs of the steps before it.</p>
         {{- end}}
+        {{- if not (and .MaskedAll (or .MaskedResume (not .FailedStep) .ResumeRefused))}}
         <p class="hint">The buttons above re-run with the stored payload (secrets stay redacted).</p>
+        {{- end}}
       </div>
       {{- end}}
     </div>
