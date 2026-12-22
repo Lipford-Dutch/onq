@@ -747,17 +747,23 @@ place of its resume button.
 Nor does any rerun with the stored payload (a resume, `--all`, REST, MCP or
 the run page's buttons) hand a step a value the stored payload holds
 masked: a credential header or query value (`•••• (not stored)`) or a
-secret (`•••• ${secrets.<name>}`). A step whose input, once its expressions
-are resolved, holds one does not run; it fails with
-`step "send": its input uses a value the history did not keep
-(trigger.headers["x-api-key"]): re-run with a payload that has it
+secret (`•••• ${secrets.<name>}`). What counts is what a step's
+expressions read, not the text they give: a step whose `if`, `for_each`
+list or input depends on a masked value, however it transforms it
+(`base64.encode(...)`, `.upperAscii()`, `size(...)`, a comparison), does not
+run; it fails with `step "send": its input uses a value the history did
+not keep (trigger.headers["x-api-key"]): re-run with a payload that has it
 (`--payload <file>`)`. When the rerun can tell before it starts (the step
 reads only the payload and the outputs it reuses), it is refused up front
-as above, and nothing runs. A step that does not read the masked field runs
-as before, so a webhook with a signature header no step reads re-runs
-fine; a rerun given a new payload is not affected. The CLI's note
-"secret values in it were stored redacted" appears only when the stored
-payload really holds a masked value.
+and nothing runs: the CLI exits 4, REST answers `422`, MCP answers
+`VALIDATION_FAILED`, and the run page says so in place of the buttons that
+would be refused, leaving "Re-run with this payload". A step that does not
+read a masked value runs as before, so a webhook with a signature header no
+step reads re-runs fine, and a workflow or a body field that merely contains
+the mask text is not refused; a rerun given a new payload is not affected.
+An `on_failure` step that would read one is listed by `--check` as "would
+fail if a step fails". The CLI's note "secret values in it were stored
+redacted" appears only when the stored payload really holds a masked value.
 
 `onq rerun 42 --check` prints the plan and starts nothing: the step it
 starts at, the steps whose stored output it reuses, the `for_each` items it
