@@ -1576,7 +1576,7 @@
         "schema": {
           "type": "string"
         },
-        "description": "The ETag from GET (or the hash), or a comma-separated list of them: save only if the file is still that version (or one in the list), else 412. `*` saves only if the workflow exists. expected_hash in the body does the same."
+        "description": "The ETag from GET (or the hash), or a comma-separated list of them: save only if the file is still that version (or one in the list), else 412. A weak tag (W/\"...\") never matches. `*` saves only if the workflow exists. expected_hash in the body does the same."
       }
     },
     "responses": {

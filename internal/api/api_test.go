@@ -269,6 +269,14 @@ func TestWorkflowCRUDRunIdempotencyAndRedaction(t *testing.T) {
 	if putList.Code != http.StatusPreconditionFailed {
 		t.Fatalf("If-Match list of stale ETags: status=%d, want 412", putList.Code)
 	}
+	// A weak tag never matches, even the current one.
+	cur := env.do("GET", "/api/v1/workflows/echo", env.adminToken, "", nil).Header().Get("ETag")
+	putWeak := env.do("PUT", "/api/v1/workflows/echo", env.adminToken, `{"text":"name: Z\non:\n  webhook:\n    path: /hooks/echo\nsteps:\n  - name: s\n    stop: ok\n"}`, map[string]string{
+		"If-Match": "W/" + cur,
+	})
+	if putWeak.Code != http.StatusPreconditionFailed {
+		t.Fatalf("If-Match with a weak current ETag: status=%d, want 412", putWeak.Code)
+	}
 
 	// Skill.md has no secret values
 	skillRR := env.do("GET", "/api/v1/skill.md", env.readToken, "", nil)

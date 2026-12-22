@@ -465,13 +465,18 @@ func writeWorkflowNotFound(w http.ResponseWriter, slug string) {
 	writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Workflow not found", fmt.Sprintf("no workflow %q", slug), nil)
 }
 
-// etagList splits an If-Match value into its tags, without quotes or W/.
+// etagList splits an If-Match value into its tags, without quotes. A weak
+// tag (W/"...") keeps its W/, so it never matches: If-Match compares
+// strongly (RFC 9110).
 func etagList(v string) []string {
 	var tags []string
 	for _, t := range strings.Split(v, ",") {
 		t = strings.TrimSpace(t)
-		t = strings.TrimPrefix(t, "W/")
-		if t = strings.Trim(t, "\""); t != "" {
+		weak := strings.HasPrefix(t, "W/")
+		if t = strings.Trim(strings.TrimPrefix(t, "W/"), "\""); t != "" {
+			if weak {
+				t = "W/" + t
+			}
 			tags = append(tags, t)
 		}
 	}
