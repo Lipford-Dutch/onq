@@ -202,7 +202,7 @@ would otherwise be lost. Setting `overlap` always wins.
 | `overlap` | What happens to the new firing |
 |---|---|
 | `skip` | A schedule's or a webhook's firing is stored as a `skipped` run, with the reason as its error. While one run goes, at most `max_queue` webhook firings are stored as `skipped`; past that a webhook is answered `429` with nothing stored. A poll's item is not fired and not marked seen: `skip` on a poll means "try this item again next time", not "drop it". |
-| `queue` | It waits, stored as `running`, and starts when the runs before it have ended, in the order they fired. At most `max_queue` (default 100) wait per workflow. Past that, a schedule's firing is stored as `skipped`, a webhook is answered `429` with nothing stored, and a poll's item is offered again next time. |
+| `queue` | It waits, stored as `queued`, and starts when the runs before it have ended, in the order they fired. At most `max_queue` (default 100) wait per workflow. Past that, a schedule's firing is stored as `skipped`, a webhook is answered `429` with nothing stored, and a poll's item is offered again next time. |
 | `allow` | It starts at once, beside the other. At most `max_runs` plus `max_queue` runs of one workflow go or wait this way; past that a webhook is answered `429` with nothing stored, a schedule's firing is stored as `skipped`, and a poll's item is offered again next time. |
 
 A schedule does not replay times it missed while OnQ was stopped. With
