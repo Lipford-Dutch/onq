@@ -190,7 +190,12 @@ func TestProcessStart(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if got := processStart(cmd.Process.Pid); got != "" {
+	// Windows keeps an ended process's times readable while anything still
+	// holds a handle to it, so there only processGone is asked.
+	if got := processStart(cmd.Process.Pid); got != "" && runtime.GOOS != "windows" {
 		t.Errorf("a process that is gone started at %q", got)
+	}
+	if !processGone(cmd.Process.Pid, own) {
+		t.Errorf("process %d has ended and is not told gone", cmd.Process.Pid)
 	}
 }
