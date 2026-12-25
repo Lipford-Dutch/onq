@@ -3,10 +3,13 @@ package triggers
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -115,14 +118,56 @@ func TestQueuedRunAcrossRestart(t *testing.T) {
 		f.restart()
 		f.checkQueuedRun(out.Cancelled, "cancelled by token:ci")
 	})
-	t.Run("kill", func(t *testing.T) {
-		resetGate()
-		f := newFixture(t, nil)
-		f.db.Close()
-		killWithQueuedRun(t, f.dir)
-		f.restart()
-		f.checkQueuedRun(out.Failed, "onq stopped before the run finished")
-	})
+	// After a hard stop only the next start can say what happened, and the old
+	// server's process id may be another program's by then, or the new server's.
+	for _, c := range []struct {
+		name string
+		pid  int // who has the old server's id now; 0: nobody
+	}{
+		{"kill", 0},
+		{"kill, id now another program's", os.Getppid()},
+		{"kill, id now the new server's", os.Getpid()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			switch runtime.GOOS {
+			case "linux", "darwin", "windows":
+			default:
+				if c.pid == os.Getppid() {
+					t.Skip("no process start times on " + runtime.GOOS)
+				}
+			}
+			resetGate()
+			f := newFixture(t, nil)
+			f.db.Close()
+			killWithQueuedRun(t, f.dir)
+			if c.pid != 0 {
+				reuseID(t, f.dir, c.pid)
+			}
+			f.restart()
+			busy, err := f.db.Get(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(busy.Error, "onq stopped before the run finished (") {
+				t.Errorf("the busy run's error %q", busy.Error)
+			}
+			f.checkQueuedRun(out.Failed, "onq stopped before the run started (")
+		})
+	}
+}
+
+// reuseID makes pid the process id of every run in dir's history, as if the
+// system had since given the id of the process that stored them to pid.
+func reuseID(t *testing.T, dir string, pid int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(dir, store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE runs SET pid = ?`, pid); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // killWithQueuedRun starts a copy of this test binary that holds one run busy

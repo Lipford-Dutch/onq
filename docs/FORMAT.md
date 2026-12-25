@@ -788,11 +788,22 @@ original payload held a secret's value, the rerun's holds
 `•••• ${secrets.<name>}`. It reads the workflow file as it is now.
 
 A run whose `onq` process ended before the run did (killed, or the machine
-went down) is marked `failed` the next time anything opens the history, with
-an error naming the process. The rule: each run stores the id of the
-process running it, and a run still `running` whose process no longer
-exists is failed. If the system has since given that id to another process,
-the run stays `running` until that process ends.
+went down) is marked `failed` the next time anything opens the history. The
+error names the process and says how far the run got: `onq stopped before the
+run finished`, or `onq stopped before the run started` for one that was still
+`queued`. Nothing is started again: no step, no retry and no `on_failure`
+steps.
+
+The rule: each run stores the id of the process running it and when that
+process started, and a run still `running` or `queued` whose process no
+longer exists is failed. An id the system has since given to another program
+does not count, because that program started at another time. On systems other
+than Linux, macOS and Windows, and for runs stored by OnQ 0.4.0 or earlier,
+the id alone decides: if another program has it, the run stays as it is until
+that program ends. The same goes for a run of another container that shares
+the data folder, since its process ids mean nothing outside it, unless the
+machine has rebooted since. A run left under the id a new `onq serve` gets (always 1 in
+a container) is failed when that `serve` starts.
 
 Every run is kept until you delete it. `onq runs prune` deletes runs, with
 their steps:
@@ -849,7 +860,9 @@ onq serve [--listen <addr>] [--stop-on-stdin-eof]   default: listen in config.ya
 - On SIGINT or SIGTERM it stops the triggers and takes no more webhooks,
   lets running steps finish for up to `shutdown_grace`, then stops them
   (those runs are `failed`), and exits 0. Firings still waiting in a queue
-  are `failed` too. A second signal exits at once. Open event streams
+  are `failed` too. A second signal exits at once. After that, or a kill or a
+  crash, the runs left behind are marked `failed` at the next start and not
+  run again (see [Run history](#run-history)). Open event streams
   (`GET /api/v1/events`) end at once, and an API call waiting on a run is
   answered at once with its run id and `"completed": false`. A webhook on a
   connection that is already open gets `503` with `Retry-After`; a new
