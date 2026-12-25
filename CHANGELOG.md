@@ -11,8 +11,9 @@ Fixed:
   are marked `failed` at the next start even when another program has since
   been given the old process id. They used to stay `running` and `queued`
   for as long as that program lived. Each run now stores when its process
-  started, beside the process id. Runs stored by an older version are still
-  judged by the id alone.
+  started, beside the process id. Runs stored by an older version, or
+  by another container that shares the data folder, are still judged by the
+  id alone.
 - A run that was still queued at a hard stop now says `onq stopped before the
   run started`, not `before the run finished`.
 

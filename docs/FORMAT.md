@@ -800,7 +800,9 @@ longer exists is failed. An id the system has since given to another program
 does not count, because that program started at another time. On systems other
 than Linux, macOS and Windows, and for runs stored by OnQ 0.4.0 or earlier,
 the id alone decides: if another program has it, the run stays as it is until
-that program ends. A run left under the id a new `onq serve` gets (always 1 in
+that program ends. The same goes for a run of another container that shares
+the data folder, since its process ids mean nothing outside it, unless the
+machine has rebooted since. A run left under the id a new `onq serve` gets (always 1 in
 a container) is failed when that `serve` starts.
 
 Every run is kept until you delete it. `onq runs prune` deletes runs, with

@@ -193,17 +193,36 @@ func (d *DB) reap(now time.Time) error {
 
 // processGone reports whether the process that had this id and start time
 // has ended. The id may be another program's by now, which the start time
-// tells. When either start time is unknown (a run stored by an older onq, or
-// a system that does not say) the id alone decides.
+// tells. The id alone decides when either start time is unknown (a run stored
+// by an older onq, or a system that does not say) or when the run belongs to
+// another pid namespace of this boot: its container may still be going, and
+// here its id means another process.
 func processGone(pid int, start string) bool {
 	if !processAlive(pid) {
 		return true
 	}
-	if start == "" {
+	if start == "" || ownStart() == "" {
+		return false
+	}
+	boot, ns := startScope(start)
+	ownBoot, ownNS := startScope(ownStart())
+	if boot != ownBoot {
+		return true
+	}
+	if ns != ownNS {
 		return false
 	}
 	now := processStart(pid)
 	return now != "" && now != start
+}
+
+// startScope gives the boot and the pid namespace a start time from
+// processStart counts in; both are "" on systems whose start times have none.
+func startScope(start string) (boot, ns string) {
+	if p := strings.Split(start, "/"); len(p) == 3 {
+		return p[0], p[1]
+	}
+	return "", ""
 }
 
 // ownStart is this process's start time, stored with each run it owns.
