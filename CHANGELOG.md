@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
-## Unreleased
+## 0.4.1 (2026-12-24)
 
 Fixed:
 

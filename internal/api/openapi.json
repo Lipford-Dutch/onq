@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "OnQ API",
-    "version": "0.4.0",
+    "version": "0.4.1",
     "description": "OnQ's REST API. Every operation but this document needs `Authorization: Bearer <token>`; `x-onq-scope` names the least scope it needs (read < run < edit < admin). A token may be limited to some workflows (see Token.workflows). Errors are RFC 9457 problems."
   },
   "servers": [

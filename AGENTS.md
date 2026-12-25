@@ -99,7 +99,10 @@ remote settings out of the sidecar's environment. Reports:
 above, on top of everything unreleased since v0.3.0. The desktop release
 workflow stamps and checks the version, signs and notarizes; a dispatch from
 `main` with no tag is a signed dry run that publishes nothing.
-Last touched 2026-12-21.
+**v0.4.1** (tagged 2026-12-24) fails the runs a hard-stopped server left
+behind even when its process id has been given to another program, and says
+a queued one had not started.
+Last touched 2026-12-24.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
 
