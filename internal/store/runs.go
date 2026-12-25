@@ -193,9 +193,9 @@ func (r *Recorder) insert(workflow, status string, started, finished time.Time, 
 	if r.meta.RerunOf != 0 {
 		rerun = r.meta.RerunOf
 	}
-	res, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, rerun_of, pid, fired_by, workflow_hash, workflow_yaml)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		workflow, r.meta.Trigger, status, formatTime(started), end, r.encode(payload), r.text(reason), rerun, os.Getpid(), r.meta.FiredBy,
+	res, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, rerun_of, pid, pid_start, fired_by, workflow_hash, workflow_yaml)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		workflow, r.meta.Trigger, status, formatTime(started), end, r.encode(payload), r.text(reason), rerun, os.Getpid(), ownStart(), r.meta.FiredBy,
 		r.meta.WorkflowHash, r.snapshotYAML(r.meta.WorkflowYAML))
 	if err != nil {
 		return 0, fmt.Errorf("history: %v", err)
@@ -240,9 +240,9 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 	if r.meta.RerunOf != 0 {
 		rerun = r.meta.RerunOf
 	}
-	resID, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, payload, rerun_of, pid, fired_by, workflow_hash, workflow_yaml)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		res.Workflow, r.meta.Trigger, out.Running, formatTime(res.Started), r.encode(res.Payload), rerun, os.Getpid(), r.meta.FiredBy,
+	resID, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, payload, rerun_of, pid, pid_start, fired_by, workflow_hash, workflow_yaml)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		res.Workflow, r.meta.Trigger, out.Running, formatTime(res.Started), r.encode(res.Payload), rerun, os.Getpid(), ownStart(), r.meta.FiredBy,
 		wfHash, r.snapshotYAML(wfYAML))
 	if err != nil {
 		r.err = fmt.Errorf("history: %v", err)

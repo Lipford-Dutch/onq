@@ -3,6 +3,19 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
+## Unreleased
+
+Fixed:
+
+- After a hard stop (a kill, a crash, a power cut), the runs OnQ left behind
+  are marked `failed` at the next start even when another program has since
+  been given the old process id. They used to stay `running` and `queued`
+  for as long as that program lived. Each run now stores when its process
+  started, beside the process id. Runs stored by an older version are still
+  judged by the id alone.
+- A run that was still queued at a hard stop now says `onq stopped before the
+  run started`, not `before the run finished`.
+
 ## 0.4.0 (2026-12-21)
 
 Security:

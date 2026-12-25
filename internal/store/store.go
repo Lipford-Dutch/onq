@@ -14,7 +14,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/out"
 
 	_ "modernc.org/sqlite" // the pure-Go driver, registered as "sqlite"
 )
@@ -179,16 +182,32 @@ func (d *DB) migrate() error {
 }
 
 // reap marks failed each run still running whose process is gone. The rule:
-// every run records the process id of the onq that runs it, and a run whose
-// process no longer exists on this machine cannot finish.
+// every run records the id and the start time of the onq process that runs
+// it, and a run whose process no longer exists on this machine cannot finish.
 func (d *DB) reap(now time.Time) error {
 	return d.failRunning(now,
-		func(pid int) bool { return pid != os.Getpid() && !processAlive(pid) },
-		func(pid int) string {
-			return fmt.Sprintf("onq stopped before the run finished (process %d is gone)", pid)
-		},
+		func(pid int, start string) bool { return pid != os.Getpid() && processGone(pid, start) },
+		func(pid int) string { return fmt.Sprintf("process %d is gone", pid) },
 	)
 }
+
+// processGone reports whether the process that had this id and start time
+// has ended. The id may be another program's by now, which the start time
+// tells. When either start time is unknown (a run stored by an older onq, or
+// a system that does not say) the id alone decides.
+func processGone(pid int, start string) bool {
+	if !processAlive(pid) {
+		return true
+	}
+	if start == "" {
+		return false
+	}
+	now := processStart(pid)
+	return now != "" && now != start
+}
+
+// ownStart is this process's start time, stored with each run it owns.
+var ownStart = sync.OnceValue(func() string { return processStart(os.Getpid()) })
 
 // ReapOwn marks failed each run still running under this process's own id.
 // serve calls it before it starts any run: such a run was left by an earlier
@@ -196,43 +215,50 @@ func (d *DB) reap(now time.Time) error {
 // onq is always process 1.
 func (d *DB) ReapOwn() error {
 	return d.failRunning(time.Now(),
-		func(pid int) bool { return pid == os.Getpid() },
-		func(int) string { return "onq stopped before the run finished (earlier instance)" },
+		func(pid int, _ string) bool { return pid == os.Getpid() },
+		func(int) string { return "earlier instance" },
 	)
 }
 
-// failRunning marks failed each running or queued run whose process id gone accepts.
-func (d *DB) failRunning(now time.Time, gone func(pid int) bool, reason func(pid int) string) error {
-	rows, err := d.db.Query(`SELECT id, pid FROM runs WHERE status IN ('running', 'queued')`)
+// failRunning marks failed each running or queued run whose process gone
+// accepts. The error says how far the run got, with detail in parentheses.
+func (d *DB) failRunning(now time.Time, gone func(pid int, start string) bool, detail func(pid int) string) error {
+	rows, err := d.db.Query(`SELECT id, status, pid, pid_start FROM runs WHERE status IN ('running', 'queued')`)
 	if err != nil {
 		return err
 	}
-	var dead []int64
-	var pids []int
+	type deadRun struct {
+		id  int64
+		msg string
+	}
+	var dead []deadRun
 	for rows.Next() {
 		var id int64
+		var status, start string
 		var pid int
-		if err := rows.Scan(&id, &pid); err != nil {
+		if err := rows.Scan(&id, &status, &pid, &start); err != nil {
 			rows.Close()
 			return err
 		}
-		if gone(pid) {
-			dead = append(dead, id)
-			pids = append(pids, pid)
+		if gone(pid, start) {
+			got := "finished"
+			if status == out.Queued {
+				got = "started"
+			}
+			dead = append(dead, deadRun{id, fmt.Sprintf("onq stopped before the run %s (%s)", got, detail(pid))})
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for i, id := range dead {
-		msg := reason(pids[i])
+	for _, r := range dead {
 		if _, err := d.db.Exec(`UPDATE runs SET status = 'failed', finished = ?, error = ? WHERE id = ? AND status IN ('running', 'queued')`,
-			formatTime(now), msg, id); err != nil {
+			formatTime(now), r.msg, r.id); err != nil {
 			return err
 		}
 		if _, err := d.db.Exec(`UPDATE step_results SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'`,
-			msg, id); err != nil {
+			r.msg, r.id); err != nil {
 			return err
 		}
 	}
