@@ -1320,6 +1320,13 @@ func TestR1RemoteLogsOver500Events(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, limit := range []int{20, 501, 550} {
+		events, older, err := fetchNewestLocalEvents(db, "alpha", limit)
+		if err != nil || older != (limit < 550) || len(events) != limit ||
+			events[0].Seq != int64(551-limit) || events[limit-1].Seq != 550 {
+			t.Errorf("local tail %d: got %d events, older=%v, err=%v", limit, len(events), older, err)
+		}
+	}
 	db.Close()
 
 	baseURL, tok, stop := startTestAPIServer(t, dataDir, secrets.Map{}, nil, nil)

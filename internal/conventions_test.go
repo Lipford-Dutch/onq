@@ -9,7 +9,7 @@ import (
 
 // Keep existing batch names grandfathered, but group new tests by behavior.
 func TestBehaviorNamedTestFiles(t *testing.T) {
-	batch := regexp.MustCompile(`(review|round|p0|polish)[0-9]*_test\.go$`)
+	batch := regexp.MustCompile(`(^|_)(review|round|p0|polish)[0-9]*_test\.go$`)
 	for _, root := range []string{".", "../cmd"} {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !batch.MatchString(d.Name()) {
