@@ -8,6 +8,7 @@ on:
       - "docs/**"
       - "mkdocs.yml"
       - "CHANGELOG.md"
+      - "README.md"
       - "LICENSE"
       - "examples/**"
       - ".github/workflows/docs.yml"
