@@ -20,6 +20,10 @@ func DecodeJSON(r io.Reader) (any, error) {
 	if dec.More() {
 		return nil, fmt.Errorf("more than one JSON value")
 	}
+	// More is false before a stray ] or } too; only the end may follow.
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("after the JSON value: %v", err)
+	}
 	return normalize(v), nil
 }
 

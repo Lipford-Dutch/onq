@@ -316,19 +316,19 @@ func (h *Handler) decodeBody(r *http.Request, dst any) error {
 	return json.Unmarshal(b, dst)
 }
 
-func parseLimit(r *http.Request, def, maxVal int) int {
+// parseLimit reads ?limit=: def without one, and at most maxVal. It answers
+// 400 and returns false when limit is not a positive number.
+func parseLimit(w http.ResponseWriter, r *http.Request, def, maxVal int) (int, bool) {
 	raw := r.URL.Query().Get("limit")
 	if raw == "" {
-		return def
+		return def, true
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 {
-		return def
+	if err != nil || n < 1 {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid limit", fmt.Sprintf("limit %q must be a number from 1 to %d", raw, maxVal), nil)
+		return 0, false
 	}
-	if n > maxVal {
-		return maxVal
-	}
-	return n
+	return min(n, maxVal), true
 }
 
 func parseCursorInt64(raw string) (int64, error) {

@@ -36,6 +36,14 @@ Fixed:
 - `cancel --json` with no server answers with an error object.
 - `logs --follow` stops with the reason when the run history cannot be read
   any more.
+- A token's expiry is read whole: `1.5d` or `7xd` is refused instead of
+  taken as 1 or 7 days, and so is a number of days too large to count, which
+  made a token that had already expired. This holds for `onq tokens create`
+  and for the Tokens page.
+- `GET /api/v1/runs` and `/api/v1/events` answer 400 to a `limit` that is not
+  a positive number, not the default page.
+- JSON with a stray closing brace or bracket after it is refused, in a
+  payload, a webhook's body, an HTTP response and an agent's answer.
 
 ## 0.4.1 (2026-12-24)
 

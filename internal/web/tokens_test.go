@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -176,4 +177,16 @@ func extractCSRF(t *testing.T, html string) string {
 		t.Fatalf("unterminated csrf value")
 	}
 	return rest[:j]
+}
+
+func TestTokenExpiryInput(t *testing.T) {
+	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	if got, err := parseExpiryInput("30d", now); err != nil || !got.Equal(now.AddDate(0, 0, 30)) {
+		t.Errorf("30d: %v, %v", got, err)
+	}
+	for _, raw := range []string{"1.5d", "7xd", "1h30d", "200000d", "0d", "-1d", "d", "soon"} {
+		if got, err := parseExpiryInput(raw, now); err == nil {
+			t.Errorf("%s is taken as %v", raw, got)
+		}
+	}
 }
