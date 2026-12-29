@@ -160,17 +160,7 @@ steps:
 
 	// pull & push
 	localCopy := filepath.Join(t.TempDir(), "pulled.yaml")
-	// A remote secret alone cannot satisfy local validation.
-	localEnv := map[string]string{"XDG_CONFIG_HOME": cfgHome, "MY_ONQ_TOK": adminPlain, "ONQ_DATA": t.TempDir()}
-	pull := []string{"--profile", "prod", "pull", "rhello", "--out", localCopy, "--json"}
-	code, _, errStr = runEnv(t, localEnv, pull...)
-	var problem cliErrorJSON
-	if code != exit.Invalid || json.Unmarshal([]byte(errStr), &problem) != nil ||
-		problem.Code != "VALIDATION_FAILED" || !strings.Contains(problem.Detail, "secret \"my_secret\" is not defined") {
-		t.Fatalf("missing local secret: code=%d err=%s", code, errStr)
-	}
-	localEnv["ONQ_SECRET_MY_SECRET"] = "local-test-value"
-	if code, _, errStr = runEnv(t, localEnv, pull...); code != exit.OK {
+	if code, _, errStr = runCLI("--profile", "prod", "pull", "rhello", "--out", localCopy); code != exit.OK {
 		t.Fatalf("remote pull: code=%d err=%s", code, errStr)
 	}
 	if code, _, errStr = runCLI("--profile", "prod", "push", localCopy, "--slug", "rhello-copy"); code != exit.OK {

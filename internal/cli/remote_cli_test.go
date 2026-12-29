@@ -650,21 +650,26 @@ steps:
 	}
 }
 
+func pullServer(t *testing.T, text string) (string, map[string]string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"slug": "hello", "text": text})
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	return dir, map[string]string{"ONQ_DATA": dir, "ONQ_URL": srv.URL}
+}
+
 func TestPullValidatesBeforeWriting(t *testing.T) {
 	for _, tc := range []struct{ name, text, problem string }{
 		{"malformed", "name: [broken\n", "not valid YAML"},
 		{"unknown field", "unexpected: true\n" + string(sampleWorkflow), "unknown key"},
-		{"unknown agent", "name: W\non:\n  webhook:\n    path: /hooks/w\nsteps:\n  - name: ask\n    agent:\n      use: helper\n      prompt: hi\n", "is not in config.yaml"},
+		{"bad step with missing secret", "name: W\non:\n  webhook: {path: /hooks/w, secret: missing}\nsteps: []\n", "at least one step"},
 		{"valid", string(sampleWorkflow), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]string{"slug": "hello", "text": tc.text})
-			}))
-			defer srv.Close()
-			dir := t.TempDir()
-			env := map[string]string{"ONQ_DATA": dir, "ONQ_URL": srv.URL}
+			dir, env := pullServer(t, tc.text)
 			for _, dest := range []string{"default", "out", "force"} {
 				t.Run(dest, func(t *testing.T) {
 					path := filepath.Join(dir, "workflows", "hello.yaml")
@@ -706,6 +711,105 @@ func TestPullValidatesBeforeWriting(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestPullWarnsAboutLocalReferences(t *testing.T) {
+	const src = `name: Remote
+on:
+  webhook:
+    path: /hooks/hello
+    secret: hook_key
+steps:
+  - name: ask
+    agent:
+      use: helper
+      prompt: "${secrets.message}"
+on_failure:
+  - name: alert
+    mcp:
+      server: alerts
+      tool: send
+`
+	dir, env := pullServer(t, src)
+	path := filepath.Join(dir, "copy.yaml")
+	code, stdout, stderr := runEnv(t, env, "pull", "hello", "--out", path, "--json")
+	if code != exit.OK || !json.Valid([]byte(stdout)) {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	for _, want := range []string{"warning", "hook_key", "message", "helper", "alerts"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("missing %q in %q", want, stderr)
+		}
+	}
+	got, err := os.ReadFile(path)
+	sc, ok := readSidecar(path)
+	if err != nil || string(got) != src || !ok || sc.Hash != sha256Hex(got) {
+		t.Errorf("workflow or sidecar missing or changed: %v, %+v", err, sc)
+	}
+	// Local validation still requires those references.
+	if code, _, _ := runEnv(t, nil, "--data", dir, "validate", path); code != exit.Invalid {
+		t.Errorf("validate exit %d, want 4", code)
+	}
+
+	env["ONQ_SECRET_HOOK_KEY"] = "local-hook-value"
+	env["ONQ_SECRET_MESSAGE"] = "local-message-value"
+	cfg := "agents:\n  helper:\n    command: [helper]\nmcp_servers:\n  alerts:\n    command: [alerts]\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runEnv(t, env, "pull", "hello"); code != exit.OK || stderr != "" {
+		t.Errorf("configured pull: exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestPullRejectsUnsafeSlugBeforeRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	env := map[string]string{"ONQ_DATA": t.TempDir(), "ONQ_URL": srv.URL}
+	for _, slug := range []string{"../outside", "dir/work", `dir\work`, "..", "a..b"} {
+		if code, _, stderr := runEnv(t, env, "pull", slug); code != exit.Usage || !strings.Contains(stderr, "slug") {
+			t.Errorf("pull %q: exit %d, stderr %q", slug, code, stderr)
+		}
+	}
+}
+
+func TestPullWriteFailureLeavesBothFilesAlone(t *testing.T) {
+	for _, blocked := range []string{"workflow", "sidecar"} {
+		for _, exists := range []bool{false, true} {
+			t.Run(blocked+"/existing="+strconv.FormatBool(exists), func(t *testing.T) {
+				dir, env := pullServer(t, string(sampleWorkflow))
+				path := filepath.Join(dir, "hello.yaml")
+				bad, other := path, sidecarPath(path)
+				if blocked == "sidecar" {
+					bad, other = other, bad
+				}
+				if err := os.Mkdir(bad, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				wantFiles := 1
+				if exists {
+					wantFiles++
+					if err := os.WriteFile(other, []byte("original"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if code, _, stderr := runEnv(t, env, "pull", "hello", "--out", path, "--force"); code != exit.Error {
+					t.Errorf("exit %d, stderr %q", code, stderr)
+				}
+				got, err := os.ReadFile(other)
+				if exists && (err != nil || string(got) != "original") || !exists && !os.IsNotExist(err) {
+					t.Errorf("changed %s: %q, %v", other, got, err)
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil || len(entries) != wantFiles {
+					t.Errorf("unexpected files: %v, %v", entries, err)
+				}
+			})
+		}
 	}
 }
 
