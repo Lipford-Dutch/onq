@@ -18,16 +18,15 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"text/tabwriter"
 	"time"
 
 	yaml "go.yaml.in/yaml/v4"
 
-	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -60,43 +59,6 @@ func (c *Context) profileConfigPath() string {
 		return ""
 	}
 	return filepath.Join(home, ".config", "onq", "config.yaml")
-}
-
-func (c *Context) loadProfile(name string) (cliProfile, error) {
-	p := c.profileConfigPath()
-	if p == "" {
-		return cliProfile{}, errors.New("cannot determine config directory for --profile")
-	}
-	fh, err := os.Open(p)
-	if err != nil {
-		return cliProfile{}, fmt.Errorf("profile config %s: %v", p, err)
-	}
-	defer fh.Close()
-	fi, err := fh.Stat()
-	if err != nil {
-		return cliProfile{}, err
-	}
-	b, err := io.ReadAll(fh)
-	if err != nil {
-		return cliProfile{}, err
-	}
-	var cfg cliConfig
-	if err := yaml.Unmarshal(b, &cfg); err != nil {
-		return cliProfile{}, fmt.Errorf("profile config %s: %v", p, err)
-	}
-	if name == "" {
-		name = cfg.DefaultProfile
-	}
-	prof, ok := cfg.Profiles[name]
-	if !ok {
-		return cliProfile{}, fmt.Errorf("profile %q not found in %s", name, p)
-	}
-	if prof.Token != "" {
-		if err := secrets.CheckAccess(fh, fi); err != nil {
-			return cliProfile{}, err
-		}
-	}
-	return prof, nil
 }
 
 // checkTargetConflict refuses --data combined with --url or --profile.
@@ -204,14 +166,17 @@ func redactErrURL(err error, rawURL string) string {
 	return msg
 }
 
-func (c *Context) loadDefaultProfile() (cliProfile, bool, error) {
+func (c *Context) loadProfile(name string) (cliProfile, bool, error) {
 	p := c.profileConfigPath()
 	if p == "" {
+		if name != "" {
+			return cliProfile{}, false, errors.New("cannot determine config directory for --profile")
+		}
 		return cliProfile{}, false, nil
 	}
 	fh, err := os.Open(p)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if name == "" && errors.Is(err, os.ErrNotExist) {
 			return cliProfile{}, false, nil
 		}
 		return cliProfile{}, false, fmt.Errorf("profile config %s: %v", p, err)
@@ -229,13 +194,17 @@ func (c *Context) loadDefaultProfile() (cliProfile, bool, error) {
 	if err := yaml.Unmarshal(b, &cfg); err != nil {
 		return cliProfile{}, false, fmt.Errorf("profile config %s: %v", p, err)
 	}
-	name := strings.TrimSpace(cfg.DefaultProfile)
+	label := "profile"
 	if name == "" {
-		return cliProfile{}, false, nil
+		label = "default_profile"
+		name = strings.TrimSpace(cfg.DefaultProfile)
+		if name == "" {
+			return cliProfile{}, false, nil
+		}
 	}
 	prof, ok := cfg.Profiles[name]
 	if !ok {
-		return cliProfile{}, false, fmt.Errorf("default_profile %q not found in %s", name, p)
+		return cliProfile{}, false, fmt.Errorf("%s %q not found in %s", label, name, p)
 	}
 	if prof.Token != "" {
 		if err := secrets.CheckAccess(fh, fi); err != nil {
@@ -262,7 +231,7 @@ func (c *Context) remoteClient() (*remoteClient, bool, int) {
 	var inlineToken string
 
 	if c.ProfileFlag != "" {
-		prof, err := c.loadProfile(c.ProfileFlag)
+		prof, _, err := c.loadProfile(c.ProfileFlag)
 		if err != nil {
 			c.writeCLIError(0, "PROFILE_ERROR", err.Error())
 			return nil, true, exit.Error
@@ -279,7 +248,7 @@ func (c *Context) remoteClient() (*remoteClient, bool, int) {
 		baseURL = strings.TrimSpace(c.Env.Getenv("ONQ_URL"))
 	}
 	if baseURL == "" && c.ProfileFlag == "" && strings.TrimSpace(c.Env.Getenv("ONQ_DATA")) == "" {
-		prof, ok, err := c.loadDefaultProfile()
+		prof, ok, err := c.loadProfile("")
 		if err != nil {
 			c.writeCLIError(0, "PROFILE_ERROR", err.Error())
 			return nil, true, exit.Error
@@ -507,25 +476,7 @@ func (c *Context) remoteList(rc *remoteClient) int {
 		}
 		entries = append(entries, e)
 	}
-	if c.JSON {
-		c.writeJSON(map[string]any{"workflows": entries})
-		return exit.OK
-	}
-	if len(entries) == 0 {
-		fmt.Fprintln(c.Env.Stdout, "No workflows yet. Add a .yaml file to the workflows folder.")
-		return exit.OK
-	}
-	tw := tabwriter.NewWriter(c.Env.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "WORKFLOW\tTRIGGER\tSTEPS\tNAME")
-	for _, e := range entries {
-		trigger := e.Trigger + " " + e.Detail
-		if !e.Valid {
-			trigger = "invalid: onq validate " + e.Slug
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", column(e.Slug), column(trigger), e.Steps, out.Line(e.Name))
-	}
-	tw.Flush()
-	return exit.OK
+	return c.printWorkflows(entries, column)
 }
 
 func (c *Context) remoteValidate(rc *remoteClient, target string, online bool) int {
@@ -747,43 +698,29 @@ func (c *Context) finishRemoteRun(rc *remoteClient, slug string, startRes apiRun
 		if waitCtx.Err() != nil {
 			return onDone()
 		}
-		if err != nil {
-			var na *nonAPIError
-			if !errors.As(err, &na) && pollFailures < sseReconnectMaxAttempts {
-				pollFailures++
-				t := time.NewTimer(errDelay)
-				select {
-				case <-waitCtx.Done():
-					t.Stop()
-					return onDone()
-				case <-t.C:
-				}
-				errDelay *= 2
-				if errDelay > sseReconnectMaxDelay {
-					errDelay = sseReconnectMaxDelay
-				}
-				continue
+		var na *nonAPIError
+		retry := err != nil && !errors.As(err, &na) || err == nil && resp.StatusCode >= 500
+		if retry && pollFailures < sseReconnectMaxAttempts {
+			pollFailures++
+			t := time.NewTimer(errDelay)
+			select {
+			case <-waitCtx.Done():
+				t.Stop()
+				return onDone()
+			case <-t.C:
 			}
+			errDelay *= 2
+			if errDelay > sseReconnectMaxDelay {
+				errDelay = sseReconnectMaxDelay
+			}
+			continue
+		}
+		if err != nil {
 			msg := fmt.Sprintf("run %d was started, but checking its status failed: %v; check it with: onq show %d", startRes.RunID, err, startRes.RunID)
 			c.writeCLIError(0, "REMOTE_ERROR", msg)
 			return exit.Error
 		}
 		if resp.StatusCode != http.StatusOK {
-			if resp.StatusCode >= 500 && pollFailures < sseReconnectMaxAttempts {
-				pollFailures++
-				t := time.NewTimer(errDelay)
-				select {
-				case <-waitCtx.Done():
-					t.Stop()
-					return onDone()
-				case <-t.C:
-				}
-				errDelay *= 2
-				if errDelay > sseReconnectMaxDelay {
-					errDelay = sseReconnectMaxDelay
-				}
-				continue
-			}
 			msg := fmt.Sprintf("run %d was started, but checking its status returned %s; check it with: onq show %d", startRes.RunID, resp.Status, startRes.RunID)
 			c.writeCLIError(resp.StatusCode, "REMOTE_ERROR", msg)
 			return exit.Error
@@ -893,46 +830,36 @@ func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from
 		c.writeJSON(map[string]any{"runs": parsed.Runs})
 		return exit.OK
 	}
-	if len(parsed.Runs) == 0 {
-		if query != "" || from != "" || to != "" || status != "" || before > 0 {
-			fmt.Fprintln(c.Env.Stdout, "No matching runs.")
-		} else if wf != "" {
-			fmt.Fprintf(c.Env.Stdout, "No runs of %s yet. Start one with: onq run %s\n", wf, wf)
-		} else {
-			fmt.Fprintln(c.Env.Stdout, "No runs yet. Start one with: onq run <workflow>")
+	rows := make([]runRow, 0, len(parsed.Runs))
+	for _, summary := range parsed.Runs {
+		run, started, took := summary.remoteText()
+		trigger := triggerText(run)
+		if run.RerunOf != 0 {
+			trigger += fmt.Sprintf(", rerun of %d", run.RerunOf)
 		}
-		return exit.OK
+		rows = append(rows, runRow{run.ID, run.Workflow, run.Status, started, took, trigger})
 	}
-	p := c.Out()
-	idw, wfw, sw := len("RUN"), len("WORKFLOW"), len(out.Skipped)
-	for _, r := range parsed.Runs {
-		idw = max(idw, len(strconv.FormatInt(r.ID, 10)))
-		wfw = max(wfw, len(out.Line(r.Workflow)))
-		sw = max(sw, len(r.Status))
+	filtered := query != "" || from != "" || to != "" || status != "" || before > 0
+	return c.printRuns(rows, wf, filtered, true)
+}
+
+// remoteText keeps malformed timestamps printable and escapes server-supplied labels.
+func (r runSummary) remoteText() (store.Run, string, string) {
+	run := store.Run{
+		ID: r.ID, Workflow: r.Workflow, Status: r.Status, WorkflowHash: r.WorkflowHash,
+		Trigger: out.Line(r.Trigger), FiredBy: out.Line(r.FiredBy), Error: r.Error,
 	}
-	wfw, sw = min(wfw, maxColumn), min(sw, maxColumn)
-	head := fmt.Sprintf("%-*s  %*s  %-*s  %-19s  %6s  %s", sw, "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
-	fmt.Fprintln(p.Writer(), head)
-	for _, r := range parsed.Runs {
-		took := ""
-		if r.DurationMS != nil {
-			took = out.Duration(time.Duration(*r.DurationMS) * time.Millisecond)
-		}
-		started := r.Started
-		if t, err := time.Parse(time.RFC3339, r.Started); err == nil {
-			started = out.Time(t)
-		}
-		trigger := r.Trigger
-		if r.FiredBy != "" {
-			trigger += ", by " + r.FiredBy
-		}
-		if r.RerunOf != nil && *r.RerunOf != 0 {
-			trigger += fmt.Sprintf(", rerun of %d", *r.RerunOf)
-		}
-		pad := strings.Repeat(" ", max(sw-len(r.Status), 0))
-		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, out.Line(r.Workflow), out.Line(started), took, out.Line(trigger))
+	if r.RerunOf != nil {
+		run.RerunOf = *r.RerunOf
 	}
-	return exit.OK
+	started, took := out.Line(r.Started), ""
+	if t, err := time.Parse(time.RFC3339, r.Started); err == nil {
+		started = out.Time(t)
+	}
+	if r.DurationMS != nil {
+		took = out.Duration(time.Duration(*r.DurationMS) * time.Millisecond)
+	}
+	return run, started, took
 }
 
 func (c *Context) remoteShow(rc *remoteClient, id string) int {
@@ -959,75 +886,22 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 		c.writeJSON(d)
 		return exit.OK
 	}
-	p := c.Out()
-	w := p.Writer()
-	by := ""
-	if d.Status == out.Cancelled && len(d.CancelledBy) > 0 {
+	run, started, took := d.remoteText()
+	run.Payload = d.Payload
+	if d.Status == out.Cancelled {
 		var who string
-		if json.Unmarshal(d.CancelledBy, &who) == nil && who != "" {
-			by = " by " + who
+		if json.Unmarshal(d.CancelledBy, &who) == nil {
+			run.CancelledBy = out.Line(who)
 		}
 	}
-	fmt.Fprintf(w, "run %d  %s  %s%s\n", d.ID, out.Line(d.Workflow), p.Status(d.Status), out.Line(by))
-	trigger := d.Trigger
-	if d.FiredBy != "" {
-		trigger += ", by " + d.FiredBy
+	for _, a := range d.Steps {
+		run.Steps = append(run.Steps, store.Attempt{
+			Name: a.Name, Status: a.Status, Attempt: a.Attempt, Attempts: a.Attempts,
+			Duration: time.Duration(a.DurationMS) * time.Millisecond, Error: a.Error,
+			Stopped: a.Stopped, Input: a.Input, Output: a.Output,
+		})
 	}
-	if d.RerunOf != nil && *d.RerunOf != 0 {
-		trigger += fmt.Sprintf(", rerun of run %d", *d.RerunOf)
-	}
-	fmt.Fprintf(w, "trigger  %s\n", out.Line(trigger))
-	if d.WorkflowHash != "" {
-		short := d.WorkflowHash
-		if len(short) > 12 {
-			short = short[:12]
-		}
-		fmt.Fprintf(w, "hash     %s\n", out.Line(short))
-	}
-	started := d.Started
-	if t, err := time.Parse(time.RFC3339, d.Started); err == nil {
-		started = out.Time(t)
-	}
-	fmt.Fprintf(w, "started  %s\n", out.Line(started))
-	if d.DurationMS != nil {
-		fmt.Fprintf(w, "took     %s\n", out.Duration(time.Duration(*d.DurationMS)*time.Millisecond))
-	}
-	if d.Error != "" && d.Status != out.Cancelled {
-		fmt.Fprintf(w, "error    %s\n", oneLine(d.Error))
-	}
-	fmt.Fprintf(w, "payload  %s\n", brief(d.Payload))
-	if len(d.Steps) > 0 {
-		fmt.Fprintln(w)
-	}
-	width := 0
-	lines := make([]stepLine, len(d.Steps))
-	for i, a := range d.Steps {
-		width = max(width, len(a.Name))
-		lines[i] = stepLine{
-			name:     a.Name,
-			status:   a.Status,
-			attempt:  a.Attempt,
-			attempts: a.Attempts,
-			duration: time.Duration(a.DurationMS) * time.Millisecond,
-			err:      a.Error,
-		}
-		if m, ok := a.Output.(map[string]any); ok && a.Stopped {
-			lines[i].stopped = fmt.Sprint(m["reason"])
-		}
-	}
-	sw := statusWidth(lines)
-	indent := strings.Repeat(" ", sw+2)
-	for i, a := range d.Steps {
-		printSteps(p, lines[i:i+1], nil, width, sw)
-		if a.Input != nil {
-			fmt.Fprintf(w, "%sinput   %s\n", indent, brief(a.Input))
-		}
-		if a.Output != nil && !a.Stopped {
-			fmt.Fprintf(w, "%soutput  %s\n", indent, brief(a.Output))
-		}
-		printItems(p, indent, a.Status, a.Output)
-	}
-	return exit.OK
+	return c.printShow(&run, started, took, true)
 }
 
 func (c *Context) remoteRerun(rc *remoteClient, id string, body map[string]any, wait bool, timeout time.Duration) int {
@@ -1102,25 +976,7 @@ func (c *Context) remoteMCPList(rc *remoteClient, server string) int {
 				parsed.Servers[i].Command = []string{}
 			}
 		}
-		if c.JSON {
-			c.writeJSON(map[string]any{"servers": parsed.Servers})
-			return exit.OK
-		}
-		if len(parsed.Servers) == 0 {
-			fmt.Fprintf(c.Env.Stdout, "No MCP servers yet. Add them under mcp_servers in %s.\n", config.FileName)
-			return exit.OK
-		}
-		tw := tabwriter.NewWriter(c.Env.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "SERVER\tTRANSPORT\tSTARTS")
-		for _, s := range parsed.Servers {
-			target := s.URL
-			if s.Transport == "stdio" {
-				target = strings.Join(s.Command, " ")
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", column(s.Name), column(s.Transport), out.Line(target))
-		}
-		tw.Flush()
-		return exit.OK
+		return c.printMCPServers(parsed.Servers, true)
 	}
 	var parsed struct {
 		Server string `json:"server"`
@@ -1142,42 +998,7 @@ func (c *Context) remoteMCPList(rc *remoteClient, server string) int {
 			Arguments:   arguments(t.InputSchema),
 		})
 	}
-	if c.JSON {
-		c.writeJSON(map[string]any{"server": server, "tools": list})
-		return exit.OK
-	}
-	if len(list) == 0 {
-		fmt.Fprintf(c.Env.Stdout, "MCP server %q offers no tools.\n", server)
-		return exit.OK
-	}
-	w := c.Env.Stdout
-	for i, t := range list {
-		if i > 0 {
-			fmt.Fprintln(w)
-		}
-		fmt.Fprintln(w, out.Line(t.Name))
-		if t.Description != "" {
-			fmt.Fprintf(w, "  %s\n", oneLine(t.Description))
-		}
-		if len(t.Arguments) == 0 {
-			fmt.Fprintln(w, "  no arguments")
-			continue
-		}
-		var b strings.Builder
-		tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-		for _, a := range t.Arguments {
-			req := "optional"
-			if a.Required {
-				req = "required"
-			}
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", column(a.Name), column(a.Type), req, oneLine(a.Description))
-		}
-		tw.Flush()
-		for _, line := range strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n") {
-			fmt.Fprintln(w, strings.TrimRight(line, " "))
-		}
-	}
-	return exit.OK
+	return c.printMCPTools(server, list)
 }
 
 func (c *Context) remoteAgentsList(rc *remoteClient) int {
@@ -1200,25 +1021,7 @@ func (c *Context) remoteAgentsList(rc *remoteClient) int {
 			parsed.Agents[i].Command = []string{}
 		}
 	}
-	if c.JSON {
-		c.writeJSON(map[string]any{"agents": parsed.Agents})
-		return exit.OK
-	}
-	if len(parsed.Agents) == 0 {
-		fmt.Fprintf(c.Env.Stdout, "No agents yet. OnQ needs none; to use one in an agent step, add it under agents in %s.\n", config.FileName)
-		return exit.OK
-	}
-	tw := tabwriter.NewWriter(c.Env.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "AGENT\tKIND\tRUNS\tMODEL")
-	for _, a := range parsed.Agents {
-		target, model := a.URL, a.Model
-		if a.Kind == "command" {
-			target, model = strings.Join(a.Command, " "), "-"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", column(a.Name), column(a.Kind), column(target), out.Line(model))
-	}
-	tw.Flush()
-	return exit.OK
+	return c.printAgents(parsed.Agents, true)
 }
 
 var (

@@ -1,23 +1,16 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
-	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
-	"github.com/Lipford-Dutch/onq/internal/triggers"
-	"github.com/Lipford-Dutch/onq/internal/wfiles"
 )
 
 func TestRemoteCLIAndTokensCommands(t *testing.T) {
@@ -39,69 +32,20 @@ steps:
 	if err := os.WriteFile(filepath.Join(wfDir, "rhello.yaml"), []byte(wfYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	db, err := store.Open(srvDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	sec := secrets.Map{"my_secret": secretVal}
-	svc := triggers.New(triggers.Options{Dir: wfDir, DB: db, Secrets: sec})
-	svc.Start()
-	defer svc.Stop(2 * time.Second)
-	files := wfiles.New(wfiles.Options{
-		Dir:     wfDir,
-		Secrets: func() (secrets.Store, error) { return sec, nil },
-	})
-	tokLive, err := tokens.OpenLive(filepath.Join(srvDir, tokens.FileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var adminPlain string
-	_, err = tokLive.Update(func(s *tokens.Set) error {
-		_, adminPlain, err = s.Add(tokens.CreateOptions{Name: "cli-admin", Scopes: []tokens.Scope{tokens.ScopeAdmin}})
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	apiH := api.New(api.Options{
-		Version:    "0.3.0-test",
-		DB:         db,
-		Service:    svc,
-		Files:      files,
-		MCPServers: map[string]config.MCPServer{},
-		Agents:     map[string]config.Agent{"a1": {URL: "http://127.0.0.1:11434/v1", Model: "llama3.2"}},
-		Tokens:     tokLive,
-		Auth:       &tokens.Authenticator{Live: tokLive},
-	})
-	ts := httptest.NewServer(apiH)
-	defer ts.Close()
+	agents := map[string]config.Agent{"a1": {URL: "http://127.0.0.1:11434/v1", Model: "llama3.2"}}
+	baseURL, adminPlain, stop := startScopedAPIServer(t, srvDir, secrets.Map{"my_secret": secretVal}, map[string]config.MCPServer{}, agents, tokens.CreateOptions{Name: "cli-admin", Scopes: []tokens.Scope{tokens.ScopeAdmin}})
+	defer stop()
 
 	// Write profile config (mode 0600)
 	cfgHome := t.TempDir()
 	profDir := filepath.Join(cfgHome, "onq")
 	os.MkdirAll(profDir, 0o700)
 	profFile := filepath.Join(profDir, "config.yaml")
-	profYAML := "default_profile: prod\nprofiles:\n  prod:\n    url: " + ts.URL + "\n    token_env: MY_ONQ_TOK\n"
+	profYAML := "default_profile: prod\nprofiles:\n  prod:\n    url: " + baseURL + "\n    token_env: MY_ONQ_TOK\n"
 	os.WriteFile(profFile, []byte(profYAML), 0o600)
 
 	runCLI := func(args ...string) (int, string, string) {
-		var outBuf, errBuf bytes.Buffer
-		env := Env{
-			Stdout: &outBuf,
-			Stderr: &errBuf,
-			Getenv: func(k string) string {
-				switch k {
-				case "XDG_CONFIG_HOME":
-					return cfgHome
-				case "MY_ONQ_TOK":
-					return adminPlain
-				}
-				return ""
-			},
-		}
-		code := Run(args, env)
-		return code, outBuf.String(), errBuf.String()
+		return runEnv(t, map[string]string{"XDG_CONFIG_HOME": cfgHome, "MY_ONQ_TOK": adminPlain}, args...)
 	}
 
 	// list via --profile

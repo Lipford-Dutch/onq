@@ -40,19 +40,9 @@ func runRun(c *Context) int {
 	if rc, isRemote, code := c.remoteClient(); code != exit.OK {
 		return code
 	} else if isRemote {
-		var payload any = map[string]any{}
-		if payloadFile != "" {
-			f, err := os.Open(payloadFile)
-			if err != nil {
-				fmt.Fprintf(c.Env.Stderr, "onq: payload: %v\n", err)
-				return exit.Error
-			}
-			payload, err = steps.DecodeJSON(f)
-			f.Close()
-			if err != nil {
-				fmt.Fprintf(c.Env.Stderr, "onq: payload %s is not valid JSON: %v\n", payloadFile, err)
-				return exit.Error
-			}
+		payload, code := c.runPayload(payloadFile)
+		if code != exit.OK {
+			return code
 		}
 		if dryRun {
 			return c.remoteDryRun(rc, args[0], payload)
@@ -74,19 +64,9 @@ func runRun(c *Context) int {
 		}
 		return exit.Invalid
 	}
-	var payload any = map[string]any{}
-	if payloadFile != "" {
-		f, err := os.Open(payloadFile)
-		if err != nil {
-			fmt.Fprintf(c.Env.Stderr, "onq: payload: %v\n", err)
-			return exit.Error
-		}
-		payload, err = steps.DecodeJSON(f)
-		f.Close()
-		if err != nil {
-			fmt.Fprintf(c.Env.Stderr, "onq: payload %s is not valid JSON: %v\n", payloadFile, err)
-			return exit.Error
-		}
+	payload, code := c.runPayload(payloadFile)
+	if code != exit.OK {
+		return code
 	}
 	if dryRun {
 		res := engine.DryRun(context.Background(), wf, payload, engine.DryRunOptions{Secrets: sec})
@@ -97,6 +77,35 @@ func runRun(c *Context) int {
 		return exit.OK
 	}
 	return c.fire(wf, payload, sec, store.Meta{Trigger: "manual"})
+}
+
+func readPayload(path string) (any, string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "IO_ERROR", err
+	}
+	defer f.Close()
+	v, err := steps.DecodeJSON(f)
+	if err != nil {
+		return nil, "INVALID_JSON", err
+	}
+	return v, "", nil
+}
+
+func (c *Context) runPayload(path string) (any, int) {
+	if path == "" {
+		return map[string]any{}, exit.OK
+	}
+	v, code, err := readPayload(path)
+	if err == nil {
+		return v, exit.OK
+	}
+	if code == "IO_ERROR" {
+		fmt.Fprintf(c.Env.Stderr, "onq: payload: %v\n", err)
+	} else {
+		fmt.Fprintf(c.Env.Stderr, "onq: payload %s is not valid JSON: %v\n", path, err)
+	}
+	return nil, exit.Error
 }
 
 // fire runs wf, stores the run in the history, prints it and returns the

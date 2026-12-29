@@ -76,6 +76,10 @@ func runList(c *Context) int {
 		}
 		entries = append(entries, e)
 	}
+	return c.printWorkflows(entries, out.Line)
+}
+
+func (c *Context) printWorkflows(entries []listEntry, cell func(string) string) int {
 	if c.JSON {
 		c.writeJSON(map[string]any{"workflows": entries})
 		return exit.OK
@@ -91,7 +95,7 @@ func runList(c *Context) int {
 		if !e.Valid {
 			trigger = "invalid: onq validate " + e.Slug
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", out.Line(e.Slug), out.Line(trigger), e.Steps, out.Line(e.Name))
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", cell(e.Slug), cell(trigger), e.Steps, out.Line(e.Name))
 	}
 	tw.Flush()
 	return exit.OK

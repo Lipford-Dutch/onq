@@ -354,16 +354,7 @@ func TestCSRF(t *testing.T) {
 	if len(runs) != 2 {
 		t.Errorf("%d runs; only the accepted re-run should have started one", len(runs))
 	}
-	// The token cookie is not readable by script and not sent cross-site.
-	resp, err := http.Get(s.URL + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	c := resp.Cookies()
-	if len(c) != 1 || c[0].Name != csrfCookie || !c[0].HttpOnly || c[0].SameSite != http.SameSiteLaxMode {
-		t.Errorf("cookie %+v", c)
-	}
+
 }
 
 // TestFireMCP fires a workflow with an mcp step over a fake MCP server, as
@@ -391,7 +382,7 @@ func TestFireMCP(t *testing.T) {
 	}
 }
 
-func TestPass2UX(t *testing.T) {
+func TestWorkflowAndRunSummaries(t *testing.T) {
 	skipWithoutShell(t)
 	s := newSite(t, fixtureSecrets, map[string]string{
 		"broken.yaml": "name: Broken\non: {webhook: {path: /hooks/b}}\nsteps:\n  - name: post\n    http: {url: \"${secrets.chat}\"}\n",
@@ -489,15 +480,10 @@ func TestCSRFCookieIsLax(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	for _, c := range resp.Cookies() {
-		if c.Name == csrfCookie {
-			if c.SameSite != http.SameSiteLaxMode || !c.HttpOnly {
-				t.Errorf("cookie %s, want HttpOnly and SameSite=Lax", c)
-			}
-			return
-		}
+	c := resp.Cookies()
+	if len(c) != 1 || c[0].Name != csrfCookie || !c[0].HttpOnly || c[0].SameSite != http.SameSiteLaxMode {
+		t.Errorf("cookie %+v", c)
 	}
-	t.Error("no form token cookie")
 }
 
 func TestResumeForm(t *testing.T) {
