@@ -7,6 +7,14 @@ a person running OnQ can now do.
 
 Changed:
 
+- **`onq pull` brings a workflow in paused**, whatever the server's file says,
+  and prints the command that turns it on. It used to arrive on, so a running
+  `onq serve` could start its schedule, webhook or poll within seconds. Pulling
+  a changed workflow over one that is on here pauses it too, until you check it
+  and turn it on; pulling one that has not changed leaves it on. A script that
+  relied on the old behaviour needs `onq pull --enable`.
+- `onq push` of a workflow that `pull` paused here leaves it on on the server.
+  To pause it there, use `onq pause` against the server.
 - `onq pull` without `--out` refuses a workflow name that holds `?`, `*`, `<`,
   `>`, `|` or `"`, on every platform and before it contacts the server: Windows
   allows none of them in a file name. Such a pull used to work on Linux and

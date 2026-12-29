@@ -1,0 +1,8 @@
+name: Hello
+on:
+  webhook:
+    path: /hooks/hello
+steps:
+  - name: say
+    command:
+      argv: [echo, hi]

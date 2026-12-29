@@ -99,6 +99,20 @@ accepts; local-only commands omit the remote flags.
 the pulled hash beside it in a hidden sidecar (`.<file>.onq-sync`) that
 `onq serve` and `onq validate` ignore.
 
+- `pull` writes the workflow paused (`enabled: false`), whatever the server's
+  file says, so nothing starts it by itself until you turn it on. It prints the
+  command that does, such as `onq --data ~/onq-data resume hello`. The `--data`
+  matters: with `ONQ_URL` or a default profile set, a plain `onq resume hello`
+  goes to the server.
+- When a pull changes a workflow that is on here, it is paused again: check
+  what changed, then turn it on. Until then its webhook answers `503` and its
+  schedule and poll do not run. A pull that brings no change leaves it on, and
+  turning a workflow on or off here does not count as a local edit.
+- `pull --enable` switches the workflow on here at once. A running `onq serve`
+  can start it within seconds.
+- `push` sends a workflow that `pull` paused back as it was on the server, so
+  an edit does not switch it off there. Use `onq pause` against the server for
+  that.
 - `pull` rejects malformed YAML and invalid workflow structure before writing
   either file. Missing local secrets, agents or MCP servers produce warnings
   so you can still edit a workflow that runs on the server.
@@ -128,6 +142,7 @@ onq push ./hello.yaml
 onq push ./hello.yaml --slug hello-copy
 onq push ./hello.yaml --force
 onq pull hello --out ./hello.yaml --force
+onq pull hello --enable
 ```
 
 ## Run, wait, cancel, pause and resume

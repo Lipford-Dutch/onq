@@ -41,7 +41,27 @@ func init() {
 
 type syncSidecar struct {
 	Slug string `json:"slug"`
-	Hash string `json:"hash"`
+	Hash string `json:"hash"` // the server's file
+	// Local is pausedHash of the file as pull or push left it, so switching
+	// the workflow on or off here does not count as an edit.
+	Local string `json:"local,omitempty"`
+	// Paused says pull switched off a workflow that is on on the server, and
+	// how the server's file says it is on: "default" (it does not say) or
+	// "true". push sends it back that way.
+	Paused string `json:"paused,omitempty"`
+}
+
+// pausedHash identifies what a workflow does, whether it is on or off.
+func pausedHash(text string) string { return sha256Hex([]byte(wfiles.SetEnabled(text, false))) }
+
+// withoutEnabled takes out the line SetEnabled added.
+func withoutEnabled(text string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	i := slices.Index(lines, "enabled: false")
+	if i < 0 {
+		return wfiles.SetEnabled(text, true)
+	}
+	return strings.Join(slices.Delete(lines, i, i+1), "\n")
 }
 
 func sidecarPath(filePath string) string {
@@ -73,8 +93,8 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return fsutil.WriteAtomic(path, ".onq-tmp-*", data, nil, perm)
 }
 
-func writeSidecar(filePath, slug, hash string) error {
-	b, err := json.Marshal(syncSidecar{Slug: slug, Hash: hash})
+func writeSidecar(filePath string, sc syncSidecar) error {
+	b, err := json.Marshal(sc)
 	if err != nil {
 		return err
 	}
@@ -127,6 +147,18 @@ func runPush(c *Context) int {
 			slug = src
 		}
 	}
+	// A workflow that pull switched off here stays on on the server.
+	local := string(data)
+	on, ok := workflowOn(local)
+	keptOn := sc.Paused != "" && ok && !on
+	switch {
+	case !keptOn:
+		sc.Paused = ""
+	case sc.Paused == "default":
+		data = []byte(withoutEnabled(local))
+	default:
+		data = []byte(wfiles.SetEnabled(local, true))
+	}
 	useIfMatch := !force && hasSidecar && sc.Slug == slug && sc.Hash != ""
 
 	var resp *http.Response
@@ -176,7 +208,7 @@ func runPush(c *Context) int {
 	// Do not move a sidecar off the slug the file was originally pulled from when
 	// pushing to a different --slug.
 	if !hasSidecar || sc.Slug == slug {
-		_ = writeSidecar(srcPath, slug, newHash)
+		_ = writeSidecar(srcPath, syncSidecar{Slug: slug, Hash: newHash, Local: pausedHash(local), Paused: sc.Paused})
 	}
 	if c.JSON {
 		c.writeJSON(wf)
@@ -186,6 +218,9 @@ func runPush(c *Context) int {
 		fmt.Fprintf(c.Env.Stdout, "Created workflow %s (new on the server).\n", slug)
 	} else {
 		fmt.Fprintf(c.Env.Stdout, "Updated workflow %s.\n", slug)
+	}
+	if keptOn {
+		fmt.Fprintln(c.Env.Stdout, "It stays on on the server; only your copy is paused.")
 	}
 	return exit.OK
 }
@@ -203,13 +238,14 @@ func safePullSlug(slug string) bool {
 
 func runPull(c *Context) int {
 	var outPath string
-	var force bool
+	var force, enable bool
 	args, err := c.Parse("pull", func(fs *flag.FlagSet) {
 		fs.StringVar(&outPath, "out", "", "destination file path (default: <data>/workflows/<slug>.yaml)")
 		fs.BoolVar(&force, "force", false, "overwrite local file even if it has changes not pulled from the server")
+		fs.BoolVar(&enable, "enable", false, "switch the workflow on here, so a running serve can start it within seconds")
 	})
 	if err != nil || len(args) != 1 {
-		return usage(c, "pull <slug> [--out <file>] [--force]")
+		return usage(c, "pull <slug> [--out <file>] [--force] [--enable]")
 	}
 	slug := args[0]
 	if !safePullSlug(slug) {
@@ -255,11 +291,14 @@ func runPull(c *Context) int {
 	if wf.Hash == "" {
 		wf.Hash = sha256Hex([]byte(wf.Text))
 	}
+	existing, readErr := os.ReadFile(outPath)
+	// The same workflow, on or off, is not written over: it stays as it is.
+	same := readErr == nil && pausedHash(string(existing)) == pausedHash(wf.Text)
 	if !force {
-		if existing, err := os.ReadFile(outPath); err == nil {
+		if err := readErr; err == nil {
 			localHash := sha256Hex(existing)
 			sc, hasSidecar := readSidecar(outPath)
-			if localHash != wf.Hash && (!hasSidecar || localHash != sc.Hash) {
+			if !same && (!hasSidecar || localHash != sc.Hash && pausedHash(string(existing)) != sc.Local) {
 				c.writeCLIError(0, "LOCAL_MODIFIED",
 					fmt.Sprintf("local file %s differs from what was last pulled; pass --force to overwrite", outPath))
 				return exit.Error
@@ -269,20 +308,83 @@ func runPull(c *Context) int {
 			return exit.Error
 		}
 	}
-	src := []byte(wf.Text)
-	if code := c.validatePull(outPath, src); code != exit.OK {
+	if code := c.validatePull(outPath, []byte(wf.Text)); code != exit.OK {
 		return code
 	}
-	if err := writePull(outPath, src, slug, wf.Hash); err != nil {
+	serverOn, _ := workflowOn(wf.Text)
+	wasOn, _ := workflowOn(string(existing))
+	text := wfiles.SetEnabled(wf.Text, false)
+	switch {
+	case enable && serverOn:
+		text = wf.Text
+	case enable:
+		text = wfiles.SetEnabled(wf.Text, true)
+	case same:
+		text = string(existing)
+	}
+	on, ok := workflowOn(text)
+	if want := enable || same && wasOn; !ok || on != want {
+		// The workflow is not written the way SetEnabled can change, such as
+		// one with its keys in braces. Never write one that is on by mistake.
+		c.writeCLIError(0, "CANNOT_PAUSE", fmt.Sprintf("cannot switch workflow %q on or off, so it was not written; on the server, put \"enabled: true\" or \"enabled: false\" on a line of its own below its name", slug))
+		return exit.Error
+	}
+	sc := syncSidecar{Slug: slug, Hash: wf.Hash, Local: pausedHash(text)}
+	if serverOn && !on {
+		sc.Paused = "true"
+		if withoutEnabled(wfiles.SetEnabled(wf.Text, false)) == strings.ReplaceAll(wf.Text, "\r\n", "\n") {
+			sc.Paused = "default"
+		}
+	}
+	if err := writePull(outPath, []byte(text), sc); err != nil {
 		c.writeCLIError(0, "IO_ERROR", err.Error())
 		return exit.Error
 	}
 	if c.JSON {
-		c.writeJSON(map[string]any{"slug": wf.Slug, "path": outPath, "hash": wf.Hash})
+		c.writeJSON(map[string]any{"slug": wf.Slug, "path": outPath, "hash": wf.Hash, "enabled": on})
 		return exit.OK
 	}
 	fmt.Fprintf(c.Env.Stdout, "Pulled workflow %s to %s.\n", slug, outPath)
+	switch {
+	case on && enable:
+		fmt.Fprintln(c.Env.Stdout, "It is on here, as --enable asks.")
+	case on:
+		fmt.Fprintln(c.Env.Stdout, "What it does has not changed, so it stays on here.")
+	case wasOn:
+		fmt.Fprintln(c.Env.Stdout, "It was on here and is now paused, because it changed. Check it, then turn it on with:")
+	default:
+		fmt.Fprintln(c.Env.Stdout, "It is paused here: nothing starts it by itself. To turn it on:")
+	}
+	if !on {
+		fmt.Fprintln(c.Env.Stdout, "  "+resumeCommand(outPath))
+	}
 	return exit.OK
+}
+
+// workflowOn reports whether text is a workflow that is on, and whether it
+// is a workflow at all.
+func workflowOn(text string) (on, ok bool) {
+	wf, errs := workflow.Parse("workflow.yaml", []byte(text), pullSecretNames{})
+	return len(errs) == 0 && wf.Enabled(), len(errs) == 0
+}
+
+// resumeCommand is what turns on the workflow in the file at path. It names
+// the data folder: with ONQ_URL or a default profile set, as pull has, a
+// plain resume would go to the server.
+func resumeCommand(path string) string {
+	abs, err := filepath.Abs(path)
+	dir := filepath.Dir(abs)
+	slug, yaml := strings.CutSuffix(filepath.Base(abs), ".yaml")
+	if err != nil || !yaml || filepath.Base(dir) != workflowsDir {
+		return "set enabled: true in " + path
+	}
+	quote := func(s string) string {
+		if strings.ContainsAny(s, " \t'&;()$`*?<>|") {
+			return `"` + s + `"`
+		}
+		return s
+	}
+	return "onq --data " + quote(filepath.Dir(dir)) + " resume " + quote(slug)
 }
 
 // Parsing a remote workflow records the secret names it references. Their
@@ -333,7 +435,7 @@ func (c *Context) validatePull(path string, src []byte) int {
 
 // Stage both files beside their destination. Publish the workflow last so
 // serve never sees it if the sidecar cannot be installed.
-func writePull(path string, src []byte, slug, hash string) error {
+func writePull(path string, src []byte, sc syncSidecar) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -348,7 +450,7 @@ func writePull(path string, src []byte, slug, hash string) error {
 		return err
 	}
 	defer os.Remove(file)
-	if err := writeSidecar(file, slug, hash); err != nil {
+	if err := writeSidecar(file, sc); err != nil {
 		return err
 	}
 	defer os.Remove(sidecarPath(file))
