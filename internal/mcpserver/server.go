@@ -1139,8 +1139,14 @@ func idempotentRun(ctx context.Context, b Backend, scope, key, fp string, base R
 					}
 					return waitResult(ctx, b, res, wait, waitMS)
 				}
+				body, err := api.RedactRunReplay(rec.Response, b.Redactor)
+				if err != nil {
+					return RunResult{}, err
+				}
 				var cached RunResult
-				if err := json.Unmarshal([]byte(rec.Response), &cached); err != nil {
+				dec := json.NewDecoder(bytes.NewReader(body))
+				dec.UseNumber()
+				if err := dec.Decode(&cached); err != nil {
 					return RunResult{}, err
 				}
 				return cached, nil

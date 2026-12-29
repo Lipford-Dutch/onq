@@ -713,15 +713,12 @@ func TestNoRedactorReturnsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	path := filepath.Join(dir, secrets.FileName)
+	fb.loadSecrets = func() (secrets.Store, error) { return secrets.OpenFile(path) }
+	working := connectInMemory(t, fb)
 	cs := connectInMemory(t, noRedactor{fb})
-	for name, args := range map[string]map[string]any{
-		"list_workflows": {},
-		"read_workflow":  {"slug": "greet"},
-		"list_runs":      {},
-		"read_run":       {"id": res.RunID},
-		"run_workflow":   {"slug": "greet", "wait": true, "payload": map[string]any{"body": map[string]any{"name": literal}}},
-		"rerun":          {"id": res.RunID, "all": true, "wait": true},
-	} {
+	check := func(name string, args map[string]any) {
+		t.Helper()
 		got := callTool(t, cs, name, args)
 		b, _ := json.Marshal(got)
 		if !got.IsError || !strings.Contains(toolText(got), "the secrets file cannot be read") {
@@ -730,6 +727,36 @@ func TestNoRedactorReturnsNothing(t *testing.T) {
 		if strings.Contains(string(b), literal) {
 			t.Errorf("%s leaked: %s", name, b)
 		}
+	}
+	for name, args := range map[string]map[string]any{
+		"list_workflows": {},
+		"read_workflow":  {"slug": "greet"},
+		"list_runs":      {},
+		"read_run":       {"id": res.RunID},
+		"run_workflow":   {"slug": "greet", "wait": true, "payload": map[string]any{"body": map[string]any{"name": literal}}},
+		"rerun":          {"id": res.RunID, "all": true, "wait": true},
+	} {
+		check(name, args)
+	}
+
+	args := map[string]any{
+		"slug": "greet", "wait": true, "idempotency_key": "finished",
+		"payload": map[string]any{"body": map[string]any{"name": literal}},
+	}
+	var first, replay RunResult
+	decodeResult(t, callTool(t, working, "run_workflow", args), &first)
+	if first.Run == nil || !strings.Contains(first.Run.WorkflowYAML, literal) {
+		t.Fatal("expected a completed run with the original workflow")
+	}
+	check("run_workflow", args)
+	if err := secrets.SetInFile(path, "later", literal); err != nil {
+		t.Fatal(err)
+	}
+	got := callTool(t, working, "run_workflow", args)
+	decodeResult(t, got, &replay)
+	raw, _ := json.Marshal(got)
+	if replay.RunID != first.RunID || replay.Run == nil || !strings.Contains(replay.Run.WorkflowYAML, secrets.Mask) || strings.Contains(string(raw), literal) {
+		t.Error("expected the same run with the current mask")
 	}
 }
 

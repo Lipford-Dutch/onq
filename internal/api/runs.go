@@ -434,9 +434,16 @@ func (h *Handler) claimIdempotency(w http.ResponseWriter, r *http.Request, scope
 	w.Header().Set("Idempotency-Replayed", "true")
 	id := rec.PendingRunID()
 	if id == 0 {
+		body, err := RedactRunReplay(rec.Response, func() (*secrets.Redactor, error) {
+			return h.redactor(), nil
+		})
+		if err != nil {
+			writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Idempotency replay failed", err.Error(), nil)
+			return nil, true
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(rec.Status)
-		_, _ = w.Write([]byte(rec.Response))
+		_, _ = w.Write(body)
 		return nil, true
 	}
 	resp := map[string]any{"run_id": id}
@@ -448,6 +455,41 @@ func (h *Handler) claimIdempotency(w http.ResponseWriter, r *http.Request, scope
 	}
 	writeJSON(w, h.answerRun(w, r, resp, id, wait, waitMS), resp)
 	return nil, true
+}
+
+// RedactRunReplay applies the current secrets to a stored REST or MCP answer.
+// Only redact the same fields as a fresh answer, leaving protocol keys intact.
+func RedactRunReplay(body string, load func() (*secrets.Redactor, error)) ([]byte, error) {
+	var resp map[string]any
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&resp); err != nil {
+		return nil, err
+	}
+	run, _ := resp["run"].(map[string]any)
+	errText, _ := resp["error"].(string)
+	if run == nil && errText == "" {
+		return []byte(body), nil
+	}
+	red, err := load()
+	if err != nil {
+		return nil, err
+	}
+	mask := func(obj map[string]any, fields ...string) {
+		for _, field := range fields {
+			if v, ok := obj[field]; ok {
+				obj[field] = red.Value(v)
+			}
+		}
+	}
+	mask(resp, "error")
+	mask(run, "error", "workflow_yaml", "payload")
+	steps, _ := run["steps"].([]any)
+	for _, step := range steps {
+		attempt, _ := step.(map[string]any)
+		mask(attempt, "error", "input", "output")
+	}
+	return json.Marshal(resp)
 }
 
 // finishIdempotency stores the answer, for a retry with the key to replay.
