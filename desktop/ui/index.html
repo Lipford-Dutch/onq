@@ -18,18 +18,12 @@
       --cue: #f2b705;
       --on-cue: #18191a;
       --cue-text: #7d5400;
-      --running: #2358a6;
       --ok: #236636;
       --failed: #b42318;
-      --skipped: var(--ink-muted);
-      --running-surface: #eef4fc;
       --ok-surface: #edf7f0;
       --failed-surface: #fef1f0;
-      --skipped-surface: #f1f3f5;
-      --running-border: #c5daf8;
       --ok-border: #bfe3cb;
       --failed-border: #f5c6c2;
-      --skipped-border: var(--line);
 
       --font-sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
       --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -60,17 +54,12 @@
         --cue: #f5c518;
         --on-cue: #18191a;
         --cue-text: #f5c518;
-        --running: #7aa7ef;
         --ok: #6ccf84;
         --failed: #f97066;
-        --running-surface: #152236;
         --ok-surface: #14261b;
         --failed-surface: #2d1616;
-        --skipped-surface: #1d2025;
-        --running-border: #253b5c;
         --ok-border: #1e422b;
         --failed-border: #592522;
-        --skipped-border: var(--line);
         color-scheme: dark;
       }
     }
@@ -648,9 +637,7 @@
         <div id="data-folder-error" class="form-error hidden" role="alert"></div>
       </div>
 
-      <p id="switcher-tray-note" class="footnote">
-        OnQ keeps running in the tray when you close this window. Local schedules run only while the local workspace is active. Choose Quit OnQ from the tray menu to stop it.
-      </p>
+      <p id="switcher-tray-note" class="footnote"></p>
 
       <p class="footnote">
         Remote profiles accept origin-only <strong>https://</strong> URLs (or <strong>http://localhost</strong> / <strong>http://127.0.0.1</strong> for local dev). Passwords and API tokens are never stored by the desktop app — sign in normally on your server.
@@ -659,9 +646,7 @@
 
     <!-- First-close tray notice view -->
     <section id="view-tray-notice" class="hidden">
-      <p id="tray-notice-body" class="notice-body">
-        OnQ keeps running in the tray when you close this window. Local schedules run only while the local workspace is active. Choose Quit OnQ from the tray menu to stop it.
-      </p>
+      <p id="tray-notice-body" class="notice-body"></p>
       <div class="actions right">
         <button id="btn-dismiss-tray-notice" class="primary" type="button">Got it</button>
       </div>
@@ -692,6 +677,8 @@
       var connectingTrayNote = document.getElementById("connecting-tray-note");
       var switcherTrayNote = document.getElementById("switcher-tray-note");
       var trayNoticeBody = document.getElementById("tray-notice-body");
+      // Until the app says which wording fits, all three show the first one's.
+      switcherTrayNote.textContent = trayNoticeBody.textContent = connectingTrayNote.textContent;
       var errorTarget = document.getElementById("error-target");
       var errorHeading = document.getElementById("error-heading");
       var errorEl = document.getElementById("error");

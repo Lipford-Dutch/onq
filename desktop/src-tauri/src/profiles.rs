@@ -42,6 +42,17 @@ pub struct RemoteProfileRecord {
     pub url: String,
 }
 
+impl From<&RemoteProfileRecord> for ServerProfile {
+    fn from(rec: &RemoteProfileRecord) -> Self {
+        Self {
+            id: rec.id.clone(),
+            name: rec.name.clone(),
+            mode: ServerMode::Remote,
+            url: Some(rec.url.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileStore {
     #[serde(default = "default_version")]
@@ -367,14 +378,7 @@ impl ProfileStore {
     pub fn all_profiles(&self) -> Vec<ServerProfile> {
         let mut list = Vec::with_capacity(1 + self.remote_profiles.len());
         list.push(ServerProfile::local());
-        for rec in &self.remote_profiles {
-            list.push(ServerProfile {
-                id: rec.id.clone(),
-                name: rec.name.clone(),
-                mode: ServerMode::Remote,
-                url: Some(rec.url.clone()),
-            });
-        }
+        list.extend(self.remote_profiles.iter().map(ServerProfile::from));
         list
     }
 
@@ -385,12 +389,7 @@ impl ProfileStore {
         self.remote_profiles
             .iter()
             .find(|p| p.id == id)
-            .map(|rec| ServerProfile {
-                id: rec.id.clone(),
-                name: rec.name.clone(),
-                mode: ServerMode::Remote,
-                url: Some(rec.url.clone()),
-            })
+            .map(ServerProfile::from)
     }
 
     pub fn active_profile(&self) -> ServerProfile {
@@ -417,12 +416,7 @@ impl ProfileStore {
             name: clean_name,
             url: canonical_url,
         };
-        let profile = ServerProfile {
-            id: rec.id.clone(),
-            name: rec.name.clone(),
-            mode: ServerMode::Remote,
-            url: Some(rec.url.clone()),
-        };
+        let profile = ServerProfile::from(&rec);
         self.remote_profiles.push(rec);
         Ok(profile)
     }
@@ -451,12 +445,7 @@ impl ProfileStore {
             .ok_or_else(|| format!("Server profile '{id}' was not found."))?;
         rec.name = normalize_profile_name(name, &canonical_url);
         rec.url = canonical_url;
-        Ok(ServerProfile {
-            id: rec.id.clone(),
-            name: rec.name.clone(),
-            mode: ServerMode::Remote,
-            url: Some(rec.url.clone()),
-        })
+        Ok(ServerProfile::from(&*rec))
     }
 
     /// Removes a remote profile. Returns `Ok(true)` if the removed profile was active
@@ -479,12 +468,6 @@ impl ProfileStore {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeSnapshot {
-    pub local_port: Option<u16>,
-    pub active_origin: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchPlan {
     /// Reuse the already-running local `onq` server on `port`.
     ReuseLocal { port: u16, origin: String },
@@ -498,21 +481,16 @@ pub enum SwitchPlan {
     },
 }
 
-/// Computes the lifecycle transition for activating `target`.
-pub fn plan_switch(
-    runtime: &RuntimeSnapshot,
-    target: &ServerProfile,
-    local_is_healthy: bool,
-) -> Result<SwitchPlan, String> {
+/// Computes the lifecycle transition for activating `target`. `local_port` is
+/// the running local server's, None when there is none or it does not answer.
+pub fn plan_switch(local_port: Option<u16>, target: &ServerProfile) -> Result<SwitchPlan, String> {
     match target.mode {
         ServerMode::Local => {
-            if let Some(port) = runtime.local_port {
-                if local_is_healthy {
-                    return Ok(SwitchPlan::ReuseLocal {
-                        port,
-                        origin: format!("http://127.0.0.1:{port}"),
-                    });
-                }
+            if let Some(port) = local_port {
+                return Ok(SwitchPlan::ReuseLocal {
+                    port,
+                    origin: format!("http://127.0.0.1:{port}"),
+                });
             }
             Ok(SwitchPlan::StartLocal)
         }
@@ -523,7 +501,7 @@ pub fn plan_switch(
                 .ok_or_else(|| "Remote profile is missing a server URL.".to_string())?;
             let origin = validate_and_normalize_origin(raw)?;
             Ok(SwitchPlan::ConnectRemote {
-                stop_local: runtime.local_port.is_some(),
+                stop_local: local_port.is_some(),
                 origin,
                 profile_name: target.name.clone(),
             })
@@ -914,22 +892,11 @@ mod tests {
         };
 
         // Initial launch to local: starts local server.
-        let empty = RuntimeSnapshot {
-            local_port: None,
-            active_origin: None,
-        };
-        assert_eq!(
-            plan_switch(&empty, &local, false).unwrap(),
-            SwitchPlan::StartLocal
-        );
+        assert_eq!(plan_switch(None, &local).unwrap(), SwitchPlan::StartLocal);
 
         // Local running -> Remote: stops local server and connects to remote.
-        let running_local = RuntimeSnapshot {
-            local_port: Some(41234),
-            active_origin: Some("http://127.0.0.1:41234".to_string()),
-        };
         assert_eq!(
-            plan_switch(&running_local, &remote, true).unwrap(),
+            plan_switch(Some(41234), &remote).unwrap(),
             SwitchPlan::ConnectRemote {
                 stop_local: true,
                 origin: "https://onq.example.org".to_string(),
@@ -939,7 +906,7 @@ mod tests {
 
         // Local running -> Local healthy: reuses existing local server.
         assert_eq!(
-            plan_switch(&running_local, &local, true).unwrap(),
+            plan_switch(Some(41234), &local).unwrap(),
             SwitchPlan::ReuseLocal {
                 port: 41234,
                 origin: "http://127.0.0.1:41234".to_string(),
@@ -947,14 +914,7 @@ mod tests {
         );
 
         // Remote -> Local: starts local server.
-        let on_remote = RuntimeSnapshot {
-            local_port: None,
-            active_origin: Some("https://onq.example.org".to_string()),
-        };
-        assert_eq!(
-            plan_switch(&on_remote, &local, false).unwrap(),
-            SwitchPlan::StartLocal
-        );
+        assert_eq!(plan_switch(None, &local).unwrap(), SwitchPlan::StartLocal);
     }
 
     #[test]
