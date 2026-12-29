@@ -502,7 +502,7 @@ func runForEachStep(
 	}
 	items, ok := rawItems.([]any)
 	if !ok {
-		return finish(out.Failed, fmt.Errorf("for_each: must give a list, got %s", valueTypeWord(rawItems)))
+		return finish(out.Failed, fmt.Errorf("for_each: must give a list, got %s", steps.ResolvedType(rawItems)))
 	}
 	if len(items) > workflow.MaxForEachItems {
 		return finish(out.Failed, fmt.Errorf("for_each: has %d items; at most %d are allowed", len(items), workflow.MaxForEachItems))
@@ -721,25 +721,6 @@ func runForEachItem(
 		if err := clock.Sleep(ctx, st.Retry.Wait(n)); err != nil {
 			return nil, n, err
 		}
-	}
-}
-
-func valueTypeWord(v any) string {
-	switch v.(type) {
-	case nil:
-		return "null"
-	case string:
-		return "text"
-	case int64, float64:
-		return "a number"
-	case bool:
-		return "true or false"
-	case map[string]any:
-		return "a map"
-	case []any:
-		return "a list"
-	default:
-		return fmt.Sprintf("%T", v)
 	}
 }
 
