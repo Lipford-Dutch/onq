@@ -98,6 +98,12 @@ jobs:
               throw new Error("Failed to set version in Cargo.toml");
             }
             fs.writeFileSync(cargoPath, updated);
+            // Stamp only the app. Cargo must reject any other lockfile change.
+            const lockPath = "desktop/src-tauri/Cargo.lock";
+            const lock = fs.readFileSync(lockPath, "utf8");
+            const app = /^(name = "onq-desktop"\r?\nversion = )"[^"]*"/m;
+            if (!app.test(lock)) throw new Error("Missing onq-desktop in Cargo.lock");
+            fs.writeFileSync(lockPath, lock.replace(app, (_, prefix) => prefix + JSON.stringify(ver)));
           '
 
       - name: Install Tauri CLI v2
@@ -116,7 +122,7 @@ jobs:
 
       - name: Build Tauri macOS app bundle
         working-directory: desktop
-        run: tauri build --target aarch64-apple-darwin --bundles app
+        run: tauri build --target aarch64-apple-darwin --bundles app -- --locked
 
       - name: Verify built app version
         env:
@@ -316,6 +322,12 @@ jobs:
               throw new Error("Failed to set version in Cargo.toml");
             }
             fs.writeFileSync(cargoPath, updated);
+            // Stamp only the app. Cargo must reject any other lockfile change.
+            const lockPath = "desktop/src-tauri/Cargo.lock";
+            const lock = fs.readFileSync(lockPath, "utf8");
+            const app = /^(name = "onq-desktop"\r?\nversion = )"[^"]*"/m;
+            if (!app.test(lock)) throw new Error("Missing onq-desktop in Cargo.lock");
+            fs.writeFileSync(lockPath, lock.replace(app, (_, prefix) => prefix + JSON.stringify(ver)));
           '
 
       - name: Install Tauri CLI v2
@@ -337,7 +349,7 @@ jobs:
       - name: Build Tauri Windows NSIS installer
         working-directory: desktop
         shell: pwsh
-        run: tauri build --bundles nsis
+        run: tauri build --bundles nsis -- --locked
 
       - name: Verify built app version
         shell: pwsh
@@ -488,6 +500,12 @@ jobs:
               throw new Error("Failed to set version in Cargo.toml");
             }
             fs.writeFileSync(cargoPath, updated);
+            // Stamp only the app. Cargo must reject any other lockfile change.
+            const lockPath = "desktop/src-tauri/Cargo.lock";
+            const lock = fs.readFileSync(lockPath, "utf8");
+            const app = /^(name = "onq-desktop"\r?\nversion = )"[^"]*"/m;
+            if (!app.test(lock)) throw new Error("Missing onq-desktop in Cargo.lock");
+            fs.writeFileSync(lockPath, lock.replace(app, (_, prefix) => prefix + JSON.stringify(ver)));
           '
 
       - name: Install Linux system dependencies
@@ -523,7 +541,7 @@ jobs:
         working-directory: desktop
         env:
           NO_STRIP: 'true'
-        run: tauri build --bundles deb,appimage
+        run: tauri build --bundles deb,appimage -- --locked
 
       - name: Verify built app version and stage Linux bundles
         env:

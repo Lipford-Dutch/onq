@@ -49,11 +49,11 @@ jobs:
 
       - name: Clippy
         working-directory: desktop/src-tauri
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --locked -- -D warnings
 
       - name: Test
         working-directory: desktop/src-tauri
-        run: cargo test
+        run: cargo test --locked
 
   check-cross:
     name: Desktop check (${{ matrix.os }})
@@ -70,8 +70,8 @@ jobs:
 
       - name: Cargo check
         working-directory: desktop/src-tauri
-        run: cargo check
+        run: cargo check --locked
 
       - name: Test
         working-directory: desktop/src-tauri
-        run: cargo test
+        run: cargo test --locked

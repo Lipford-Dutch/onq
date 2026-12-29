@@ -57,6 +57,7 @@ export default defineComponent({
 signature verification, 24-hour delivery deduplication, synchronous `respond`,
 and conditional branch rejoin via `steps.<name>.ran` are all built in.
 
+<!-- workflow -->
 ```yaml
 name: Billing webhook router
 on:
@@ -133,6 +134,7 @@ export default {
 in SQLite across restarts, follows pages while `cursor.more` is true (up to 20
 pages per poll), and starts one run per item.
 
+<!-- workflow -->
 ```yaml
 name: Poll new orders
 on:
@@ -169,6 +171,7 @@ environment secrets, plus a separate error-handling workflow.
 inputs through `env` (never interpolated into a `shell` string) and attach
 `on_failure` directly to the workflow.
 
+<!-- workflow -->
 ```yaml
 name: Nightly warehouse report
 overlap: skip
