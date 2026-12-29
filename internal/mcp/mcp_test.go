@@ -320,6 +320,260 @@ func TestHeadersStayOnTheServersHost(t *testing.T) {
 	}
 }
 
+// TestRedirects checks a call follows a redirect only within the server's
+// origin and with its method kept, and that nothing is sent anywhere else.
+func TestRedirects(t *testing.T) {
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	defer other.Close()
+	mux := http.NewServeMux()
+	var changed atomic.Int32
+	fake := (&mcpfake.Fake{}).Handler()
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			changed.Add(1)
+		}
+		fake.ServeHTTP(w, r)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	for _, c := range []struct {
+		name, to string
+		status   int
+		ok       bool
+	}{
+		{"/same307", server.URL + "/mcp", http.StatusTemporaryRedirect, true},
+		{"/same308", server.URL + "/mcp", http.StatusPermanentRedirect, true},
+		{"/same302", server.URL + "/mcp", http.StatusFound, false},
+		{"/other307", other.URL, http.StatusTemporaryRedirect, false},
+		{"/other308", other.URL, http.StatusPermanentRedirect, false},
+		{"/other302", other.URL, http.StatusFound, false},
+	} {
+		t.Run(c.name[1:], func(t *testing.T) {
+			mux.Handle(c.name, http.RedirectHandler(c.to, c.status))
+			m := NewManager(map[string]config.MCPServer{"s": {URL: server.URL + c.name}}, nil)
+			defer m.Close()
+			res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "hi"})
+			if c.ok && (err != nil || res.Text != "hi") {
+				t.Errorf("got %+v, %v", res, err)
+			}
+			if !c.ok && err == nil {
+				t.Errorf("the redirect was followed: %+v", res)
+			}
+		})
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Errorf("the other origin got %d requests", n)
+	}
+	if n := changed.Load(); n != 0 {
+		t.Errorf("%d calls became a GET", n)
+	}
+}
+
+// TestEventSizeLimit checks an answer over 16 MiB in one event is refused,
+// and one below it is read.
+func TestEventSizeLimit(t *testing.T) {
+	server := httptest.NewServer((&mcpfake.Fake{}).Handler())
+	defer server.Close()
+	m := NewManager(map[string]config.MCPServer{"s": {URL: server.URL}}, nil)
+	defer m.Close()
+	mib := strings.Repeat("x", 1<<20-1) // echo puts a space between copies
+	if res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": mib, "times": 15}); err != nil || len(res.Text) != 15<<20-1 {
+		t.Fatalf("15 MiB: %v", err)
+	}
+	if _, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": mib, "times": 17}); err == nil {
+		t.Error("an event over 16 MiB was accepted")
+	} else if !strings.Contains(err.Error(), "over the limit of 16 MiB") {
+		t.Errorf("the error does not name the limit: %v", err)
+	}
+}
+
+// TestAnsweredCallRunsOnce checks a call the server has begun to answer is
+// never sent again, however the answer fails, on the current protocol and on
+// the older one, where one bad answer ends the whole session.
+func TestAnsweredCallRunsOnce(t *testing.T) {
+	const small = `data: {"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"small"}]}}` + "\n\n"
+	stream := func(w http.ResponseWriter, text string) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, text)
+		w.(http.Flusher).Flush()
+	}
+	large := func(w http.ResponseWriter, id string) {
+		stream(w, fmt.Sprintf(strings.Replace(small, "small", strings.Repeat("x", 17<<20), 1), id))
+	}
+	cut := func(w http.ResponseWriter) { panic(http.ErrAbortHandler) }
+	// raw writes text as the whole answer, headers and all, and hangs up.
+	raw := func(text string) func(http.ResponseWriter, string) {
+		return func(w http.ResponseWriter, _ string) {
+			c, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			io.WriteString(c, text)
+			c.Close()
+		}
+	}
+	for _, c := range []struct {
+		name          string
+		first, second func(w http.ResponseWriter, id string)
+		want          string
+	}{
+		{"large then large", large, large, "over the limit of 16 MiB"},
+		{"large then small", large, nil, "over the limit of 16 MiB"},
+		{"cut in the status line", raw("HTTP/1.1 200"), nil, ""},
+		{"cut in the headers", raw("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"), nil, "not sent again"},
+		{"cut after the headers", raw("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n"), nil, ""},
+		{"json cut short", func(w http.ResponseWriter, _ string) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":`)
+			w.(http.Flusher).Flush()
+			cut(w)
+		}, nil, ""},
+		{"json that is not json", func(w http.ResponseWriter, _ string) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":`)
+		}, nil, ""},
+		{"stream cut before an event", func(w http.ResponseWriter, _ string) { stream(w, ": hi\n\n"); cut(w) }, nil, ""},
+		{"event that is not json", func(w http.ResponseWriter, _ string) { stream(w, "data: {\n\n") }, nil, ""},
+		{"stream cut and gone when resumed", func(w http.ResponseWriter, _ string) {
+			stream(w, "id: 1\nretry: 1\ndata:\n\n")
+			cut(w)
+		}, nil, ""},
+		{"server error", func(w http.ResponseWriter, _ string) { http.Error(w, "oops", http.StatusInternalServerError) }, nil, ""},
+	} {
+		for _, old := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/old=%v", c.name, old), func(t *testing.T) {
+				var ran atomic.Int32
+				ts := toolServer(t, old, func(w http.ResponseWriter, id, _ string) {
+					switch n := ran.Add(1); {
+					case n == 1:
+						c.first(w, id)
+					case n == 2 && c.second != nil:
+						c.second(w, id)
+					default:
+						stream(w, fmt.Sprintf(small, id))
+					}
+				})
+				m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+				defer m.Close()
+				res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
+				if n := ran.Load(); n != 1 {
+					t.Errorf("the tool ran %d times, want 1", n)
+				}
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("got %+v, %v; want an error with %q", res, err, c.want)
+				}
+				if c.second != nil {
+					return
+				}
+				if res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "b"}); err != nil || res.Text != "small" {
+					t.Errorf("the next call: %+v, %v", res, err)
+				}
+			})
+		}
+	}
+
+	// A connection closed with not one byte of an answer is the exception.
+	for _, old := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no answer at all is sent again/old=%v", old), func(t *testing.T) {
+			var ran atomic.Int32
+			ts := toolServer(t, old, func(w http.ResponseWriter, id, _ string) {
+				if ran.Add(1) == 1 {
+					raw("")(w, id)
+					return
+				}
+				stream(w, fmt.Sprintf(small, id))
+			})
+			m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+			defer m.Close()
+			if res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"}); err != nil || res.Text != "small" || ran.Load() != 2 {
+				t.Errorf("ran %d times, want 2: %+v, %v", ran.Load(), res, err)
+			}
+		})
+	}
+
+	// On the older protocol another call's bad answer closes the session
+	// under a call that is still being answered.
+	t.Run("another call ends the session", func(t *testing.T) {
+		var slow, bad atomic.Int32
+		begun, done := make(chan struct{}, 2), make(chan struct{})
+		ts := toolServer(t, true, func(w http.ResponseWriter, id, text string) {
+			if text == "bad" {
+				bad.Add(1)
+				stream(w, "data: {\n\n")
+				return
+			}
+			slow.Add(1)
+			stream(w, ": working\n\n")
+			begun <- struct{}{}
+			<-done
+		})
+		m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+		defer m.Close()
+		defer close(done)
+		if _, err := m.Tools(context.Background(), "s"); err != nil { // one session for both
+			t.Fatal(err)
+		}
+		ended := make(chan error, 1)
+		go func() {
+			_, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "slow"})
+			ended <- err
+		}()
+		<-begun
+		if _, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "bad"}); err == nil {
+			t.Error("the bad answer was accepted")
+		}
+		select {
+		case err := <-ended:
+			if err == nil || !strings.Contains(err.Error(), "not sent again") {
+				t.Errorf("the slow call: %v", err)
+			}
+		case <-begun:
+			t.Error("the slow call was sent again")
+		case <-time.After(10 * time.Second):
+			t.Error("the slow call did not end")
+		}
+		if slow.Load() != 1 || bad.Load() != 1 {
+			t.Errorf("the tools ran %d and %d times, want once each", slow.Load(), bad.Load())
+		}
+	})
+}
+
+// toolServer is the fake with call answering every tools/call; old makes it
+// speak the older protocol, with sessions.
+func toolServer(t *testing.T, old bool, call func(w http.ResponseWriter, id, text string)) *httptest.Server {
+	server := (&mcpfake.Fake{}).Server()
+	fake := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: !old})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			http.Error(w, "nothing to resume", http.StatusNotFound)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		var msg struct {
+			ID     json.RawMessage
+			Method string
+			Params struct{ Arguments struct{ Text string } }
+		}
+		json.Unmarshal(b, &msg)
+		switch {
+		case msg.Method == "tools/call":
+			if v := r.Header.Get("Mcp-Protocol-Version"); (v < "2026-07-28") != old {
+				t.Errorf("the call speaks protocol %q", v)
+			}
+			call(w, string(msg.ID), msg.Params.Arguments.Text)
+		case msg.Method == "server/discover" && old:
+			http.Error(w, "unknown method", http.StatusBadRequest)
+		default:
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			fake.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
 // TestCancelLeavesAnotherRunsCall checks a stopped call does not kill a
 // stdio server while another call on it is in progress.
 func TestCancelLeavesAnotherRunsCall(t *testing.T) {

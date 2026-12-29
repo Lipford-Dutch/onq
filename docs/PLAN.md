@@ -130,7 +130,7 @@ still proposals. Only the tests need cgo, for `-race`.
 |---|---|
 | `modernc.org/sqlite` (pinned v1.63.0) | SQLite without CGO, so one command cross-compiles |
 | `go.yaml.in/yaml/v4` (pinned v4.0.0) | Workflow files. `gopkg.in/yaml.v3` was the first choice but its repository is archived |
-| `github.com/modelcontextprotocol/go-sdk` (pinned v1.8.0) | MCP client for tool steps. The official SDK, import path `github.com/modelcontextprotocol/go-sdk/mcp`. Checked in M4 (2026-11-30): see below |
+| `github.com/modelcontextprotocol/go-sdk` (pinned v1.9.1) | MCP client for tool steps. The official SDK, import path `github.com/modelcontextprotocol/go-sdk/mcp`. Checked in M4 (2026-11-30): see below |
 | No cron module, decided on 2026-11-30 (M3) | `internal/workflow/cron.go` parses the five fields into bit sets and finds the next time in a zone with the standard library, in about 150 lines. `robfig/cron` has had no commits since 2024 and `netresearch/go-cron` is small; the format needs only numbers, ranges, lists and steps, and the daylight-saving rules OnQ wants (skip a time that does not exist, fire once for one that happens twice) are easier to state and test in code we own |
 | `cel.dev/cel-go` (pinned v0.33.4) | Expressions and conditions. CEL is built to evaluate input it does not trust and always terminates. The import path is `cel.dev/cel-go`, not `github.com/google/cel-go`: that path stops at v0.32.0 and its `go.mod` declares the new one, so `go get` refuses it |
 

@@ -87,7 +87,7 @@ func (MCP) Run(ctx context.Context, raw any) (any, error) {
 	}
 	var structured any
 	if res.Structured != nil {
-		if structured, err = DecodeJSON(bytes.NewReader(res.Structured)); err != nil {
+		if structured, err = DecodeWhole(bytes.NewReader(res.Structured)); err != nil {
 			return nil, fmt.Errorf("MCP server %q: reading the structured content: %v", server, err)
 		}
 	}

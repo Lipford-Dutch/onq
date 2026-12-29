@@ -22,7 +22,6 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
-	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
@@ -392,11 +391,11 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Name:        "run_workflow",
 		Description: "Run a workflow by slug with an optional JSON trigger payload, optional synchronous wait, and optional idempotency_key.",
 		Annotations: executing,
-	}, func(ctx context.Context, _ *sdk.CallToolRequest, in runWorkflowInput) (*sdk.CallToolResult, RunResult, error) {
+	}, func(ctx context.Context, req *sdk.CallToolRequest, in runWorkflowInput) (*sdk.CallToolResult, RunResult, error) {
 		if err := checkWorkflow(ctx, tokens.ScopeRun, in.Slug); err != nil {
 			return nil, RunResult{}, err
 		}
-		payload, err := decodePayload(in.Payload)
+		payload, err := decodePayload(req)
 		if err != nil {
 			return nil, RunResult{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
 		}
@@ -501,7 +500,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Name:        "rerun",
 		Description: "Re-run a past run, as REST and `onq rerun` do: by default it resumes from the step that failed or was cancelled and reuses the stored outputs of the steps before it; from_step starts at another step, all runs every step. It refuses, with the reason, when a reused output was redacted or cut or the steps changed.",
 		Annotations: executing,
-	}, func(ctx context.Context, _ *sdk.CallToolRequest, in rerunInput) (*sdk.CallToolResult, RunResult, error) {
+	}, func(ctx context.Context, req *sdk.CallToolRequest, in rerunInput) (*sdk.CallToolResult, RunResult, error) {
 		if err := checkAccess(ctx, tokens.ScopeRun, ""); err != nil {
 			return nil, RunResult{}, err
 		}
@@ -521,7 +520,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		payload := old.Payload
 		var newPayload any
 		if in.Payload != nil {
-			if payload, err = decodePayload(in.Payload); err != nil {
+			if payload, err = decodePayload(req); err != nil {
 				return nil, RunResult{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
 			}
 			newPayload = payload
@@ -594,7 +593,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Name:        "test_trigger",
 		Description: "Inspect and validate a workflow's trigger configuration and sample payload without modifying disk or starting a run.",
 		Annotations: readOnly,
-	}, func(ctx context.Context, _ *sdk.CallToolRequest, in testTriggerInput) (*sdk.CallToolResult, testTriggerOutput, error) {
+	}, func(ctx context.Context, req *sdk.CallToolRequest, in testTriggerInput) (*sdk.CallToolResult, testTriggerOutput, error) {
 		if err := checkWorkflow(ctx, tokens.ScopeRun, in.Slug); err != nil {
 			return nil, testTriggerOutput{}, err
 		}
@@ -602,7 +601,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err != nil {
 			return nil, testTriggerOutput{}, friendlyFileError(in.Slug, err)
 		}
-		payload, err := decodePayload(in.Payload)
+		payload, err := decodePayload(req)
 		if err != nil {
 			return nil, testTriggerOutput{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
 		}
@@ -733,11 +732,11 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Name:        "dry_run_workflow",
 		Description: "Preview a run of a workflow without running it: which steps would run, their resolved inputs (secrets redacted) and the if conditions, as REST POST /api/v1/workflows/{slug}/dry-run answers. Nothing is sent and no run is recorded.",
 		Annotations: readOnly,
-	}, func(ctx context.Context, _ *sdk.CallToolRequest, in dryRunInput) (*sdk.CallToolResult, *engine.DryRunResult, error) {
+	}, func(ctx context.Context, req *sdk.CallToolRequest, in dryRunInput) (*sdk.CallToolResult, *engine.DryRunResult, error) {
 		if err := checkWorkflow(ctx, tokens.ScopeRead, in.Slug); err != nil {
 			return nil, nil, err
 		}
-		payload, err := decodePayload(in.Payload)
+		payload, err := decodePayload(req)
 		if err != nil {
 			return nil, nil, codedError("INVALID_ARGUMENT", fmt.Sprintf("payload is not valid JSON: %v", err))
 		}
@@ -1043,15 +1042,18 @@ func waitResult(ctx context.Context, b Backend, res RunResult, wait bool, waitMS
 	return res, nil
 }
 
-func decodePayload(v any) (any, error) {
-	if v == nil {
-		return map[string]any{}, nil
+// decodePayload reads a call's payload from the arguments as they were sent:
+// in the tool's input struct the SDK has already made its numbers float64.
+func decodePayload(req *sdk.CallToolRequest) (any, error) {
+	var args struct {
+		Payload json.RawMessage `json:"payload"`
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
+	if len(req.Params.Arguments) > 0 {
+		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+			return nil, err
+		}
 	}
-	return steps.DecodeJSON(bytes.NewReader(b))
+	return api.DecodePayload(args.Payload)
 }
 
 func friendlyFileError(slug string, err error) error {

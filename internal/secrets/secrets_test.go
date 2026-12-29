@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -299,5 +300,15 @@ func TestSecretsHeldLockTimesOut(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("SetInFile took %v, expected bounded timeout", elapsed)
+	}
+}
+
+// A value of a shape Value does not know goes through JSON, which keeps a
+// whole number past 2^53 exact.
+func TestRedactorKeepsWholeNumbersExact(t *testing.T) {
+	r := NewRedactor(Map{"k": "abcdefgh"})
+	b, err := json.Marshal(r.Value([]map[string]any{{"id": int64(9007199254740993), "s": "abcdefgh"}}))
+	if want := `[{"id":9007199254740993,"s":"•••• ${secrets.k}"}]`; err != nil || string(b) != want {
+		t.Errorf("got %s, %v; want %s", b, err, want)
 	}
 }
