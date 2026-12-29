@@ -982,10 +982,16 @@ func idempotentRun(ctx context.Context, b Backend, scope, key, fp string, base R
 					if run, err := b.GetRun(id); err == nil {
 						res.Status = run.Status
 					}
-					return waitResult(ctx, b, res, wait, waitMS), nil
+					return waitResult(ctx, b, res, wait, waitMS)
+				}
+				body, err := api.RedactRunReplay(rec.Response, b.Redactor)
+				if err != nil {
+					return RunResult{}, err
 				}
 				var cached RunResult
-				if err := json.Unmarshal([]byte(rec.Response), &cached); err != nil {
+				dec := json.NewDecoder(bytes.NewReader(body))
+				dec.UseNumber()
+				if err := dec.Decode(&cached); err != nil {
 					return RunResult{}, err
 				}
 				return cached, nil
@@ -998,7 +1004,10 @@ func idempotentRun(ctx context.Context, b Backend, scope, key, fp string, base R
 		return RunResult{}, err
 	}
 	claim.Started(res.RunID)
-	res = waitResult(ctx, b, res, wait, waitMS)
+	res, err = waitResult(ctx, b, res, wait, waitMS)
+	if err != nil {
+		return RunResult{}, err
+	}
 	if claim != nil {
 		if raw, err := json.Marshal(res); err == nil {
 			// The status REST answers, so either surface can replay it.
@@ -1013,14 +1022,17 @@ func idempotentRun(ctx context.Context, b Backend, scope, key, fp string, base R
 }
 
 // waitResult, with wait, waits for res's run to end and adds the outcome.
-func waitResult(ctx context.Context, b Backend, res RunResult, wait bool, waitMS int) RunResult {
+func waitResult(ctx context.Context, b Backend, res RunResult, wait bool, waitMS int) (RunResult, error) {
 	if !wait {
-		return res
+		return res, nil
 	}
 	run, completed := b.WaitRun(ctx, res.RunID, waitMS)
 	res.Completed = &completed
 	if run != nil {
-		red, _ := b.Redactor()
+		red, err := b.Redactor()
+		if err != nil {
+			return RunResult{}, err
+		}
 		res.Status = run.Status
 		res.Error = red.String(run.Error)
 		if completed {
@@ -1028,7 +1040,7 @@ func waitResult(ctx context.Context, b Backend, res RunResult, wait bool, waitMS
 			res.Run = &d
 		}
 	}
-	return res
+	return res, nil
 }
 
 func decodePayload(v any) (any, error) {

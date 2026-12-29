@@ -62,10 +62,13 @@ steps:
 	t.Cleanup(func() { db.Close() })
 
 	sec := secrets.Map{"api_key": secretVal}
+	secretPath := filepath.Join(dir, secrets.FileName)
 	svc := triggers.New(triggers.Options{
-		Dir:     wfDir,
-		DB:      db,
-		Secrets: sec,
+		Dir:         wfDir,
+		DB:          db,
+		Secrets:     sec,
+		SecretsFile: secretPath,
+		LoadSecrets: func() (secrets.Store, error) { return secrets.OpenFile(secretPath) },
 	})
 	svc.Start()
 	t.Cleanup(func() { svc.Stop(2 * time.Second) })
@@ -164,6 +167,61 @@ func TestAuthScopesAndConcurrentBurst(t *testing.T) {
 	close(errs)
 	for code := range errs {
 		t.Fatalf("concurrent valid request got status %d, want 200", code)
+	}
+}
+
+func TestRedactRunReplay(t *testing.T) {
+	load := func() (*secrets.Redactor, error) {
+		return secrets.NewRedactor(secrets.Map{"key": "later-value", "other": "workflow"}), nil
+	}
+	for _, body := range []string{
+		`{"workflow":"echo","run_id":9007199254740993,"error":"later-value"}`,
+		`{"workflow":"echo","run_id":9007199254740993,"run":{"error":"later-value","workflow_yaml":"later-value","payload":{"later-value":true},"steps":[{"error":"later-value","input":["later-value"],"output":"later-value"}]}}`,
+	} {
+		raw, err := RedactRunReplay(body, load)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(raw)
+		if strings.Contains(got, "later-value") || strings.Count(got, secrets.Mask) != strings.Count(body, "later-value") {
+			t.Error("expected a mask for every occurrence")
+		}
+		if !strings.Contains(got, `"workflow":"echo"`) || !strings.Contains(got, `"run_id":9007199254740993`) {
+			t.Error("replay changed a protocol field or run ID")
+		}
+	}
+}
+
+func TestWaitedRunReplay(t *testing.T) {
+	env := newTestEnv(t)
+	const literal = "later-value-5521"
+	const body = `{"payload":{"name":"later-value-5521"},"wait":true}`
+	headers := map[string]string{"Idempotency-Key": "waited"}
+	run := func() *httptest.ResponseRecorder {
+		return env.do("POST", "/api/v1/workflows/echo/run", env.runToken, body, headers)
+	}
+	first := run()
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), literal) {
+		t.Fatal("expected the original payload")
+	}
+	path := filepath.Join(env.dir, secrets.FileName)
+	if err := secrets.SetInFile(path, "api_key", env.secretVal); err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.SetInFile(path, "later", literal); err != nil {
+		t.Fatal(err)
+	}
+	env.svc.Scan()
+	if env.handler.redactor().String(literal) == literal {
+		t.Fatal("service has not loaded the updated secrets")
+	}
+	replay := run()
+	if replay.Code != http.StatusOK || replay.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("expected replay, got %d %v", replay.Code, replay.Header())
+	}
+	got := replay.Body.String()
+	if strings.Contains(got, literal) || !strings.Contains(got, secrets.Mask+" ${secrets.later}") {
+		t.Error("expected the current mask in the replay")
 	}
 }
 
