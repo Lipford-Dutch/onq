@@ -87,11 +87,10 @@ func TestCancelRunAndLiveRefreshPause(t *testing.T) {
 	if !strings.Contains(body, `/runs/7?live=0`) {
 		t.Errorf("missing pause auto-refresh link")
 	}
-	if strings.Contains(body, `button--primary" type="submit">`) && strings.Contains(body, `Re-run`) {
-		// Verify Re-run is NOT primary while running
-		if strings.Contains(body, `class="button button--primary" type="submit"><svg`) && strings.Contains(body, `Re-run`) {
-			t.Errorf("Re-run should be demoted while running")
-		}
+	_, after, found := strings.Cut(body, `action="/runs/7/rerun">`)
+	form, _, closed := strings.Cut(after, "</form>")
+	if !found || !closed || !strings.Contains(plain(form), `<button class="button" type="submit">Re-run</button>`) {
+		t.Error("expected a secondary Re-run button on the running run")
 	}
 	if !strings.Contains(body, `for step_one`) {
 		t.Errorf("expected unique step name in summary label")

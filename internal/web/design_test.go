@@ -106,9 +106,9 @@ func fetch(t *testing.T, u string) (*http.Response, string) {
 
 func everyStatus() []store.Run {
 	var runs []store.Run
-	for i, s := range []string{out.OK, out.Failed, out.Skipped, out.Running} {
+	for i, s := range []string{out.OK, out.Failed, out.Skipped, out.Running, out.Queued, out.Cancelled} {
 		r := store.Run{ID: int64(i + 1), Workflow: "w", Trigger: "manual", Status: s, Started: t0, Payload: map[string]any{}}
-		if s != out.Running {
+		if s != out.Running && s != out.Queued {
 			r.Finished = t0.Add(1500 * time.Millisecond)
 		}
 		runs = append(runs, r)
@@ -121,28 +121,34 @@ var pillRE = regexp.MustCompile(`<span class="status status--([a-z]*)">([^<]*)</
 // TestStatusWords checks every pill shows its word, the class and the word
 // agree, and the words are the CLI's.
 func TestStatusWords(t *testing.T) {
-	srv := fakeSite(t, secrets.Map{}, everyStatus(), nil)
-	seen := map[string]bool{}
-	for _, p := range []string{"/runs", "/runs/1", "/runs/2", "/runs/3", "/runs/4"} {
-		_, body := fetch(t, srv.URL+p)
+	runs := everyStatus()
+	srv := fakeSite(t, secrets.Map{}, runs, nil)
+	check := func(path string) map[string]bool {
+		t.Helper()
+		_, body := fetch(t, srv.URL+path)
 		body = plain(body)
-		for _, m := range pillRE.FindAllStringSubmatch(body, -1) {
+		pills := pillRE.FindAllStringSubmatch(body, -1)
+		if strings.Count(body, `class="status `) != len(pills) {
+			t.Errorf("%s: a pill without its word", path)
+		}
+		seen := map[string]bool{}
+		for _, m := range pills {
 			if m[1] != m[2] {
-				t.Errorf("%s: pill class %q shows %q", p, m[1], m[2])
+				t.Errorf("%s: pill class %q shows %q", path, m[1], m[2])
 			}
 			seen[m[2]] = true
 		}
-		if strings.Count(body, `class="status `) != len(pillRE.FindAllString(body, -1)) {
-			t.Errorf("%s: a pill without its word", p)
+		return seen
+	}
+	list := check("/runs")
+	for _, run := range runs {
+		detail := check(fmt.Sprintf("/runs/%d", run.ID))
+		if !list[run.Status] || !detail[run.Status] {
+			t.Errorf("missing %q pill: list %v, detail %v", run.Status, list, detail)
 		}
 	}
-	for _, w := range []string{out.Running, out.OK, out.Failed, out.Skipped} {
-		if !seen[w] {
-			t.Errorf("no pill says %q", w)
-		}
-	}
-	if len(seen) != 4 {
-		t.Errorf("pills say %v; the only words are the CLI's four", seen)
+	if len(list) != len(runs) {
+		t.Errorf("unexpected status words: %v", list)
 	}
 }
 

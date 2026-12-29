@@ -124,7 +124,7 @@ func TestHiddenWorkflowsAreNotFound(t *testing.T) {
 		t.Helper()
 		h := strings.ReplaceAll(hidden.Body.String(), hiddenID, "ID")
 		a := strings.ReplaceAll(absent.Body.String(), absentID, "ID")
-		if hidden.Code != http.StatusNotFound || h != a || strings.Contains(h, "beta") {
+		if hidden.Code != http.StatusNotFound || absent.Code != http.StatusNotFound || h != a || strings.Contains(h, "beta") {
 			t.Errorf("%s: hidden %d %s, absent %d %s", what, hidden.Code, hidden.Body, absent.Code, absent.Body)
 		}
 	}
@@ -142,14 +142,39 @@ func TestHiddenWorkflowsAreNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.svc.Scan()
-	for _, c := range []struct{ method, path, body string }{
-		{"GET", "/api/v1/workflows/%s", ""},
-		{"POST", "/api/v1/workflows/%s/run", "{}"},
-		{"POST", "/api/v1/workflows/%s/dry-run", "{}"},
-	} {
-		same(c.method+" "+c.path,
-			env.do(c.method, fmt.Sprintf(c.path, "beta"), env.runToken, c.body, nil),
-			env.do(c.method, fmt.Sprintf(c.path, "gamma"), env.runToken, c.body, nil), "beta", "gamma")
+	if rr := env.do("GET", "/api/v1/workflows/beta", env.readToken, "", nil); rr.Code != http.StatusOK {
+		t.Fatalf("unrestricted read of beta: %d %s", rr.Code, rr.Body)
+	}
+	editor := env.addToken(t, "editor", []tokens.Scope{tokens.ScopeEdit}, "echo")
+	for _, path := range []string{"/api/v1/workflows", "/api/v1/skill.md"} {
+		rr := env.do("GET", path, editor, "", nil)
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Echo flow") || strings.Contains(rr.Body.String(), "beta") {
+			t.Errorf("%s for echo only: status %d, expected Echo flow and no beta", path, rr.Code)
+		}
+	}
+	if rr := env.do("GET", "/api/v1/runs?workflow=beta", editor, "", nil); rr.Code != http.StatusForbidden {
+		t.Errorf("runs filtered by beta: %d %s", rr.Code, rr.Body)
+	}
+	if rr := env.do("POST", "/api/v1/workflows", editor, `{"slug":"beta","text":"name: Other"}`, nil); rr.Code != http.StatusForbidden {
+		t.Errorf("create beta: %d %s", rr.Code, rr.Body)
+	}
+	same("validate by body",
+		env.do("POST", "/api/v1/workflows/validate", editor, `{"slug":"beta"}`, nil),
+		env.do("POST", "/api/v1/workflows/validate", editor, `{"slug":"gamma"}`, nil), "beta", "gamma")
+	// Exercise every slug route with sufficient scope, including new ones.
+	for _, route := range env.handler.routes() {
+		method, path, _ := strings.Cut(route.pattern, " ")
+		if !strings.Contains(path, "/workflows/{slug}") {
+			continue
+		}
+		token := env.runToken
+		if route.scope == tokens.ScopeEdit {
+			token = editor
+		}
+		request := func(slug string) *httptest.ResponseRecorder {
+			return env.do(method, strings.Replace(path, "{slug}", slug, 1), token, "{}", nil)
+		}
+		same(route.pattern, request("beta"), request("gamma"), "beta", "gamma")
 	}
 }
 

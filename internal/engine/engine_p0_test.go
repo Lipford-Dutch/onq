@@ -63,6 +63,16 @@ on_failure:
 	if got.Status != out.Failed || len(got.Steps) != 3 {
 		t.Fatalf("stored run: status=%s steps=%d", got.Status, len(got.Steps))
 	}
+
+	// A cancelled parent context (e.g. shutdown) still permits cleanup.
+	// Explicit user cancellation is covered by TestCancelByPersonIsCancelled.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stopped := engine.Run(ctx, wf, nil, engine.Options{Secrets: sec})
+	if stopped.Status != out.Failed || len(stopped.Steps) != 2 ||
+		stopped.Steps[0].Status != out.Failed || stopped.Steps[1].Name != "recover" || stopped.Steps[1].Status != out.OK {
+		t.Fatalf("after parent cancellation: %s, steps %+v", stopped.Status, stopped.Steps)
+	}
 }
 
 func TestStepStartedAndQueuedStoreLifecycle(t *testing.T) {
