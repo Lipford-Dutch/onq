@@ -199,5 +199,3 @@
 </section>
 {{end}}
 {{end}}
-
-{{define "used-by"}}{{range $i, $u := .}}{{if $i}}, {{end}}{{if $u.Href}}<a class="data" href="{{$u.Href}}">{{$u.Label}}</a>{{else}}{{$u.Label}}{{end}}{{end}}{{end}}
