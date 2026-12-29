@@ -1631,9 +1631,8 @@ fn connect_profile(
 ) -> Result<DesktopStateSnapshot, String> {
     let target = {
         let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
-        let profile = rt.store.select_profile(&id)?;
-        rt.store.save(&state.config_path)?;
-        profile
+        rt.store
+            .commit(&state.config_path, |s| s.select_profile(&id))?
     };
     activate_profile(handle, state.inner().clone(), target);
     Ok(state.snapshot())
@@ -1663,8 +1662,8 @@ fn add_remote_profile(
 ) -> Result<DesktopStateSnapshot, String> {
     {
         let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
-        rt.store.add_remote(&name, &url)?;
-        rt.store.save(&state.config_path)?;
+        rt.store
+            .commit(&state.config_path, |s| s.add_remote(&name, &url))?;
     }
     Ok(state.snapshot())
 }
@@ -1679,13 +1678,14 @@ fn update_remote_profile(
 ) -> Result<DesktopStateSnapshot, String> {
     let updated_active = {
         let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
-        let updated = rt.store.update_remote(&id, &name, &url)?;
+        let updated = rt
+            .store
+            .commit(&state.config_path, |s| s.update_remote(&id, &name, &url))?;
         let is_active = rt.store.active_profile_id == updated.id;
         if is_active {
             rt.allowed_origin = updated.url.clone();
             rt.active_origin = None;
         }
-        rt.store.save(&state.config_path)?;
         if is_active {
             Some(updated)
         } else {
@@ -1706,12 +1706,13 @@ fn remove_remote_profile(
 ) -> Result<DesktopStateSnapshot, String> {
     let (was_active, fallback_profile) = {
         let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
-        let was_active = rt.store.remove_remote(&id)?;
+        let was_active = rt
+            .store
+            .commit(&state.config_path, |s| s.remove_remote(&id))?;
         if was_active {
             rt.allowed_origin = None;
             rt.active_origin = None;
         }
-        rt.store.save(&state.config_path)?;
         (was_active, rt.store.active_profile())
     };
     if was_active {
@@ -1888,8 +1889,14 @@ fn main() {
                         if should_hide_on_close(tray_active, quitting_now) {
                             let first_close = !rt.store.tray_notice_shown;
                             if first_close {
-                                rt.store.tray_notice_shown = true;
-                                let _ = rt.store.save(&state_for_close.config_path);
+                                let saved = rt.store.commit(&state_for_close.config_path, |s| {
+                                    s.tray_notice_shown = true;
+                                    Ok(())
+                                });
+                                if saved.is_err() {
+                                    // Not again until the next launch.
+                                    rt.store.tray_notice_shown = true;
+                                }
                             }
                             (true, first_close)
                         } else {
@@ -2220,26 +2227,36 @@ mod tests {
         assert!(html.contains("only while the local workspace is active"));
     }
 
-    /// The body of one function in the launcher's script.
-    fn launcher_function(name: &str) -> String {
-        let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/index.html");
-        let html = fs::read_to_string(ui).unwrap().replace("\r\n", "\n");
-        let start = html.find(&format!("function {name}(")).unwrap();
-        let end = html[start..].find("\n      }\n").unwrap();
-        html[start..start + end].to_string()
-    }
-
     #[test]
-    fn launcher_reports_a_failed_remove_and_a_failed_copy() {
-        // The add and edit form is hidden while a server is being removed,
-        // so its error line cannot carry the reason.
-        let remove = launcher_function("removeProfile");
-        assert!(remove.contains("showProfileListError(err)"), "{remove}");
-        assert!(!remove.contains("showFormError(err)"), "{remove}");
-
-        // execCommand says by its answer, not an exception, that it failed.
-        let copy = launcher_function("copyDataFolderPath");
-        assert!(copy.contains("if (!copied) throw"), "{copy}");
+    fn launcher_reports_failures() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let run = Command::new("node")
+            .arg(dir.join("tests/launcher.js"))
+            .arg(dir.join("../ui/index.html"))
+            .output();
+        let run = match run {
+            Ok(run) => run,
+            // Every CI runner has Node; a machine without it can still test.
+            Err(e) if std::env::var_os("CI").is_none() => {
+                eprintln!("skipped: this test needs node ({e})");
+                return;
+            }
+            Err(e) => panic!("this test needs node: {e}"),
+        };
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let seen: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        // The add and edit form is hidden while a server is being removed.
+        assert_eq!(seen["remove_error"], "disk full");
+        assert_eq!(seen["after_copy"], "Copied");
+        assert_eq!(seen["after_refusal"], "Copy path");
+        assert!(seen["copy_error"]
+            .as_str()
+            .unwrap()
+            .contains("Could not copy path"));
     }
 
     #[test]

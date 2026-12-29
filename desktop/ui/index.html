@@ -1000,6 +1000,7 @@
 
       async function copyDataFolderPath() {
         showDataFolderError("");
+        btnCopyDataFolder.textContent = "Copy path";
         var text = (state && state.app_data_dir) || dataFolderPathEl.textContent || "";
         if (!text || text === "Loading…") return;
         try {

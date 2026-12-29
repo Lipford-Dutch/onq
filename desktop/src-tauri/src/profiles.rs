@@ -142,7 +142,7 @@ pub fn validate_and_normalize_origin(raw: &str) -> Result<String, String> {
         .map(|(_, rest)| rest.strip_suffix('/').unwrap_or(rest))
         .unwrap_or_default();
     if authority.is_empty()
-        || authority.contains(['/', '\\', '@'])
+        || authority.contains(['/', '\\', '@', '%'])
         || trimmed.contains(char::is_control)
     {
         return Err(
@@ -150,16 +150,17 @@ pub fn validate_and_normalize_origin(raw: &str) -> Result<String, String> {
                 .to_string(),
         );
     }
-    if scheme == "http" {
+    // An IPv6 host keeps its brackets and an international name is converted,
+    // so only these two are compared with what was typed.
+    if scheme == "http" || matches!(parsed.host(), Some(url::Host::Ipv4(_))) {
         let typed_host = authority.split(':').next().unwrap_or_default();
         if !typed_host.eq_ignore_ascii_case(host) {
-            return Err(
-                "Remote servers must use https:// (http:// is only allowed for localhost or 127.0.0.1)."
-                    .to_string(),
-            );
+            return Err(format!(
+                "This address means {host}. Enter it that way if it is the server you want."
+            ));
         }
     }
-    if host == "tauri.localhost" {
+    if host.trim_end_matches('.') == "tauri.localhost" {
         return Err("This hostname is reserved for the desktop app.".to_string());
     }
 
@@ -318,7 +319,8 @@ impl ProfileStore {
         store
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    /// Writes the store. Changes go through `commit`, so only it calls this.
+    fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed creating config directory: {e}"))?;
@@ -346,6 +348,20 @@ impl ProfileStore {
             let _ = fs::remove_file(&tmp_path);
         }
         saved
+    }
+
+    /// Makes `change` and saves it. When either fails, the store keeps what it
+    /// had, so memory never says more than the file and a retry can work.
+    pub fn commit<T>(
+        &mut self,
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut next = self.clone();
+        let done = change(&mut next)?;
+        next.save(path)?;
+        *self = next;
+        Ok(done)
     }
 
     pub fn all_profiles(&self) -> Vec<ServerProfile> {
@@ -620,14 +636,77 @@ mod tests {
             "https://exam\tple.org",
             "https://tauri.localhost",
             "https://tauri.localhost:8443",
+            "https://tauri.localhost.",
+            "https://TAURI.localhost.:8443",
             "http://127.1",
             "http://2130706433",
+            "https://127.1",
+            "https://2130706433",
+            "https://0x7f000001",
+            "https://0177.0.0.1:8443",
+            "https://127.0.0.1.",
+            "https://\u{ff11}27.0.0.1",
+            "https://ex%61mple.org",
         ] {
             assert!(
                 validate_and_normalize_origin(input).is_err(),
                 "expected '{input}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn plain_addresses_and_international_names_are_accepted() {
+        for (input, want) in [
+            ("https://127.0.0.1:8443", "https://127.0.0.1:8443"),
+            ("https://192.168.1.50/", "https://192.168.1.50"),
+            ("https://[::1]:8443", "https://[::1]:8443"),
+            (
+                "https://b\u{fc}cher.example",
+                "https://xn--bcher-kva.example",
+            ),
+        ] {
+            assert_eq!(validate_and_normalize_origin(input).unwrap(), want);
+        }
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_is_not_made() {
+        let path = temp_config_path("commit");
+        let mut store = ProfileStore::default();
+        let id = store
+            .commit(&path, |s| s.add_remote("Ops", "https://onq.example.org"))
+            .unwrap()
+            .id;
+        store.commit(&path, |s| s.select_profile(&id)).unwrap();
+        let before = store.clone();
+
+        // A folder where the file goes makes every save fail.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(store.commit(&path, |s| s.remove_remote(&id)).is_err());
+        assert!(store
+            .commit(&path, |s| s.update_remote(
+                &id,
+                "New",
+                "https://b.example.org"
+            ))
+            .is_err());
+        assert!(store
+            .commit(&path, |s| s.add_remote("B", "https://b.example.org"))
+            .is_err());
+        assert!(store
+            .commit(&path, |s| s.select_profile(LOCAL_PROFILE_ID))
+            .is_err());
+        assert_eq!(store, before);
+
+        // The same remove works once the file can be written.
+        fs::remove_dir(&path).unwrap();
+        assert!(store.commit(&path, |s| s.remove_remote(&id)).unwrap());
+        assert!(store.remote_profiles.is_empty());
+        assert_eq!(ProfileStore::load(&path), store);
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
