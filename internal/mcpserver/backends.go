@@ -97,32 +97,7 @@ func (s *ServedBackend) ListWorkflows(_ context.Context) ([]WorkflowSummary, err
 	loaded := s.service.Loaded()
 	res := make([]WorkflowSummary, 0, len(loaded))
 	for _, l := range loaded {
-		wf := l.Workflow
-		if wf == nil {
-			src, _ := os.ReadFile(filepath.Join(s.service.Dir(), l.File))
-			wf, _ = workflow.Parse(l.File, src, s.service.Secrets())
-		}
-		enabled := true
-		name, trig, detail, nsteps := "", "", "", 0
-		slug := workflow.Slug(l.File)
-		if wf != nil {
-			slug = wf.Slug
-			enabled = wf.Enabled()
-			name = wf.Name
-			trig = wf.Trigger.Kind
-			detail = wf.Trigger.Detail()
-			nsteps = len(wf.Steps)
-		}
-		res = append(res, WorkflowSummary{
-			Slug:    slug,
-			File:    l.File,
-			Name:    name,
-			Enabled: enabled,
-			Trigger: trig,
-			Detail:  detail,
-			Steps:   nsteps,
-			Valid:   len(l.Invalid) == 0 && l.Workflow != nil,
-		})
+		res = append(res, api.SummarizeWorkflow(s.service, l))
 	}
 	return res, nil
 }

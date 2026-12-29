@@ -20,17 +20,22 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
+// WorkflowSummary is the common workflow listing for REST and MCP.
+type WorkflowSummary struct {
+	Slug    string `json:"slug"`
+	File    string `json:"file"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Trigger string `json:"trigger"`
+	Detail  string `json:"detail"`
+	Steps   int    `json:"steps"`
+	Valid   bool   `json:"valid"`
+}
+
 type workflowSummary struct {
-	Slug    string                  `json:"slug"`
-	File    string                  `json:"file"`
-	Name    string                  `json:"name"`
-	Enabled bool                    `json:"enabled"`
-	Trigger string                  `json:"trigger"`
-	Detail  string                  `json:"detail"`
-	Steps   int                     `json:"steps"`
-	Valid   bool                    `json:"valid"`
-	Errors  []string                `json:"errors,omitempty"`
-	Health  *triggers.TriggerHealth `json:"health,omitempty"`
+	WorkflowSummary
+	Errors []string                `json:"errors,omitempty"`
+	Health *triggers.TriggerHealth `json:"health,omitempty"`
 }
 
 type workflowDetail struct {
@@ -50,6 +55,29 @@ func GitOutcome(g wfiles.GitResult) *wfiles.GitResult {
 	return &g
 }
 
+// SummarizeWorkflow includes the parsed fields of an invalid file when available.
+// The caller filters by token and redacts the display fields before sending them.
+func SummarizeWorkflow(svc *triggers.Service, l triggers.Loaded) WorkflowSummary {
+	wf := l.Workflow
+	if wf == nil {
+		src, _ := os.ReadFile(filepath.Join(svc.Dir(), l.File))
+		wf, _ = workflow.Parse(l.File, src, svc.Secrets())
+	}
+	summary := WorkflowSummary{
+		Slug: workflow.Slug(l.File), File: l.File, Enabled: true,
+		Valid: len(l.Invalid) == 0 && l.Workflow != nil,
+	}
+	if wf != nil {
+		summary.Slug = wf.Slug
+		summary.Enabled = wf.Enabled()
+		summary.Name = wf.Name
+		summary.Trigger = wf.Trigger.Kind
+		summary.Detail = wf.Trigger.Detail()
+		summary.Steps = len(wf.Steps)
+	}
+	return summary
+}
+
 func (h *Handler) handleListWorkflows(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
 	loaded := h.opts.Service.Loaded()
 	red := h.redactor()
@@ -59,20 +87,10 @@ func (h *Handler) handleListWorkflows(w http.ResponseWriter, r *http.Request, p 
 		if !p.AllowsWorkflow(slug) {
 			continue
 		}
-		wf := l.Workflow
-		if wf == nil {
-			src, _ := os.ReadFile(filepath.Join(h.opts.Service.Dir(), l.File))
-			wf, _ = workflow.Parse(l.File, src, h.opts.Service.Secrets())
-		}
-		enabled := true
-		name, trig, detail, nsteps := "", "", "", 0
-		if wf != nil {
-			enabled = wf.Enabled()
-			name = red.String(wf.Name)
-			trig = wf.Trigger.Kind
-			detail = red.String(wf.Trigger.Detail())
-			nsteps = len(wf.Steps)
-		}
+		summary := SummarizeWorkflow(h.opts.Service, l)
+		summary.Slug = slug
+		summary.Name = red.String(summary.Name)
+		summary.Detail = red.String(summary.Detail)
 		var errs []string
 		for _, e := range l.Invalid {
 			errs = append(errs, red.String(e))
@@ -84,16 +102,9 @@ func (h *Handler) handleListWorkflows(w http.ResponseWriter, r *http.Request, p 
 			th = &cp
 		}
 		out = append(out, workflowSummary{
-			Slug:    slug,
-			File:    l.File,
-			Name:    name,
-			Enabled: enabled,
-			Trigger: trig,
-			Detail:  detail,
-			Steps:   nsteps,
-			Valid:   len(l.Invalid) == 0 && l.Workflow != nil,
-			Errors:  errs,
-			Health:  th,
+			WorkflowSummary: summary,
+			Errors:          errs,
+			Health:          th,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"workflows": out})
