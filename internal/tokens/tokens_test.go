@@ -59,13 +59,13 @@ func TestGenerateAndVerify(t *testing.T) {
 	if p.Name != "ci-bot" || p.FiredBy() != "token:ci-bot" {
 		t.Fatalf("unexpected principal: %+v", p)
 	}
-	if !p.Allows(ScopeRead, "deploy") || !p.Allows(ScopeRun, "build") {
+	if !p.HasScope(ScopeRead) || !p.HasScope(ScopeRun) || !p.AllowsWorkflow("deploy") || !p.AllowsWorkflow("build") {
 		t.Fatalf("expected read/run on allowed workflows")
 	}
-	if p.Allows(ScopeEdit, "deploy") {
+	if p.HasScope(ScopeEdit) {
 		t.Fatalf("should not allow edit")
 	}
-	if p.Allows(ScopeRun, "other") {
+	if p.AllowsWorkflow("other") {
 		t.Fatalf("should not allow workflow outside allow-list")
 	}
 

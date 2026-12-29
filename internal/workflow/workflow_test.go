@@ -323,7 +323,7 @@ func TestCheckCron(t *testing.T) {
 		"0 0 * * 1-5/2 x": "has 6 fields",
 	}
 	for in, want := range cases {
-		got := checkCron(in)
+		_, got := parseCron(in)
 		if (want == "") != (got == "") || !strings.Contains(got, want) {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
@@ -421,9 +421,9 @@ func TestCronNext(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			cron, err := ParseCron(c.cron)
-			if err != nil {
-				t.Fatal(err)
+			cron, msg := parseCron(c.cron)
+			if msg != "" {
+				t.Fatal(msg)
 			}
 			got := at(c.after)
 			for _, w := range c.want {
@@ -437,10 +437,10 @@ func TestCronNext(t *testing.T) {
 }
 
 func TestCronNeverHappens(t *testing.T) {
-	if msg := checkCron("0 0 30 2 *"); !strings.Contains(msg, "never happens") {
+	if _, msg := parseCron("0 0 30 2 *"); !strings.Contains(msg, "never happens") {
 		t.Errorf("got %q", msg)
 	}
-	if msg := checkCron("0 0 30 2 1"); msg != "" {
+	if _, msg := parseCron("0 0 30 2 1"); msg != "" {
 		t.Errorf("with a day of week set it happens on Mondays in February: %q", msg)
 	}
 }

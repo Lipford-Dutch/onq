@@ -23,22 +23,6 @@ type Cron struct {
 	domRestricted, dowRestricted bool
 }
 
-// checkCron returns a message when s is not a five-field cron line using
-// numbers, *, ranges (1-5), lists (1,15) and steps (*/10).
-func checkCron(s string) string {
-	_, msg := parseCron(s)
-	return msg
-}
-
-// ParseCron parses a cron line that validation has accepted.
-func ParseCron(s string) (*Cron, error) {
-	c, msg := parseCron(s)
-	if msg != "" {
-		return nil, fmt.Errorf("%s", msg)
-	}
-	return c, nil
-}
-
 func parseCron(s string) (*Cron, string) {
 	fields := strings.Fields(s)
 	if len(fields) != 5 {

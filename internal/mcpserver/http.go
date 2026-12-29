@@ -1,8 +1,6 @@
 package mcpserver
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"strings"
@@ -19,9 +17,6 @@ const DefaultMaxBody int64 = 1 << 20
 
 // HTTPOptions configures the streamable HTTP MCP handler for `POST /mcp`.
 type HTTPOptions struct {
-	// Token is a static bearer secret (legacy `mcp_token` or tests).
-	// Prefer Auth for live-reloaded scoped tokens + legacy fallback.
-	Token string
 	// Auth authenticates scoped tokens and optional live legacy mcp_token.
 	Auth *tokens.Authenticator
 	// TrustProxy honors the last X-Forwarded-For entry for rate limiting and
@@ -41,7 +36,7 @@ type HTTPOptions struct {
 // slowed by client address, while valid authenticated concurrent bursts never
 // trigger lockout.
 func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
-	if opts.Auth == nil && opts.Token == "" {
+	if opts.Auth == nil {
 		return http.NotFoundHandler()
 	}
 	if opts.Now == nil {
@@ -59,13 +54,8 @@ func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
 		DisableLocalhostProtection: opts.TrustProxy,
 	})
 	lim := lockout.New()
-	var wantSum [32]byte
-	if opts.Token != "" {
-		wantSum = sha256.Sum256([]byte(opts.Token))
-	}
-
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if opts.Auth != nil && !opts.Auth.Enabled() && opts.Token == "" {
+		if !opts.Auth.Enabled() {
 			http.NotFound(w, r)
 			return
 		}
@@ -103,23 +93,7 @@ func NewHTTPHandler(b Backend, opts HTTPOptions) http.Handler {
 			return
 		}
 		tok = strings.TrimSpace(tok)
-		var principal tokens.Principal
-		var authed bool
-		if opts.Auth != nil {
-			principal, authed = opts.Auth.Authenticate(tok, now)
-		}
-		if !authed && opts.Token != "" {
-			gotSum := sha256.Sum256([]byte(tok))
-			if subtle.ConstantTimeCompare(gotSum[:], wantSum[:]) == 1 {
-				principal = tokens.Principal{
-					ID:     "legacy",
-					Name:   "mcp_token",
-					Scopes: []tokens.Scope{tokens.ScopeRead, tokens.ScopeRun, tokens.ScopeEdit, tokens.ScopeAdmin},
-					Legacy: true,
-				}
-				authed = true
-			}
-		}
+		principal, authed := opts.Auth.Authenticate(tok, now)
 		if !authed {
 			lim.Fail(addr, now)
 			w.Header().Set("WWW-Authenticate", "Bearer")

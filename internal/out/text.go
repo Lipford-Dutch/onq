@@ -21,17 +21,6 @@ func Unsafe(r rune) bool {
 	return false
 }
 
-// FirstUnsafe is the first character of s that Unsafe refuses, as U+XXXX,
-// or "".
-func FirstUnsafe(s string) string {
-	for _, r := range s {
-		if Unsafe(r) {
-			return fmt.Sprintf("U+%04X", r)
-		}
-	}
-	return ""
-}
-
 // Line is s with every Unsafe character written as \uXXXX, so a name prints
 // as one plain line whatever a file holds.
 func Line(s string) string { return escape(s, Unsafe) }

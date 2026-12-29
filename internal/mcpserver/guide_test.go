@@ -59,7 +59,7 @@ func keys(m map[string]string) []string {
 // that the scope it gives each tool is the one the tool asks for.
 func TestAgentsGuideListsTheServer(t *testing.T) {
 	data := t.TempDir()
-	cs := connectInMemory(t, NewFolderBackend(FolderOptions{DataDir: data}))
+	cs := connectInMemory(t, testFolderBackend(FolderOptions{DataDir: data}))
 	ctx := context.Background()
 
 	var tools, resources, prompts []string

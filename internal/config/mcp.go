@@ -103,7 +103,7 @@ func checkMCPServer(name string, s MCPServer) error {
 		}
 	}
 	if s.URL != "" {
-		if _, err := SecretNames(s.URL); err == nil && !strings.Contains(s.URL, "${") {
+		if !strings.Contains(s.URL, "${") {
 			u, err := url.Parse(s.URL)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				return fmt.Errorf("%s.url: %q is not an http or https URL", at, s.URL)

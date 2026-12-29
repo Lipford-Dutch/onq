@@ -19,7 +19,7 @@ func TestLine(t *testing.T) {
 	if got := Text("a\tb\nc\x1b[0m\u202e"); got != "a\tb\nc\\u001b[0m\\u202e" {
 		t.Errorf("Text = %q", got)
 	}
-	if FirstUnsafe("ok\u202e") != "U+202E" || FirstUnsafe("ok") != "" {
-		t.Error("FirstUnsafe")
+	if !Unsafe('\u202e') || Unsafe('k') {
+		t.Error("Unsafe")
 	}
 }

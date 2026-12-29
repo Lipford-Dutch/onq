@@ -239,11 +239,6 @@ func (p Principal) WorkflowFilter() []string {
 	return append([]string(nil), p.Workflows...)
 }
 
-// Allows reports whether p has scope need and access to workflow slug (if non-empty).
-func (p Principal) Allows(need Scope, slug string) bool {
-	return p.HasScope(need) && p.AllowsWorkflow(slug)
-}
-
 type principalKey struct{}
 
 // WithPrincipal attaches p to ctx.

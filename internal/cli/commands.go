@@ -4,7 +4,7 @@ package cli
 type remoteMode int
 
 const (
-	modeUnset       remoteMode = iota
+	_               remoteMode = iota
 	modeRemote                 // honours --url, ONQ_URL, --profile (specific subcommands may be local-only)
 	modeLocalOnly              // refuses when --url, ONQ_URL, or --profile is in effect
 	modeIndifferent            // ignores remote settings (version, help)
@@ -16,8 +16,7 @@ type spec struct {
 	remote               remoteMode
 }
 
-// specs is every command, in the order help lists them. A command that has
-// no registered implementation says "not implemented yet".
+// specs is every command, in the order help lists them.
 var specs = []spec{
 	{"serve", "serve", "run triggers and the web UI", modeLocalOnly},
 	{"init", "init <dir>", "create a data folder with a sample workflow", modeLocalOnly},

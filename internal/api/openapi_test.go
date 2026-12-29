@@ -14,7 +14,7 @@ import (
 func loadSpec(t *testing.T) map[string]any {
 	t.Helper()
 	var spec map[string]any
-	if err := json.Unmarshal(OpenAPISpec(), &spec); err != nil {
+	if err := json.Unmarshal(openapiSpec, &spec); err != nil {
 		t.Fatalf("openapi.json: %v", err)
 	}
 	return spec

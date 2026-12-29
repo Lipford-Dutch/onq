@@ -108,9 +108,6 @@ func (d *DB) useWAL() error {
 // Close closes the database.
 func (d *DB) Close() error { return d.db.Close() }
 
-// Path is the database file.
-func (d *DB) Path() string { return d.path }
-
 // migrations returns the embedded migrations in version order.
 func migrations() ([]migration, error) {
 	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
@@ -138,12 +135,6 @@ func migrations() ([]migration, error) {
 		}
 	}
 	return ms, nil
-}
-
-// SchemaVersion is the newest schema this binary knows.
-func SchemaVersion() int {
-	ms, _ := migrations()
-	return len(ms)
 }
 
 // migrate applies the migrations the database lacks, in one transaction,

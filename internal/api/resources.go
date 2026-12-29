@@ -20,9 +20,6 @@ import (
 //go:embed openapi.json
 var openapiSpec []byte
 
-// OpenAPISpec returns the embedded OpenAPI 3.1.0 JSON specification bytes.
-func OpenAPISpec() []byte { return openapiSpec }
-
 func (h *Handler) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -87,10 +84,7 @@ func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request, _ tokens.
 }
 
 func (h *Handler) handleListSecrets(w http.ResponseWriter, _ *http.Request, _ tokens.Principal) {
-	names := []string{}
-	if h.opts.Service != nil {
-		names = h.opts.Service.Secrets().Names()
-	}
+	names := h.opts.Service.Secrets().Names()
 	if names == nil {
 		names = []string{}
 	}
@@ -135,10 +129,6 @@ func (h *Handler) handleListMCPTools(w http.ResponseWriter, r *http.Request, _ t
 	name := r.PathValue("name")
 	if _, ok := h.opts.MCPServers[name]; !ok {
 		writeProblem(w, http.StatusNotFound, "NOT_FOUND", "MCP server not found", fmt.Sprintf("MCP server %q is not configured", name), nil)
-		return
-	}
-	if h.opts.MCP == nil {
-		writeProblem(w, http.StatusServiceUnavailable, "UNAVAILABLE", "MCP manager unavailable", "MCP client manager is not available", nil)
 		return
 	}
 	tools, err := h.opts.MCP.Tools(r.Context(), name)
@@ -200,10 +190,6 @@ func ListAgents(agents map[string]config.Agent, red *secrets.Redactor) []AgentSu
 }
 
 func (h *Handler) handleListTokens(w http.ResponseWriter, _ *http.Request, _ tokens.Principal) {
-	if h.opts.Tokens == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"tokens": []tokens.Token{}})
-		return
-	}
 	list := h.opts.Tokens.Current().List()
 	if list == nil {
 		list = []tokens.Token{}
@@ -212,10 +198,6 @@ func (h *Handler) handleListTokens(w http.ResponseWriter, _ *http.Request, _ tok
 }
 
 func (h *Handler) handleCreateToken(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
-	if h.opts.Tokens == nil {
-		writeProblem(w, http.StatusServiceUnavailable, "UNAVAILABLE", "Token store unavailable", "token management is not enabled", nil)
-		return
-	}
 	var body struct {
 		Name      string         `json:"name"`
 		Scopes    []tokens.Scope `json:"scopes"`
@@ -264,10 +246,6 @@ func (h *Handler) handleCreateToken(w http.ResponseWriter, r *http.Request, p to
 }
 
 func (h *Handler) handleRevokeToken(w http.ResponseWriter, r *http.Request, _ tokens.Principal) {
-	if h.opts.Tokens == nil {
-		writeProblem(w, http.StatusServiceUnavailable, "UNAVAILABLE", "Token store unavailable", "token management is not enabled", nil)
-		return
-	}
 	id := r.PathValue("id")
 	var revoked tokens.Token
 	_, err := h.opts.Tokens.Update(func(s *tokens.Set) error {

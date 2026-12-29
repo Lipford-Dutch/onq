@@ -17,7 +17,10 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/lockout"
+	"github.com/Lipford-Dutch/onq/internal/mcp"
+	"github.com/Lipford-Dutch/onq/internal/notify"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
@@ -48,6 +51,25 @@ const brokenYAML = `name: Broken
 on: {}
 steps: []
 `
+
+func testFolderBackend(opts FolderOptions) *FolderBackend {
+	if opts.LoadSecrets == nil {
+		opts.LoadSecrets = func() (secrets.Store, error) { return secrets.FromEnv(nil), nil }
+	}
+	opts.StepContext = func(ctx context.Context, sec secrets.Store) (context.Context, func(), error) {
+		cfg, err := config.Load(opts.DataDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx, err = notify.With(ctx, cfg, sec)
+		if err != nil {
+			return nil, nil, err
+		}
+		m := mcp.NewManager(cfg.MCPServers, sec)
+		return mcp.WithManager(ctx, m), func() { m.Close() }, nil
+	}
+	return NewFolderBackend(opts)
+}
 
 func connectInMemory(t *testing.T, b Backend) *sdk.ClientSession {
 	t.Helper()
@@ -107,7 +129,7 @@ func TestAllToolsInProcess(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(data, "workflows"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	b := NewFolderBackend(FolderOptions{
+	b := testFolderBackend(FolderOptions{
 		DataDir: data,
 		LoadSecrets: func() (secrets.Store, error) {
 			return secrets.Map{}, nil
@@ -266,7 +288,7 @@ steps:
 `
 	var secMu sync.RWMutex
 	curSecrets := secrets.Map{}
-	b := NewFolderBackend(FolderOptions{
+	b := testFolderBackend(FolderOptions{
 		DataDir: data,
 		LoadSecrets: func() (secrets.Store, error) {
 			secMu.RLock()
@@ -313,7 +335,7 @@ func TestWriteAndValidateRefuseRedactionMark(t *testing.T) {
 	if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	b := NewFolderBackend(FolderOptions{
+	b := testFolderBackend(FolderOptions{
 		DataDir: data,
 		LoadSecrets: func() (secrets.Store, error) {
 			return secrets.Map{"tok": litSecret}, nil
@@ -367,7 +389,7 @@ func TestLegacyWorkflowSlugs(t *testing.T) {
 			}
 			var b Backend
 			if mode == "folder" {
-				b = NewFolderBackend(FolderOptions{DataDir: data})
+				b = testFolderBackend(FolderOptions{DataDir: data})
 			} else {
 				db, err := store.Open(data)
 				if err != nil {
@@ -429,7 +451,7 @@ func TestConcurrentToolCallsRace(t *testing.T) {
 	defer svc.Stop(5 * time.Second)
 
 	const token = "concurrent-token-1234"
-	ts := httptest.NewServer(NewHTTPHandler(NewServedBackend(db, svc, nil, nil), HTTPOptions{Token: token}))
+	ts := httptest.NewServer(NewHTTPHandler(NewServedBackend(db, svc, nil, nil), HTTPOptions{Auth: &tokens.Authenticator{LegacyToken: func() string { return token }}}))
 	defer ts.Close()
 
 	var wg sync.WaitGroup
@@ -554,7 +576,7 @@ func (c *manualClock) Add(d time.Duration) {
 func TestHTTPHandlerAuthLockoutAndLimits(t *testing.T) {
 	data := t.TempDir()
 	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
-	b := NewFolderBackend(FolderOptions{DataDir: data})
+	b := testFolderBackend(FolderOptions{DataDir: data})
 
 	// No token -> 404.
 	noTok := httptest.NewServer(NewHTTPHandler(b, HTTPOptions{}))
@@ -572,7 +594,7 @@ func TestHTTPHandlerAuthLockoutAndLimits(t *testing.T) {
 	const token = "mcp-secret-token-1234"
 	clk := &manualClock{t: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 	ts := httptest.NewServer(NewHTTPHandler(b, HTTPOptions{
-		Token:   token,
+		Auth:    &tokens.Authenticator{LegacyToken: func() string { return token }},
 		Now:     clk.Now,
 		MaxBody: 512,
 		Version: "test",
@@ -667,10 +689,10 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestHTTPHandlerTrustProxyLockout(t *testing.T) {
 	data := t.TempDir()
 	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
-	b := NewFolderBackend(FolderOptions{DataDir: data})
+	b := testFolderBackend(FolderOptions{DataDir: data})
 	clk := &manualClock{t: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 	ts := httptest.NewServer(NewHTTPHandler(b, HTTPOptions{
-		Token:      "proxy-mcp-token-1234",
+		Auth:       &tokens.Authenticator{LegacyToken: func() string { return "proxy-mcp-token-1234" }},
 		TrustProxy: true,
 		Now:        clk.Now,
 	}))
@@ -708,7 +730,7 @@ func TestNoRedactorReturnsNothing(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "workflows"), 0o755)
 	src := strings.ReplaceAll(greetYAML, "Greet", "Greet "+literal)
 	os.WriteFile(filepath.Join(dir, "workflows", "greet.yaml"), []byte(src), 0o644)
-	fb := NewFolderBackend(FolderOptions{DataDir: dir})
+	fb := testFolderBackend(FolderOptions{DataDir: dir})
 	res, err := fb.RunWorkflow(context.Background(), "greet", map[string]any{"body": map[string]any{"name": literal}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -738,7 +760,7 @@ func TestNoRedactorReturnsNothing(t *testing.T) {
 func TestHTTPValidTokenDoesNotClearFailures(t *testing.T) {
 	data := t.TempDir()
 	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
-	b := NewFolderBackend(FolderOptions{DataDir: data})
+	b := testFolderBackend(FolderOptions{DataDir: data})
 	live, err := tokens.OpenLive(filepath.Join(data, tokens.FileName))
 	if err != nil {
 		t.Fatal(err)
