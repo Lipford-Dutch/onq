@@ -216,6 +216,10 @@ func runPull(c *Context) int {
 		c.writeCLIError(0, "INVALID_SLUG", fmt.Sprintf("%q is not a safe workflow slug", slug))
 		return exit.Usage
 	}
+	if outPath == "" && strings.ContainsAny(slug, `<>"|?*`) {
+		c.writeCLIError(0, "INVALID_SLUG", fmt.Sprintf("%q is not a file name on Windows; name the file with --out", slug))
+		return exit.Usage
+	}
 	rc, isRemote, code := c.remoteClient()
 	if code != exit.OK {
 		return code
@@ -223,6 +227,17 @@ func runPull(c *Context) int {
 	if !isRemote {
 		c.writeCLIError(0, "REMOTE_REQUIRED", "pull requires a remote server (--url, ONQ_URL, --profile, or default_profile)")
 		return exit.Usage
+	}
+	if outPath == "" {
+		outPath = filepath.Join(c.DataDir(), workflowsDir, slug+".yaml")
+		// Another workflow may own this file: a disk that ignores case or
+		// Unicode form gives hello and Hello one file.
+		sc, _ := readSidecar(outPath)
+		if _, err := os.Stat(outPath); err == nil && !force && sc.Slug != "" && sc.Slug != slug {
+			c.writeCLIError(0, "OTHER_WORKFLOW",
+				fmt.Sprintf("local file %s holds the workflow %q; name another file with --out, or pass --force to replace it", outPath, sc.Slug))
+			return exit.Error
+		}
 	}
 	resp, data, err := rc.do(context.Background(), http.MethodGet, "/api/v1/workflows/"+url.PathEscape(slug), nil, nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
@@ -239,9 +254,6 @@ func runPull(c *Context) int {
 	}
 	if wf.Hash == "" {
 		wf.Hash = sha256Hex([]byte(wf.Text))
-	}
-	if outPath == "" {
-		outPath = filepath.Join(c.DataDir(), workflowsDir, slug+".yaml")
 	}
 	if !force {
 		if existing, err := os.ReadFile(outPath); err == nil {

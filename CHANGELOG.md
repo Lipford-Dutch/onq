@@ -3,6 +3,23 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
+## Unreleased
+
+Changed:
+
+- `onq pull` without `--out` refuses a workflow name that holds `?`, `*`, `<`,
+  `>`, `|` or `"`, on every platform and before it contacts the server: Windows
+  allows none of them in a file name. Such a pull used to work on Linux and
+  macOS. Name the file yourself with `--out` to pull the workflow.
+- `onq pull` without `--out` refuses to replace a file that was last pulled
+  from, or pushed to, a workflow with another name, unless `--force` is given.
+
+Fixed:
+
+- On a disk that ignores case or how an accent is written, as macOS and Windows
+  disks usually do, `onq pull Hello` no longer replaces the file and the sync
+  file of a workflow named `hello`.
+
 ## 0.6.0 (2026-12-29)
 
 Changed:

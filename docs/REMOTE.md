@@ -104,6 +104,11 @@ the pulled hash beside it in a hidden sidecar (`.<file>.onq-sync`) that
   so you can still edit a workflow that runs on the server.
 - `pull` refuses to overwrite a local file that differs from what was last
   pulled unless `--force` is given.
+- Without `--out`, `pull` also refuses to replace the file of a workflow with
+  another name, such as `hello` when you pull `Hello` on a disk that ignores
+  case, unless `--force` is given. It refuses a name that holds `?`, `*`, `<`,
+  `>`, `|` or `"`, which Windows does not allow in a file name. Use `--out` to
+  choose the file in both cases.
 - `push` uses the sidecar's slug as the default target when `--slug` is not
   given (even if the file was pulled under another filename) and sends
   `If-Match` with the hash from the sidecar. If the remote workflow changed
