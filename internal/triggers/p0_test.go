@@ -107,7 +107,11 @@ steps:
 	}
 	defer db.Close()
 
-	svc := triggers.New(triggers.Options{Dir: wfDir, DB: db, Secrets: sec})
+	secretFile := filepath.Join(dir, secrets.FileName)
+	svc := triggers.New(triggers.Options{
+		Dir: wfDir, DB: db, Secrets: sec, SecretsFile: secretFile,
+		LoadSecrets: func() (secrets.Store, error) { return secrets.OpenFile(secretFile) },
+	})
 	svc.Start()
 	defer svc.Stop(time.Second)
 
@@ -162,15 +166,17 @@ steps:
 	stdBody := []byte(`{"event":"paid"}`)
 	msgID := "msg_123"
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	smac := hmac.New(sha256.New, rawKey)
-	smac.Write([]byte(msgID + "." + ts + "." + string(stdBody)))
-	stdSig := "v1," + base64.StdEncoding.EncodeToString(smac.Sum(nil))
+	sign := func(timestamp string) string {
+		smac := hmac.New(sha256.New, rawKey)
+		smac.Write([]byte(msgID + "." + timestamp + "." + string(stdBody)))
+		return "v1," + base64.StdEncoding.EncodeToString(smac.Sum(nil))
+	}
 
 	reqStd := httptest.NewRequest(http.MethodPost, "/hooks/std", bytes.NewReader(stdBody))
 	reqStd.Header.Set("Content-Type", "application/json")
 	reqStd.Header.Set("webhook-id", msgID)
 	reqStd.Header.Set("webhook-timestamp", ts)
-	reqStd.Header.Set("webhook-signature", "v1,bad "+stdSig)
+	reqStd.Header.Set("webhook-signature", "v1,bad "+sign(ts))
 	wStd := httptest.NewRecorder()
 	svc.Hooks().ServeHTTP(wStd, reqStd)
 	if wStd.Code != http.StatusAccepted {
@@ -183,11 +189,32 @@ steps:
 	reqExp := httptest.NewRequest(http.MethodPost, "/hooks/std", bytes.NewReader(stdBody))
 	reqExp.Header.Set("webhook-id", msgID)
 	reqExp.Header.Set("webhook-timestamp", oldTS)
-	reqExp.Header.Set("webhook-signature", stdSig)
+	reqExp.Header.Set("webhook-signature", sign(oldTS))
 	wExp := httptest.NewRecorder()
 	svc.Hooks().ServeHTTP(wExp, reqExp)
 	if wExp.Code != http.StatusUnauthorized {
 		t.Fatalf("expired std webhook status = %d, want 401", wExp.Code)
+	}
+
+	// The last valid workflow stays loaded across a secrets reload. Neither
+	// the former key nor an empty key may authorize the hook.
+	empty := hmac.New(sha256.New, nil)
+	empty.Write(formBody)
+	for _, contents := range []string{`{}`, `{"gh_sec":""}`} {
+		if err := os.WriteFile(secretFile, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		svc.Scan()
+		for _, sig := range []string{goodSig, "sha256=" + hex.EncodeToString(empty.Sum(nil))} {
+			req := httptest.NewRequest(http.MethodPost, "/hooks/gh", bytes.NewReader(formBody))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Hub-Signature-256", sig)
+			w := httptest.NewRecorder()
+			svc.Hooks().ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized {
+				t.Errorf("after loading %s: signed webhook status = %d, want 401", contents, w.Code)
+			}
+		}
 	}
 }
 

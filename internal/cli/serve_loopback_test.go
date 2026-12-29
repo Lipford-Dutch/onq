@@ -28,11 +28,16 @@ func TestServeOpenLoopbackIsLocalOnly(t *testing.T) {
 		return resp.StatusCode, body
 	}
 	for _, host := range []string{"localhost", "LocalHost:" + port, "127.0.0.1", "127.0.0.1:" + port, "[::1]", "[::1]:" + port} {
-		if code, _ := send("GET", "/", host); code != 200 {
-			t.Errorf("Host %s: %d, want 200", host, code)
+		for _, path := range []string{"/", "/api/v1/tokens"} {
+			if code, _ := send("GET", path, host); code != 200 {
+				t.Errorf("Host %s %s: %d, want 200", host, path, code)
+			}
 		}
 	}
 	for _, host := range []string{"evil.example", "evil.example:" + port, "localhost.evil.example", "127.0.0.1.evil.example", "192.168.1.5:" + port} {
+		if code, _ := send("GET", "/api/v1/tokens", host); code != http.StatusUnauthorized {
+			t.Errorf("Host %s /api/v1/tokens: %d, want 401", host, code)
+		}
 		for _, p := range []string{"/", "/workflows/hi", "/static/x/onq.css", "/nope"} {
 			if code, body := send("GET", p, host); code != 403 || !strings.Contains(body, "onq users add") || !strings.Contains(body, "web_password") || !strings.Contains(body, "trust_proxy: true") {
 				t.Errorf("Host %s %s: %d, want 403 saying how to add a login", host, p, code)
@@ -41,6 +46,9 @@ func TestServeOpenLoopbackIsLocalOnly(t *testing.T) {
 	}
 	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "Forwarded"} {
 		for _, v := range []string{"203.0.113.7", ""} {
+			if code, _ := send("GET", "/api/v1/tokens", "127.0.0.1:"+port, h, v); code != http.StatusUnauthorized {
+				t.Errorf("/api/v1/tokens with %s %q: %d, want 401", h, v, code)
+			}
 			if code, _ := send("GET", "/", "127.0.0.1:"+port, h, v); code != 403 {
 				t.Errorf("%s %q: %d, want 403", h, v, code)
 			}
@@ -65,6 +73,9 @@ func TestServeOpenLoopbackIsLocalOnly(t *testing.T) {
 		env[k] = v
 	}
 	base, _, _ = startServe(t, data, env)
+	if code, _ := send("GET", "/api/v1/tokens", "localhost"); code != http.StatusUnauthorized {
+		t.Errorf("local API request with login configured: %d, want 401", code)
+	}
 	if code, _ := send("GET", "/login", "onq.example.com", "X-Forwarded-Proto", "https"); code != 200 {
 		t.Errorf("the login through a proxy: %d", code)
 	}

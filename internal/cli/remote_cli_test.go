@@ -32,33 +32,35 @@ import (
 // --url, ONQ_URL, or --profile is in effect.
 func TestC1LocalOnlyCommandsRefuseRemote(t *testing.T) {
 	// Every command listed in specs must be explicitly classified here.
-	classified := map[string]string{
-		"serve":       "local-only",
-		"init":        "local-only",
-		"validate":    "remote",
-		"list":        "remote",
-		"run":         "remote",
-		"runs":        "remote", // subcommand "runs prune" is local-only
-		"show":        "remote",
-		"rerun":       "remote",
-		"cancel":      "remote",
-		"pause":       "remote",
-		"resume":      "remote",
-		"push":        "remote",
-		"pull":        "remote",
-		"logs":        "remote",
-		"tokens":      "remote",
-		"secrets":     "remote", // subcommands "set" and "rm" are local-only
-		"users":       "local-only",
-		"mcp":         "remote", // subcommand "mcp serve" is local-only
-		"agents":      "remote",
-		"healthcheck": "remote",
-		"version":     "indifferent",
-		"help":        "indifferent",
+	classified := map[string]remoteMode{
+		"serve":       modeLocalOnly,
+		"init":        modeLocalOnly,
+		"validate":    modeRemote,
+		"list":        modeRemote,
+		"run":         modeRemote,
+		"runs":        modeRemote, // subcommand "runs prune" is local-only
+		"show":        modeRemote,
+		"rerun":       modeRemote,
+		"cancel":      modeRemote,
+		"pause":       modeRemote,
+		"resume":      modeRemote,
+		"push":        modeRemote,
+		"pull":        modeRemote,
+		"logs":        modeRemote,
+		"tokens":      modeRemote,
+		"secrets":     modeRemote, // subcommands "set" and "rm" are local-only
+		"users":       modeLocalOnly,
+		"mcp":         modeRemote, // subcommand "mcp serve" is local-only
+		"agents":      modeRemote,
+		"healthcheck": modeRemote,
+		"version":     modeIndifferent,
+		"help":        modeIndifferent,
 	}
 	for _, s := range specs {
-		if _, ok := classified[s.name]; !ok {
+		if want, ok := classified[s.name]; !ok {
 			t.Errorf("command %q in specs is not sorted in TestC1LocalOnlyCommandsRefuseRemote", s.name)
+		} else if s.remote != want {
+			t.Errorf("command %q has remote mode %d, want %d", s.name, s.remote, want)
 		}
 	}
 	for name := range classified {

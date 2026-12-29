@@ -159,6 +159,23 @@ func newChatServer(t *testing.T) *chatServer {
 	return cs
 }
 
+func TestAgentNetworkPolicy(t *testing.T) {
+	cs := newChatServer(t)
+	ctx := agentCtx(map[string]config.Agent{"local": {URL: cs.URL + "/v1", Model: "small"}}, nil)
+	blocked := (config.Config{Network: config.Network{AllowPrivate: new(false)}}).WithNetwork(ctx)
+	a := &Agent{MaxAnswer: 1024, MaxBody: 4096}
+	input := map[string]any{"use": "local", "prompt": "Hi."}
+	if _, err := a.Run(blocked, input); err == nil || !strings.Contains(err.Error(), "network policy blocked") {
+		t.Fatalf("agent with private addresses blocked: %v", err)
+	}
+	if len(cs.got) != 0 {
+		t.Fatal("the blocked request reached the agent")
+	}
+	if _, err := a.Run(ctx, input); err != nil {
+		t.Fatalf("agent with default policy: %v", err)
+	}
+}
+
 func TestAgentURL(t *testing.T) {
 	cs := newChatServer(t)
 	a := &Agent{MaxAnswer: 1024, MaxBody: 4096}
