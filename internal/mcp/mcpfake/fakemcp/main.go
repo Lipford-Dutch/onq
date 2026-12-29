@@ -1,6 +1,6 @@
 // Command fakemcp serves the mcpfake tools over stdio, for tests and the
-// acceptance. -log appends "start <pid>" and "handshake <pid>" lines to a
-// file; -hang never answers; -crash exits at once; -spawn starts a child
+// acceptance. -log appends "start <pid>", "handshake <pid>" and "sleep <pid>"
+// lines to a file; -hang never answers; -crash exits at once; -spawn starts a child
 // that hangs, to show the whole process group is stopped.
 package main
 
@@ -18,7 +18,7 @@ import (
 )
 
 func main() {
-	logFile := flag.String("log", "", "append start and handshake lines to this file")
+	logFile := flag.String("log", "", "append start, handshake and sleep lines to this file")
 	hang := flag.Bool("hang", false, "start but never answer")
 	crash := flag.Bool("crash", false, "exit with status 1 at once")
 	spawn := flag.Bool("spawn", false, "start a child copy with -hang that outlives a plain kill")
@@ -50,6 +50,7 @@ func main() {
 	}
 	f := &mcpfake.Fake{
 		OnHandshake: func() { note("handshake") },
+		OnSleep:     func() { note("sleep") },
 		Exit: func() {
 			fmt.Fprintln(os.Stderr, "fakemcp: exiting mid-call on purpose")
 			os.Exit(3)

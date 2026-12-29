@@ -549,7 +549,8 @@ func (c *conn) connect(ctx context.Context, store secrets.Store, timeout time.Du
 	return nil, nil, fmt.Errorf("MCP server %q did not start: %v", c.name, err)
 }
 
-// start runs a stdio server in its own process group.
+// start runs a stdio server in its own process group, which is stopped when
+// the server exits.
 func (c *conn) start(get func(string) (string, bool)) (*process, sdk.Transport, error) {
 	fail := func(err error) (*process, sdk.Transport, error) {
 		return nil, nil, fmt.Errorf("MCP server %q did not start: %v", c.name, err)
@@ -590,19 +591,36 @@ func (c *conn) start(get func(string) (string, bool)) (*process, sdk.Transport, 
 		inW.Close()
 		return fail(err)
 	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		inR.Close()
+		inW.Close()
+		outR.Close()
+		outW.Close()
+		return fail(err)
+	}
 	p := &process{cmd: cmd, done: make(chan struct{})}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, &p.stderr
-	cmd.WaitDelay = stopGrace // then stop copying stderr even if a grandchild holds it
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
 	p.stopGroup, err = startGroup(cmd)
 	inR.Close()
 	outW.Close()
+	errW.Close()
 	if err != nil {
 		inW.Close()
 		outR.Close()
+		errR.Close()
 		return fail(err)
 	}
+	copied := make(chan struct{})
+	go func() { io.Copy(&p.stderr, errR); close(copied) }()
 	go func() {
 		p.err = cmd.Wait()
+		p.stopGroup() // what it started has nobody to serve, and holds stderr
+		select {
+		case <-copied:
+		case <-time.After(stopGrace): // something that left the group holds it
+		}
+		errR.Close()
 		close(p.done)
 	}()
 	return p, &sdk.IOTransport{Reader: outR, Writer: inW}, nil

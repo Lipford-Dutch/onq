@@ -23,6 +23,15 @@ Fixed:
   `https://[2001:db8::1]:8443`. It used to say it could not resolve the address.
   It also takes `http://[::1]` for a server on this computer, as it takes
   `http://127.0.0.1` and `http://localhost`.
+- On Linux and macOS, an MCP server that OnQ started over stdio stops when OnQ
+  itself is killed outright (`kill -9`, out of memory), and so does what that
+  server started, as long as it stays in the server's process group. It used to
+  keep running. A small helper process in each group does this, shown as
+  `__mcp-guard` in a process list. A program that moves to a group or session
+  of its own is not stopped, nor is a server whose helper could not start.
+- When a stdio MCP server exits by itself, what it left running in its process
+  group is stopped at once. It used to run until the next call or until OnQ
+  stopped.
 
 ## 0.6.0 (2026-12-29)
 

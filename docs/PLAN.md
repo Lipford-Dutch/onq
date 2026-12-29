@@ -147,6 +147,11 @@ The MCP SDK, checked in M4 (2026-11-30) at v1.8.0, the current release:
   process and waits 5 seconds before SIGTERM. OnQ starts the process itself,
   in its own process group, and gives the SDK the pipes (`IOTransport`), so a
   server and anything it started are stopped together, as `command` steps are.
+  On Unix the server leads the group and a guard joins it, a copy of onq that
+  kills the group when onq ends in any way and is replaced when it is lost
+  itself; on Windows a job object does that. The guard reaches only its group:
+  a program that moves to another group or session outlives onq, and so does a
+  server while it has no guard.
 - v1.8.0 speaks the 2026-07-28 protocol first: a client opens with
   `server/discover` and falls back to `initialize` for older servers. Over
   streamable HTTP it sends both to a v1.8.0 server. The fake counts

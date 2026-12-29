@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -208,6 +209,63 @@ func TestMCPServeOnlineValidateStopsServers(t *testing.T) {
 	if code := <-done; code != exit.OK {
 		t.Fatalf("mcp serve exited %d: %s", code, stderr.String())
 	}
+}
+
+// Killed outright during a call, mcp serve leaves no MCP server behind, nor
+// anything the server started. The fake sleeps through its input closing.
+func TestMCPServeKilledLeavesNoServer(t *testing.T) {
+	cmd, pids := blockedServe(t)
+	cmd.Process.Kill()
+	cmd.Wait()
+	for _, pid := range pids {
+		waitGone(t, pid)
+	}
+}
+
+// blockedServe runs mcp serve as a process of its own and returns when its
+// MCP server is in a call, with the pids of the server and of its child.
+func blockedServe(t *testing.T) (*exec.Cmd, []int) {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "fake.log")
+	data := mcpData(t, fmt.Sprintf("mcp_servers:\n  fake:\n    command: [%q, -log, %q, -spawn]\n", fakeBin, log), map[string]string{
+		"slow": "name: Slow\non: {webhook: {path: /hooks/slow}}\nsteps:\n  - name: s\n    mcp: {server: fake, tool: sleep, arguments: {seconds: 60}}\n",
+	})
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "ONQ_TEST_MCP_SERVE="+data)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	fmt.Fprintln(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
+	fmt.Fprintln(stdin, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	fmt.Fprintln(stdin, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_workflow","arguments":{"slug":"slow"}}}`)
+	var pids []int
+	t.Cleanup(func() {
+		for _, pid := range pids {
+			if p, err := os.FindProcess(pid); err == nil {
+				p.Kill()
+			}
+		}
+	})
+	waitFor(t, "the call on the server", func() bool {
+		b, _ := os.ReadFile(log)
+		var started []int
+		inCall := false
+		for _, line := range strings.Split(string(b), "\n") {
+			var pid int
+			if _, err := fmt.Sscanf(line, "start %d", &pid); err == nil {
+				started = append(started, pid)
+			}
+			inCall = inCall || strings.HasPrefix(line, "sleep ")
+		}
+		pids = started
+		return len(pids) == 2 && inCall
+	})
+	return cmd, pids
 }
 
 type bearerRT struct{ token string }
