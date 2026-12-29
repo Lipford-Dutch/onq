@@ -198,7 +198,9 @@ func (r *Redactor) Value(v any) any {
 		return r.String(fmt.Sprint(v))
 	}
 	var generic any
-	if json.Unmarshal(b, &generic) != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber() // a float64 would round a whole number past 2^53
+	if dec.Decode(&generic) != nil {
 		return r.String(string(b))
 	}
 	return r.Value(generic)

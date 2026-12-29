@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
@@ -247,8 +248,10 @@ func (m *Manager) Close() error {
 // do runs f on a live session for server, starting it when needed. When f
 // fails because the server went away, the session is dropped so the next
 // call starts it again; when an HTTP server answers 404 or 401, or closes
-// the connection unexpectedly, the session is retired and f is run once
-// more on a new session. f must use the context it is given. what names
+// the connection without an answer, the session is retired and f is run once
+// more on a new session. Once the server has begun to answer, or may have, f
+// is not run again: a tool may do its work twice. Over HTTP/2 it may have as
+// soon as the request went out. f must use the context it is given. what names
 // the operation in errors. An error never carries a secret: a failed
 // request names its URL, and a server that exits may have printed anything.
 func (m *Manager) do(ctx context.Context, server, what string, f func(context.Context, *sdk.ClientSession) error) (err error) {
@@ -269,16 +272,16 @@ func (m *Manager) do(ctx context.Context, server, what string, f func(context.Co
 }
 
 // try is one attempt of do. again reports that an HTTP session was retired
-// after 404, 401, or an unexpected connection close, so another attempt on
-// a fresh session may work.
+// with f's request refused or unanswered, so another attempt on a fresh
+// session may work.
 func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.Context, *sdk.ClientSession) error) (again bool, err error) {
 	l, err := c.acquire(ctx, m)
 	if err != nil {
 		return false, err
 	}
 	defer c.release(l)
-	var reconnect atomic.Bool
-	err = f(context.WithValue(ctx, reconnectKey{}, &reconnect), l.session)
+	var post postState
+	err = f(context.WithValue(ctx, postKey{}, &post), l.session)
 	if err == nil {
 		return false, nil
 	}
@@ -293,12 +296,22 @@ func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.
 		return false, fmt.Errorf("stopped: %v", context.Cause(ctx))
 	}
 	closed := errors.Is(err, sdk.ErrConnectionClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
-	if proc == nil && (errors.Is(err, sdk.ErrSessionMissing) || reconnect.Load() || closed) {
+	state := post.Load()
+	if proc == nil && (errors.Is(err, sdk.ErrSessionMissing) || state == postRefused || closed) {
 		c.retire(l)
-		if closed {
+		again = state != postAnswered && state != postSent
+		switch {
+		case closed && again:
 			return true, fmt.Errorf("MCP server %q closed the connection during %s", c.name, what)
+		case tooLarge(err): // below
+		case closed:
+			return false, fmt.Errorf("MCP server %q: the connection broke before the answer to %s was complete, and it is not sent again because the server may have carried it out: %v", c.name, what, err)
+		default:
+			return again, fmt.Errorf("MCP server %q: %v", c.name, err)
 		}
-		return true, fmt.Errorf("MCP server %q: %v", c.name, err)
+	}
+	if proc == nil && tooLarge(err) {
+		return false, fmt.Errorf("MCP server %q sent an event over the limit of 16 MiB during %s, which is not sent again because the server may have carried it out", c.name, what)
 	}
 	if proc != nil && (proc.exited() || closed && proc.waitExit(time.Second)) {
 		c.drop(l)
@@ -311,10 +324,26 @@ func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.
 	return false, fmt.Errorf("MCP server %q: %v", c.name, err)
 }
 
-// reconnectKey holds the *atomic.Bool headerTransport sets when an HTTP
-// server answers 404 or 401: the SDK's error does not always carry the
-// status when the answer holds a JSON-RPC error or auth challenge.
-type reconnectKey struct{}
+// postKey holds the *postState headerTransport keeps for one attempt. The
+// SDK's error does not tell whether the server had the request: a connection
+// it calls closed may have broken in the middle of an answer, or because of
+// another call on it.
+type postKey struct{}
+
+// postState is how far the attempt's latest POST has come.
+type postState struct{ atomic.Int32 }
+
+const (
+	postNone     int32 = iota // none was sent
+	postSent                  // on its way
+	postDropped               // it failed with not one byte of an answer
+	postRefused               // 404 or 401: the session or the token is no longer good
+	postAnswered              // any other answer has begun, or may have
+)
+
+// tooLarge reports whether err is the SDK's for an event over its limit,
+// which it gives no type.
+func tooLarge(err error) bool { return strings.Contains(err.Error(), "SSE event exceeded ") }
 
 // conn returns the connection slot for a configured server.
 func (m *Manager) conn(server string) (*conn, error) {
@@ -671,11 +700,34 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			r.Header[k] = v
 		}
 	}
+	post, ok := r.Context().Value(postKey{}).(*postState)
+	if !ok || r.Method != http.MethodPost { // a GET resumes the answer to a POST
+		return t.base.RoundTrip(r)
+	}
+	post.Store(postSent)
+	// An answer cut off in its headers is only an error below, so watch for its
+	// first byte. HTTP/2 reports that byte only once the headers are whole:
+	// there a request that went out may have been answered. A field whose name
+	// starts with a colon goes out on HTTP/2 alone, whatever the URL says.
+	var begun atomic.Bool
+	r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+		GotFirstResponseByte: func() { begun.Store(true) },
+		WroteHeaderField: func(name string, _ []string) {
+			if strings.HasPrefix(name, ":") {
+				begun.Store(true)
+			}
+		},
+	}))
 	resp, err := t.base.RoundTrip(r)
-	if err == nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized) {
-		if seen, ok := r.Context().Value(reconnectKey{}).(*atomic.Bool); ok {
-			seen.Store(true)
-		}
+	switch {
+	case err != nil && !begun.Load() && !errors.Is(err, io.ErrUnexpectedEOF): // that is part of a TLS record
+		post.Store(postDropped)
+	case err != nil:
+		post.Store(postAnswered)
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized:
+		post.Store(postRefused)
+	default:
+		post.Store(postAnswered)
 	}
 	return resp, err
 }

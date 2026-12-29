@@ -3,9 +3,13 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -318,6 +322,416 @@ func TestHeadersStayOnTheServersHost(t *testing.T) {
 	if got != "" {
 		t.Errorf("another host was sent %q", got)
 	}
+}
+
+// TestRedirects checks a call follows a redirect only within the server's
+// origin and with its method kept, and that nothing is sent anywhere else.
+func TestRedirects(t *testing.T) {
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	defer other.Close()
+	mux := http.NewServeMux()
+	var changed atomic.Int32
+	fake := (&mcpfake.Fake{}).Handler()
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			changed.Add(1)
+		}
+		fake.ServeHTTP(w, r)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	for _, c := range []struct {
+		name, to string
+		status   int
+		ok       bool
+	}{
+		{"/same307", server.URL + "/mcp", http.StatusTemporaryRedirect, true},
+		{"/same308", server.URL + "/mcp", http.StatusPermanentRedirect, true},
+		{"/same302", server.URL + "/mcp", http.StatusFound, false},
+		{"/other307", other.URL, http.StatusTemporaryRedirect, false},
+		{"/other308", other.URL, http.StatusPermanentRedirect, false},
+		{"/other302", other.URL, http.StatusFound, false},
+	} {
+		t.Run(c.name[1:], func(t *testing.T) {
+			mux.Handle(c.name, http.RedirectHandler(c.to, c.status))
+			m := NewManager(map[string]config.MCPServer{"s": {URL: server.URL + c.name}}, nil)
+			defer m.Close()
+			res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "hi"})
+			if c.ok && (err != nil || res.Text != "hi") {
+				t.Errorf("got %+v, %v", res, err)
+			}
+			if !c.ok && err == nil {
+				t.Errorf("the redirect was followed: %+v", res)
+			}
+		})
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Errorf("the other origin got %d requests", n)
+	}
+	if n := changed.Load(); n != 0 {
+		t.Errorf("%d calls became a GET", n)
+	}
+}
+
+// TestEventSizeLimit checks an answer over 16 MiB in one event is refused,
+// and one below it is read.
+func TestEventSizeLimit(t *testing.T) {
+	server := httptest.NewServer((&mcpfake.Fake{}).Handler())
+	defer server.Close()
+	m := NewManager(map[string]config.MCPServer{"s": {URL: server.URL}}, nil)
+	defer m.Close()
+	mib := strings.Repeat("x", 1<<20-1) // echo puts a space between copies
+	if res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": mib, "times": 15}); err != nil || len(res.Text) != 15<<20-1 {
+		t.Fatalf("15 MiB: %v", err)
+	}
+	if _, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": mib, "times": 17}); err == nil {
+		t.Error("an event over 16 MiB was accepted")
+	} else if !strings.Contains(err.Error(), "over the limit of 16 MiB") {
+		t.Errorf("the error does not name the limit: %v", err)
+	}
+}
+
+// TestAnsweredCallRunsOnce checks a call the server has begun to answer is
+// never sent again, however the answer fails, on the current protocol and on
+// the older one, where one bad answer ends the whole session.
+func TestAnsweredCallRunsOnce(t *testing.T) {
+	const small = `data: {"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"small"}]}}` + "\n\n"
+	stream := func(w http.ResponseWriter, text string) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, text)
+		w.(http.Flusher).Flush()
+	}
+	large := func(w http.ResponseWriter, id string) {
+		stream(w, fmt.Sprintf(strings.Replace(small, "small", strings.Repeat("x", 17<<20), 1), id))
+	}
+	cut := func(w http.ResponseWriter) { panic(http.ErrAbortHandler) }
+	// raw writes text as the whole answer, headers and all, and hangs up.
+	raw := func(text string) func(http.ResponseWriter, string) {
+		return func(w http.ResponseWriter, _ string) {
+			c, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			io.WriteString(c, text)
+			c.Close()
+		}
+	}
+	for _, c := range []struct {
+		name          string
+		first, second func(w http.ResponseWriter, id string)
+		want          string
+	}{
+		{"large then large", large, large, "over the limit of 16 MiB"},
+		{"large then small", large, nil, "over the limit of 16 MiB"},
+		{"cut in the status line", raw("HTTP/1.1 200"), nil, ""},
+		{"cut in the headers", raw("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"), nil, "not sent again"},
+		{"cut after the headers", raw("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n"), nil, ""},
+		{"json cut short", func(w http.ResponseWriter, _ string) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":`)
+			w.(http.Flusher).Flush()
+			cut(w)
+		}, nil, ""},
+		{"json that is not json", func(w http.ResponseWriter, _ string) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":`)
+		}, nil, ""},
+		{"stream cut before an event", func(w http.ResponseWriter, _ string) { stream(w, ": hi\n\n"); cut(w) }, nil, ""},
+		{"event that is not json", func(w http.ResponseWriter, _ string) { stream(w, "data: {\n\n") }, nil, ""},
+		{"stream cut and gone when resumed", func(w http.ResponseWriter, _ string) {
+			stream(w, "id: 1\nretry: 1\ndata:\n\n")
+			cut(w)
+		}, nil, ""},
+		{"server error", func(w http.ResponseWriter, _ string) { http.Error(w, "oops", http.StatusInternalServerError) }, nil, ""},
+	} {
+		for _, old := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/old=%v", c.name, old), func(t *testing.T) {
+				var ran atomic.Int32
+				ts := toolServer(t, old, func(w http.ResponseWriter, id, _ string) {
+					switch n := ran.Add(1); {
+					case n == 1:
+						c.first(w, id)
+					case n == 2 && c.second != nil:
+						c.second(w, id)
+					default:
+						stream(w, fmt.Sprintf(small, id))
+					}
+				})
+				m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+				defer m.Close()
+				res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
+				if n := ran.Load(); n != 1 {
+					t.Errorf("the tool ran %d times, want 1", n)
+				}
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("got %+v, %v; want an error with %q", res, err, c.want)
+				}
+				if c.second != nil {
+					return
+				}
+				if res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "b"}); err != nil || res.Text != "small" {
+					t.Errorf("the next call: %+v, %v", res, err)
+				}
+			})
+		}
+	}
+
+	// A connection closed with not one byte of an answer is the exception.
+	for _, old := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no answer at all is sent again/old=%v", old), func(t *testing.T) {
+			var ran atomic.Int32
+			ts := toolServer(t, old, func(w http.ResponseWriter, id, _ string) {
+				if ran.Add(1) == 1 {
+					raw("")(w, id)
+					return
+				}
+				stream(w, fmt.Sprintf(small, id))
+			})
+			m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+			defer m.Close()
+			if res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"}); err != nil || res.Text != "small" || ran.Load() != 2 {
+				t.Errorf("ran %d times, want 2: %+v, %v", ran.Load(), res, err)
+			}
+		})
+	}
+
+	// On the older protocol another call's bad answer closes the session
+	// under a call that is still being answered.
+	t.Run("another call ends the session", func(t *testing.T) {
+		var slow, bad atomic.Int32
+		begun, done := make(chan struct{}, 2), make(chan struct{})
+		ts := toolServer(t, true, func(w http.ResponseWriter, id, text string) {
+			if text == "bad" {
+				bad.Add(1)
+				stream(w, "data: {\n\n")
+				return
+			}
+			slow.Add(1)
+			stream(w, ": working\n\n")
+			begun <- struct{}{}
+			<-done
+		})
+		m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+		defer m.Close()
+		defer close(done)
+		if _, err := m.Tools(context.Background(), "s"); err != nil { // one session for both
+			t.Fatal(err)
+		}
+		ended := make(chan error, 1)
+		go func() {
+			_, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "slow"})
+			ended <- err
+		}()
+		<-begun
+		if _, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "bad"}); err == nil {
+			t.Error("the bad answer was accepted")
+		}
+		select {
+		case err := <-ended:
+			if err == nil || !strings.Contains(err.Error(), "not sent again") {
+				t.Errorf("the slow call: %v", err)
+			}
+		case <-begun:
+			t.Error("the slow call was sent again")
+		case <-time.After(10 * time.Second):
+			t.Error("the slow call did not end")
+		}
+		if slow.Load() != 1 || bad.Load() != 1 {
+			t.Errorf("the tools ran %d and %d times, want once each", slow.Load(), bad.Load())
+		}
+	})
+}
+
+// h2Conn is a test server's connection and how many requests came over it.
+type h2Conn struct {
+	net.Conn
+	requests atomic.Uint32
+}
+
+type h2ConnKey struct{}
+
+// TestCallOverTLSRunsOnce checks a call is not sent again over HTTP/2, where
+// OnQ cannot see whether an answer had begun, nor over HTTP/1.1 when part of
+// a TLS record came. Over HTTP/1.1 a close with nothing sent still is.
+func TestCallOverTLSRunsOnce(t *testing.T) {
+	// headers is a HEADERS frame with ":status: 200" that says more will come.
+	headers := func(stream uint32) []byte {
+		return append(binary.BigEndian.AppendUint32([]byte{0, 0, 1, 1, 0}, stream), 0x88)
+	}
+	for _, c := range []struct {
+		name  string
+		h2    bool
+		plain bool // write under TLS, not through it
+		sent  func(stream uint32) []byte
+		runs  int32
+	}{
+		{"h2 cut between header frames", true, false, headers, 1},
+		{"h2 cut in a frame", true, false, func(s uint32) []byte { return headers(s)[:9] }, 1},
+		{"h2 cut in a frame header", true, false, func(s uint32) []byte { return headers(s)[:4] }, 1},
+		{"h2 nothing sent", true, false, nil, 1},
+		{"h1 cut in a TLS record", false, true, func(uint32) []byte { return []byte{23, 3, 3, 0, 99, 1, 2, 3} }, 1},
+		{"h1 nothing sent", false, false, nil, 2},
+	} {
+		for _, old := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/old=%v", c.name, old), func(t *testing.T) {
+				var ran atomic.Int32
+				answer := toolHandler(t, old, func(w http.ResponseWriter, id, _ string) {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"small"}]}}`, id)
+				})
+				ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if (r.ProtoMajor == 2) != c.h2 {
+						t.Errorf("the request came over %s", r.Proto)
+					}
+					conn := r.Context().Value(h2ConnKey{}).(*h2Conn)
+					n := conn.requests.Add(1)
+					b, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(b))
+					if !bytes.Contains(b, []byte(`"tools/call"`)) || ran.Add(1) != 1 {
+						answer.ServeHTTP(w, r)
+						return
+					}
+					under := conn.Conn.(*tls.Conn).NetConn()
+					if c.sent != nil && c.plain {
+						under.Write(c.sent(0))
+					} else if c.sent != nil {
+						conn.Write(c.sent(2*n - 1))
+					}
+					under.Close()
+				}))
+				ts.EnableHTTP2 = c.h2
+				ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+				ts.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+					return context.WithValue(ctx, h2ConnKey{}, &h2Conn{Conn: conn})
+				}
+				ts.StartTLS()
+				defer ts.Close()
+				trustServer(t, ts)
+				m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+				defer m.Close()
+				res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
+				if n := ran.Load(); n != c.runs {
+					t.Errorf("the tool ran %d times, want %d", n, c.runs)
+				}
+				if c.runs == 1 && (err == nil || !strings.Contains(err.Error(), "not sent again")) {
+					t.Errorf("got %+v, %v; want an error that says it is not sent again", res, err)
+				}
+				if c.runs == 2 && err != nil {
+					t.Error(err)
+				}
+				if res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "b"}); err != nil || res.Text != "small" {
+					t.Errorf("the next call: %+v, %v", res, err)
+				}
+			})
+		}
+	}
+}
+
+// TestPostStateFollowsTheWire checks what decides is the protocol a request
+// went out on, also for HTTP/2 without TLS.
+func TestPostStateFollowsTheWire(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		var conns sync.Map
+		ts := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if (r.ProtoMajor == 2) != h2 {
+				t.Errorf("the request came over %s", r.Proto)
+			}
+			io.Copy(io.Discard, r.Body)
+			c, _ := conns.Load(r.RemoteAddr)
+			c.(net.Conn).Close()
+		}))
+		ts.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+			conns.Store(c.RemoteAddr().String(), c)
+			return ctx
+		}
+		p := new(http.Protocols)
+		p.SetHTTP1(!h2)
+		p.SetUnencryptedHTTP2(h2)
+		ts.Config.Protocols = p
+		ts.Start()
+		base := &http.Transport{Protocols: p}
+		post := func(url string) int32 {
+			var state postState
+			r, err := http.NewRequestWithContext(context.WithValue(t.Context(), postKey{}, &state), http.MethodPost, url, strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp, err := (headerTransport{base: base}).RoundTrip(r); err == nil {
+				resp.Body.Close()
+				t.Error("the closed connection gave an answer")
+			}
+			return state.Load()
+		}
+		want := postDropped
+		if h2 {
+			want = postAnswered
+		}
+		if got := post(ts.URL); got != want {
+			t.Errorf("h2=%v: state %d, want %d", h2, got, want)
+		}
+		ts.Close()
+		if got := post(ts.URL); got != postDropped {
+			t.Errorf("h2=%v: a request that never went out has state %d, want %d", h2, got, postDropped)
+		}
+		base.CloseIdleConnections()
+	}
+}
+
+// trustServer makes OnQ's HTTP client trust ts's certificate for the test.
+func trustServer(t *testing.T, ts *httptest.Server) {
+	t.Helper()
+	tr := config.MCPServer{}.HTTPTransport().(*http.Transport)
+	was := tr.TLSClientConfig
+	c := &tls.Config{}
+	if was != nil {
+		c = was.Clone()
+	}
+	c.RootCAs = ts.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	tr.TLSClientConfig = c
+	t.Cleanup(func() {
+		tr.CloseIdleConnections()
+		tr.TLSClientConfig = was
+	})
+}
+
+// toolServer is the fake with call answering every tools/call; old makes it
+// speak the older protocol, with sessions.
+func toolServer(t *testing.T, old bool, call func(w http.ResponseWriter, id, text string)) *httptest.Server {
+	ts := httptest.NewServer(toolHandler(t, old, call))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func toolHandler(t *testing.T, old bool, call func(w http.ResponseWriter, id, text string)) http.Handler {
+	server := (&mcpfake.Fake{}).Server()
+	fake := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: !old})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			http.Error(w, "nothing to resume", http.StatusNotFound)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		var msg struct {
+			ID     json.RawMessage
+			Method string
+			Params struct{ Arguments struct{ Text string } }
+		}
+		json.Unmarshal(b, &msg)
+		switch {
+		case msg.Method == "tools/call":
+			if v := r.Header.Get("Mcp-Protocol-Version"); (v < "2026-07-28") != old {
+				t.Errorf("the call speaks protocol %q", v)
+			}
+			call(w, string(msg.ID), msg.Params.Arguments.Text)
+		case msg.Method == "server/discover" && old:
+			http.Error(w, "unknown method", http.StatusBadRequest)
+		default:
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			fake.ServeHTTP(w, r)
+		}
+	})
 }
 
 // TestCancelLeavesAnotherRunsCall checks a stopped call does not kill a

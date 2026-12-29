@@ -536,7 +536,19 @@ Names, the same in every field of every step:
   numbers that fit in 64 bits (`1234567890123456789`,
   `-9223372036854775808`); any other number, a larger whole number
   included, is a floating-point number (`18446744073709551615` reads as
-  `1.8446744073709552e+19`).
+  `1.8446744073709552e+19`). So is a whole number written with a point or an
+  exponent (`3.0`, `1e2`), unless that would change its digits:
+  `9007199254740993.0` is exact.
+- Whether `3.0` in a payload is a whole number depends on how the run starts:
+
+  | The payload comes from | `3.0` is | `${trigger.body.x + 1}` |
+  |---|---|---|
+  | REST run and dry run; the MCP tools; `onq run --payload` against a server | a whole number | `4` |
+  | A webhook; the web UI; a REST rerun with a new payload; `onq run --payload` on this machine | a floating-point number | fails: `no such overload` |
+
+  Where `x` is always whole, write `${int(trigger.body.x) + 1}`: it works in
+  both, and for `3` too. JSON from a step's output, a poll and `parse_json`
+  reads as in the second row.
 - An expression is stopped if it does too much work, so a mistake cannot
   hang a run.
 
@@ -615,6 +627,21 @@ starting with a letter) and is one of two kinds:
 A value may use a secret as `${secrets.<name>}`, and nothing else in
 `${...}`. Put tokens there, not in the file: a literal value works but is
 kept in plain text. The secret's value is never printed.
+
+Give the server's final `url`: a redirect that changes the origin or the
+method is refused. One server-sent event may be up to 16 MiB.
+
+OnQ sends a call to an HTTP server again, once, in two cases: the server
+refused it with `401` or `404`, or the connection is HTTP/1.1 and closed with
+no answer at all. It does not send a call again when part of an answer came,
+or when the connection is HTTP/2 and broke after the call went out: OnQ cannot
+see there whether an answer had begun. An `https` server often speaks HTTP/2.
+The step then fails and says the call is not sent again.
+
+With no answer at all, OnQ cannot tell a server that never got the call from
+one that ran the tool and then died. So a tool that must never run twice should
+be safe to repeat, or take an idempotency key of its own among its arguments. A
+step's `retry` sends the call again too, whatever went wrong.
 
 <!-- config: testdata/config/mcp-servers.yaml -->
 ```yaml

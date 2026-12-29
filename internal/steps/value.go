@@ -3,14 +3,58 @@ package steps
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // DecodeJSON reads one JSON value. Whole numbers become int64 and others
-// float64, so a count compares as a number without a fraction.
+// float64, so a count compares as a number without a fraction. One written
+// with a point or an exponent, such as 3.0, is a float64, unless that would
+// change its digits: 9007199254740993.0 is an int64, and so is
+// 1000000000000000128.0, which a float64 holds but prints as ...100.
 func DecodeJSON(r io.Reader) (any, error) {
+	v, err := decodeOne(r)
+	if err != nil {
+		return nil, err
+	}
+	return convert(v, func(n json.Number) (any, error) {
+		if i, err := n.Int64(); err == nil {
+			return i, nil
+		}
+		f, _ := n.Float64()
+		if i, ok := wholeNumber(n.String()); ok && (f >= 1<<63 || int64(f) != i || strconv.FormatFloat(f, 'f', -1, 64) != strconv.FormatInt(i, 10)) && i != 0 {
+			return i, nil
+		}
+		return f, nil
+	})
+}
+
+// DecodeWhole is DecodeJSON for a payload sent to run a workflow and for an
+// MCP tool's structured content, where a whole number may be written 3.0 or
+// 1e2: that is an int64 too. A number no float64 holds is an error.
+func DecodeWhole(r io.Reader) (any, error) {
+	v, err := decodeOne(r)
+	if err != nil {
+		return nil, err
+	}
+	return convert(v, func(n json.Number) (any, error) {
+		if i, ok := wholeNumber(n.String()); ok {
+			return i, nil
+		}
+		f, err := n.Float64()
+		if err != nil {
+			return nil, errors.New("a number is too large")
+		}
+		return f, nil
+	})
+}
+
+// decodeOne reads one JSON value and keeps its numbers as they were written.
+func decodeOne(r io.Reader) (any, error) {
 	dec := json.NewDecoder(r)
 	dec.UseNumber()
 	var v any
@@ -24,27 +68,58 @@ func DecodeJSON(r io.Reader) (any, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("after the JSON value: %v", err)
 	}
-	return normalize(v), nil
+	return v, nil
 }
 
-func normalize(v any) any {
+// convert replaces every number in v.
+func convert(v any, number func(json.Number) (any, error)) (any, error) {
+	var err error
 	switch t := v.(type) {
 	case json.Number:
-		if i, err := t.Int64(); err == nil {
-			return i
-		}
-		f, _ := t.Float64()
-		return f
+		return number(t)
 	case map[string]any:
 		for k, e := range t {
-			t[k] = normalize(e)
+			if t[k], err = convert(e, number); err != nil {
+				return nil, err
+			}
 		}
 	case []any:
 		for i, e := range t {
-			t[i] = normalize(e)
+			if t[i], err = convert(e, number); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return v
+	return v, nil
+}
+
+// wholeNumber is the int64 a JSON number stands for, when it stands for one
+// exactly. It works on the digits, because a float64 rounds past 2^53.
+func wholeNumber(s string) (int64, bool) {
+	digits, negative := strings.CutPrefix(s, "-")
+	exp := 0
+	if i := strings.IndexAny(digits, "eE"); i >= 0 {
+		var err error
+		if exp, err = strconv.Atoi(digits[i+1:]); err != nil {
+			return 0, false
+		}
+		digits = digits[:i]
+	}
+	digits, fraction, _ := strings.Cut(digits, ".")
+	digits = strings.TrimLeft(digits+fraction, "0")
+	trimmed := strings.TrimRight(digits, "0")
+	if trimmed == "" {
+		return 0, true
+	}
+	zeros := exp - len(fraction) + len(digits) - len(trimmed)
+	if zeros < 0 || zeros > 18 { // a fraction, or past int64
+		return 0, false
+	}
+	if negative {
+		trimmed = "-" + trimmed
+	}
+	i, err := strconv.ParseInt(trimmed+strings.Repeat("0", zeros), 10, 64)
+	return i, err == nil
 }
 
 // MarshalJSON encodes v without escaping <, > and &, which payloads use.

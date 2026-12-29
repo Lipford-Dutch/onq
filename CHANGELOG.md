@@ -7,44 +7,39 @@ a person running OnQ can now do.
 
 Changed:
 
-- **`onq pull` brings a workflow in paused**, whatever the server's file says,
-  and prints the command that turns it on. It used to arrive on, so a running
-  `onq serve` could start its schedule, webhook or poll within seconds. Pulling
-  a changed workflow over one that is on here pauses it too, until you check it
-  and turn it on; pulling one that has not changed leaves it on. A script that
-  relied on the old behaviour needs `onq pull --enable`.
-- `onq push` keeps a workflow on or paused as it was on the server when you last
-  pulled or pushed it, whatever you switched on or off in your copy since. To
-  change it there, use `onq pause` or `onq resume` against the server. Pushed
-  to another `--slug`, the new workflow is on or paused as your copy is.
-- Update OnQ everywhere you push from: an older version sends your copy's own
-  state, and so can switch the workflow off or on on the server. So does the
-  first push from a sync file it wrote: pull again after updating.
-- `onq pull` without `--out` refuses a workflow name that holds `?`, `*`, `<`,
-  `>`, `|` or `"`, on every platform and before it contacts the server: Windows
-  allows none of them in a file name. Such a pull used to work on Linux and
-  macOS. Name the file yourself with `--out` to pull the workflow.
-- `onq pull` without `--out` refuses to replace a file that was last pulled
-  from, or pushed to, a workflow with another name, unless `--force` is given.
+- `onq pull` pauses new and changed workflows locally and prints how to turn
+  them on. Unchanged workflows keep their local state. Use `--enable` to turn
+  one on immediately.
+- `onq push` to the same slug restores the server state recorded at the last
+  pull or push. Use remote `onq pause` or `onq resume` to change it. `--force`
+  can undo a later server switch. Another slug gets your copy's state.
+- Upgrade every machine that pushes. Older clients send the local state. So does
+  the first push from a v0.6.0 or older sync record. Pull again after upgrading
+  and before editing to record the server state.
+- Without `--out`, `onq pull` rejects names containing `< > " | ? *` on every
+  platform and refuses to replace another workflow's tracked file unless you
+  pass `--force`.
+- HTTP MCP connections reject redirects that change origin or method and limit
+  each server-sent event to 16 MiB. Configure the final URL.
 
 Fixed:
 
-- On a disk that ignores case or how an accent is written, as macOS and Windows
-  disks usually do, `onq pull Hello` no longer replaces the file and the sync
-  file of a workflow named `hello`.
-- The desktop app connects to a server saved by its IPv6 address, such as
-  `https://[2001:db8::1]:8443`. It used to say it could not resolve the address.
-  It also takes `http://[::1]` for a server on this computer, as it takes
-  `http://127.0.0.1` and `http://localhost`.
-- On Linux and macOS, an MCP server that OnQ started over stdio stops when OnQ
-  itself is killed outright (`kill -9`, out of memory), and so does what that
-  server started, as long as it stays in the server's process group. It used to
-  keep running. A small helper process in each group does this, shown as
-  `__mcp-guard` in a process list. A program that moves to a group or session
-  of its own is not stopped, nor is a server whose helper could not start.
-- When a stdio MCP server exits by itself, what it left running in its process
-  group is stopped at once. It used to run until the next call or until OnQ
-  stopped.
+- Case and Unicode filename collisions no longer silently overwrite another
+  workflow and its sync record.
+- The desktop app accepts bracketed IPv6 addresses over HTTPS and plain HTTP on
+  `[::1]`.
+- On macOS and Linux, a helper stops stdio MCP servers and children in their
+  process group if OnQ is killed. This requires the helper to start and the
+  processes to stay in the group.
+- Whole numbers in the signed 64-bit range keep their digits across REST, MCP,
+  webhooks, polls, reruns, payload files, step output and history, including
+  decimal and exponent spellings.
+- A broken HTTP MCP answer no longer causes an automatic second tool execution.
+  OnQ still sends a call again, once, after 401 or 404, or when an HTTP/1.1
+  connection closes with no answer at all. When an HTTP/2 connection breaks
+  after the call went out, the step fails instead: OnQ cannot see whether an
+  answer had begun. Step retries can repeat calls too. Use an idempotency key
+  for tools with side effects.
 
 ## 0.6.0 (2026-12-29)
 

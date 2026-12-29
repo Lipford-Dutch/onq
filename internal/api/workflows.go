@@ -347,13 +347,13 @@ func (h *Handler) handleDryRunWorkflow(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	var body struct {
-		Payload any `json:"payload"`
+		Payload json.RawMessage `json:"payload"`
 	}
 	if err := h.decodeBody(r, &body); err != nil {
 		writeProblem(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON", err.Error(), nil)
 		return
 	}
-	payload, err := normalizePayload(body.Payload)
+	payload, err := DecodePayload(body.Payload)
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "INVALID_PAYLOAD", "Invalid payload", err.Error(), nil)
 		return
@@ -378,15 +378,15 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 		return
 	}
 	var body struct {
-		Payload       any  `json:"payload"`
-		Wait          bool `json:"wait"`
-		WaitTimeoutMS int  `json:"wait_timeout_ms"`
+		Payload       json.RawMessage `json:"payload"`
+		Wait          bool            `json:"wait"`
+		WaitTimeoutMS int             `json:"wait_timeout_ms"`
 	}
 	if err := h.decodeBody(r, &body); err != nil {
 		writeProblem(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON", err.Error(), nil)
 		return
 	}
-	payload, err := normalizePayload(body.Payload)
+	payload, err := DecodePayload(body.Payload)
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "INVALID_PAYLOAD", "Invalid payload", err.Error(), nil)
 		return
@@ -429,15 +429,18 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 	writeJSON(w, status, resp)
 }
 
-func normalizePayload(v any) (any, error) {
-	if v == nil {
+// DecodePayload reads the payload REST and MCP run a workflow with. It takes
+// the JSON as it was sent: a float64 on the way would round a whole number
+// past 2^53. Nothing and null are {}.
+func DecodePayload(raw json.RawMessage) (any, error) {
+	if len(raw) == 0 {
 		return map[string]any{}, nil
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
+	v, err := steps.DecodeWhole(bytes.NewReader(raw))
+	if v == nil && err == nil {
+		v = map[string]any{}
 	}
-	return steps.DecodeJSON(bytes.NewReader(b))
+	return v, err
 }
 
 func writeFileError(w http.ResponseWriter, slug string, err error) {
