@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,18 @@ func TestTokensPageCreateRevealAndRevoke(t *testing.T) {
 	list := tokLive.Current().List()
 	if len(list) != 1 || list[0].Name != "claude-bot" {
 		t.Fatalf("expected 1 token, got %+v", list)
+	}
+	// The stored token is limited as the form asked.
+	got := list[0]
+	if !slices.Equal(got.Scopes, []tokens.Scope{tokens.ScopeRead, tokens.ScopeRun}) {
+		t.Errorf("stored scopes %v, want read and run", got.Scopes)
+	}
+	if !slices.Equal(got.Workflows, []string{"hello"}) {
+		t.Errorf("stored workflows %v, want [hello]", got.Workflows)
+	}
+	// The page reads the clock once for the expiry and again for the token.
+	if got.ExpiresAt == nil || got.ExpiresAt.Sub(got.CreatedAt.Add(30*24*time.Hour)).Abs() > time.Minute {
+		t.Errorf("stored expiry %v, want 30 days after %v", got.ExpiresAt, got.CreatedAt)
 	}
 
 	// POST /tokens/{id}/revoke removes it
