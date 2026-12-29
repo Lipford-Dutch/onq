@@ -220,14 +220,29 @@ func statusWidth(lines []stepLine) int {
 	for _, s := range lines {
 		n = max(n, len(s.status))
 	}
-	return n
+	return min(n, maxColumn)
+}
+
+// maxColumn is the widest a column is made for one long value. fmt refuses
+// to pad past a million, and a server chooses what it sends.
+const maxColumn = 500
+
+// column is s as one cell of a table laid out by tabwriter, which pads every
+// other row to the longest cell: escaped, and cut at maxColumn.
+func column(s string) string {
+	s = out.Line(s)
+	if r := []rune(s); len(r) > maxColumn {
+		s = string(r[:maxColumn]) + "…"
+	}
+	return s
 }
 
 // printSteps prints one line per attempt: status, step, duration, the
 // attempt when the step may have more than one, and the error or the
 // reason a stop step gave.
-// The name column is width wide and the status column sw.
+// The name column is width wide, at most maxColumn, and the status column sw.
 func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width, sw int) {
+	width = min(width, maxColumn)
 	for _, s := range lines {
 		dur, notes := "", []string{}
 		if s.status != out.Skipped {
@@ -244,7 +259,7 @@ func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width, sw
 		}
 		// Pad the plain word, then color it, so columns line up either way.
 		pad := strings.Repeat(" ", max(sw-len(s.status), 0))
-		line := fmt.Sprintf("%s%s  %-*s  %6s  %s", p.Status(s.status), pad, width, s.name, dur, strings.Join(notes, "  "))
+		line := fmt.Sprintf("%s%s  %-*s  %6s  %s", p.Status(s.status), pad, width, out.Line(s.name), dur, strings.Join(notes, "  "))
 		fmt.Fprintln(p.Writer(), strings.TrimRight(line, " "))
 	}
 }
@@ -261,11 +276,12 @@ func printDryRun(c *Context, res *engine.DryRunResult) {
 		return
 	}
 	w := c.Out().Writer()
-	fmt.Fprintf(w, "dry-run %s (no steps executed)\n", res.Workflow)
+	fmt.Fprintf(w, "dry-run %s (no steps executed)\n", out.Line(res.Workflow))
 	width := 0
 	for _, s := range res.Steps {
 		width = max(width, len(s.Name))
 	}
+	width = min(width, maxColumn)
 	for _, s := range res.Steps {
 		label := "run"
 		switch {
@@ -282,12 +298,12 @@ func printDryRun(c *Context, res *engine.DryRunResult) {
 		}
 		ifNote := ""
 		if s.If != "" {
-			ifNote = fmt.Sprintf("  if: %s -> %s", oneLine(s.If), s.IfStatus)
+			ifNote = fmt.Sprintf("  if: %s -> %s", oneLine(s.If), out.Line(s.IfStatus))
 		}
 		if s.ForEachCount != nil {
 			ifNote += fmt.Sprintf("  for_each: %d item(s)", *s.ForEachCount)
 		}
-		fmt.Fprintf(w, "%-5s  %-*s  (%s)%s%s\n", label, width, s.Name, s.Kind, phase, ifNote)
+		fmt.Fprintf(w, "%-5s  %-*s  (%s)%s%s\n", label, width, out.Line(s.Name), out.Line(s.Kind), out.Line(phase), ifNote)
 		if s.Config != nil {
 			fmt.Fprintf(w, "       config      %s\n", brief(s.Config))
 		}

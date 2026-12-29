@@ -19,6 +19,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/mcpserver"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
@@ -133,7 +134,7 @@ func runMCP(c *Context) int {
 		if i > 0 {
 			fmt.Fprintln(w)
 		}
-		fmt.Fprintln(w, t.Name)
+		fmt.Fprintln(w, out.Line(t.Name))
 		if t.Description != "" {
 			fmt.Fprintf(w, "  %s\n", oneLine(t.Description))
 		}
@@ -148,7 +149,7 @@ func runMCP(c *Context) int {
 			if a.Required {
 				req = "required"
 			}
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", a.Name, a.Type, req, oneLine(a.Description))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", column(a.Name), column(a.Type), req, oneLine(a.Description))
 		}
 		tw.Flush()
 		for _, line := range strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n") {
@@ -183,7 +184,7 @@ func mcpListServers(c *Context, m *mcp.Manager) int {
 		if s.Transport == "stdio" {
 			target = strings.Join(s.Command, " ")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, s.Transport, target)
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, s.Transport, out.Line(target))
 	}
 	tw.Flush()
 	return exit.OK

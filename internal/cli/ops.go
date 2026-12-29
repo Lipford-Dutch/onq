@@ -20,6 +20,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/fsutil"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
@@ -292,7 +293,7 @@ func runCancel(c *Context) int {
 		return code
 	}
 	if !isRemote {
-		fmt.Fprintln(c.Env.Stderr, "onq: cancel requires a remote server (--url, ONQ_URL, or --profile)")
+		c.writeCLIError(0, "REMOTE_REQUIRED", "cancel requires a remote server (--url, ONQ_URL, or --profile)")
 		return exit.Usage
 	}
 	resp, data, err := rc.do(context.Background(), http.MethodPost, "/api/v1/runs/"+url.PathEscape(args[0])+"/cancel", nil, nil)
@@ -382,6 +383,10 @@ func runToggleWorkflow(c *Context, enable bool) int {
 	return exit.OK
 }
 
+// localFollowMaxFailures is how many reads in a row `logs --follow` lets fail
+// before it stops.
+const localFollowMaxFailures = 5
+
 func runLogs(c *Context) int {
 	var wf string
 	var after int64
@@ -454,6 +459,7 @@ func runLogs(c *Context) int {
 	defer stop()
 	t := time.NewTicker(500 * time.Millisecond)
 	defer t.Stop()
+	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -461,8 +467,15 @@ func runLogs(c *Context) int {
 		case <-t.C:
 			more, err := db.ListEvents(store.EventFilter{After: cursor, Workflow: wf, Limit: 100})
 			if err != nil {
+				// A busy database passes; one that stays unreadable must not
+				// look like a quiet log.
+				if failures++; failures > localFollowMaxFailures {
+					c.writeCLIError(0, "HISTORY_ERROR", fmt.Sprintf("history: %v", err))
+					return exit.Error
+				}
 				continue
 			}
+			failures = 0
 			for _, ev := range more {
 				cursor = ev.Seq
 				if c.JSON {
@@ -508,7 +521,7 @@ func (c *Context) runRemoteLogs(rc *remoteClient, wf string, after int64, limit 
 			Events  []store.Event `json:"events"`
 			HasMore bool          `json:"has_more"`
 		}
-		if err := json.Unmarshal(data, &parsed); err != nil {
+		if err := decodeRemote(data, &parsed); err != nil {
 			c.writeCLIError(0, "DECODE_ERROR", err.Error())
 			return exit.Error
 		}
@@ -579,7 +592,7 @@ func (c *Context) runRemoteLogs(rc *remoteClient, wf string, after int64, limit 
 				lastSeq = id
 			}
 			var ev store.Event
-			if json.Unmarshal([]byte(raw), &ev) == nil {
+			if decodeRemote([]byte(raw), &ev) == nil {
 				if ev.Seq > lastSeq {
 					lastSeq = ev.Seq
 				}
@@ -677,7 +690,7 @@ func (c *Context) fetchNewestRemoteEvents(rc *remoteClient, wf string, limit int
 			HasMore bool          `json:"has_more"`
 			Tail    bool          `json:"tail"`
 		}
-		if err := json.Unmarshal(data, &parsed); err != nil {
+		if err := decodeRemote(data, &parsed); err != nil {
 			c.writeCLIError(0, "DECODE_ERROR", err.Error())
 			return nil, false, exit.Error
 		}
@@ -713,7 +726,7 @@ func (c *Context) fetchNewestRemoteEvents(rc *remoteClient, wf string, limit int
 		var parsed struct {
 			Events []store.Event `json:"events"`
 		}
-		if err := json.Unmarshal(data, &parsed); err != nil {
+		if err := decodeRemote(data, &parsed); err != nil {
 			c.writeCLIError(0, "DECODE_ERROR", err.Error())
 			return nil, false, exit.Error
 		}
@@ -757,5 +770,5 @@ func (c *Context) printLogsHint(n int, hasOlder, hasMore bool, lastSeq int64) {
 
 func printEventLine(c *Context, ev store.Event) {
 	fmt.Fprintf(c.Env.Stdout, "#%d  %s  %-14s  workflow=%s  run=%d\n",
-		ev.Seq, ev.CreatedAt.UTC().Format(time.RFC3339), ev.Type, ev.Workflow, ev.RunID)
+		ev.Seq, ev.CreatedAt.UTC().Format(time.RFC3339), out.Line(ev.Type), out.Line(ev.Workflow), ev.RunID)
 }

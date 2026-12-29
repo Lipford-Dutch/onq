@@ -157,6 +157,13 @@ type cliErrorJSON struct {
 	Status int    `json:"status,omitempty"`
 }
 
+// errorText is an error's detail for the terminal: it may run over several
+// lines, as validation errors do, and may hold what a server sent. The lines
+// after the first are indented, so none can pass for a message of its own.
+func errorText(s string) string {
+	return strings.NewReplacer("\r", `\u000d`, "\n", "\n  ").Replace(out.Text(s))
+}
+
 func (c *Context) writeCLIError(httpStatus int, code, detail string) {
 	if c.JSON {
 		obj := cliErrorJSON{
@@ -172,7 +179,7 @@ func (c *Context) writeCLIError(httpStatus int, code, detail string) {
 			return
 		}
 	}
-	fmt.Fprintf(c.Env.Stderr, "onq: %s\n", detail)
+	fmt.Fprintf(c.Env.Stderr, "onq: %s\n", errorText(detail))
 }
 
 func redactURL(raw string) string {
@@ -390,6 +397,21 @@ func (rc *remoteClient) doWithClient(ctx context.Context, client *http.Client, m
 	return resp, data, nil
 }
 
+// decodeRemote reads a JSON answer into v. Numbers in fields of any type,
+// such as a payload or a step's output, stay as the server wrote them: a
+// float64 would round a whole number past 2^53.
+func decodeRemote(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("more follows the JSON value")
+	}
+	return nil
+}
+
 func parseMediaType(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -421,15 +443,11 @@ func (c *Context) remoteErr(resp *http.Response, data []byte, err error) int {
 	if msg == "" {
 		msg = fmt.Sprintf("remote returned %s", resp.Status)
 	}
-	if c.JSON {
-		code := "REMOTE_ERROR"
-		if hasProb && prob.Code != "" {
-			code = prob.Code
-		}
-		c.writeCLIError(resp.StatusCode, code, msg)
-	} else {
-		fmt.Fprintf(c.Env.Stderr, "onq: %s\n", msg)
+	code := "REMOTE_ERROR"
+	if hasProb && prob.Code != "" {
+		code = prob.Code
 	}
+	c.writeCLIError(resp.StatusCode, code, msg)
 	switch resp.StatusCode {
 	case http.StatusNotFound:
 		return exit.NotFound
@@ -462,7 +480,7 @@ func (c *Context) remoteList(rc *remoteClient) int {
 			} `json:"health"`
 		} `json:"workflows"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := decodeRemote(data, &parsed); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
@@ -504,7 +522,7 @@ func (c *Context) remoteList(rc *remoteClient) int {
 		if !e.Valid {
 			trigger = "invalid: onq validate " + e.Slug
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", e.Slug, trigger, e.Steps, e.Name)
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", column(e.Slug), column(trigger), e.Steps, out.Line(e.Name))
 	}
 	tw.Flush()
 	return exit.OK
@@ -524,7 +542,7 @@ func (c *Context) remoteValidate(rc *remoteClient, target string, online bool) i
 				Slug string `json:"slug"`
 			} `json:"workflows"`
 		}
-		if err := json.Unmarshal(data, &list); err != nil {
+		if err := decodeRemote(data, &list); err != nil {
 			c.writeCLIError(0, "DECODE_ERROR", err.Error())
 			return exit.Error
 		}
@@ -554,7 +572,7 @@ func (c *Context) remoteValidate(rc *remoteClient, target string, online bool) i
 			Errors   []workflow.Error `json:"errors"`
 			Messages []string         `json:"messages"`
 		}
-		if err := json.Unmarshal(data, &v); err != nil {
+		if err := decodeRemote(data, &v); err != nil {
 			c.writeCLIError(0, "DECODE_ERROR", err.Error())
 			return exit.Error
 		}
@@ -563,14 +581,14 @@ func (c *Context) remoteValidate(rc *remoteClient, target string, online bool) i
 		if !c.JSON {
 			if len(v.Errors) > 0 {
 				for _, e := range v.Errors {
-					fmt.Fprintln(p.Writer(), e.String())
+					fmt.Fprintln(p.Writer(), out.Line(e.String()))
 				}
 			} else if !v.OK {
 				for _, m := range v.Messages {
-					fmt.Fprintln(p.Writer(), m)
+					fmt.Fprintln(p.Writer(), out.Line(m))
 				}
 			} else {
-				fmt.Fprintf(p.Writer(), "%s: %s\n", v.File, p.Status(out.OK))
+				fmt.Fprintf(p.Writer(), "%s: %s\n", out.Line(v.File), p.Status(out.OK))
 			}
 		}
 	}
@@ -657,7 +675,7 @@ func (c *Context) formatRemoteRunResult(slug string, res apiRunResponse) int {
 		}
 		printSteps(p, lines, nil, width, statusWidth(lines))
 		dur := time.Duration(j.DurationMS) * time.Millisecond
-		fmt.Fprintf(p.Writer(), "run %s: %s in %s (onq show %d)\n", j.Workflow, p.Status(j.Status), out.Duration(dur), j.ID)
+		fmt.Fprintf(p.Writer(), "run %s: %s in %s (onq show %d)\n", out.Line(j.Workflow), p.Status(j.Status), out.Duration(dur), j.ID)
 	} else {
 		fmt.Fprintf(c.Env.Stdout, "run %d is still running: onq show %d\n", j.ID, j.ID)
 	}
@@ -677,7 +695,7 @@ func (c *Context) remoteRun(rc *remoteClient, slug string, payload any, wait boo
 		return c.remoteErr(resp, data, err)
 	}
 	var outRes apiRunResponse
-	if err := json.Unmarshal(data, &outRes); err != nil {
+	if err := decodeRemote(data, &outRes); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
@@ -773,7 +791,7 @@ func (c *Context) finishRemoteRun(rc *remoteClient, slug string, startRes apiRun
 		pollFailures = 0
 		errDelay = sseReconnectInitial
 		var d showJSON
-		if err := json.Unmarshal(data, &d); err != nil {
+		if err := decodeRemote(data, &d); err != nil {
 			msg := fmt.Sprintf("run %d was started, but decoding its status failed: %v; check it with: onq show %d", startRes.RunID, err, startRes.RunID)
 			c.writeCLIError(0, "DECODE_ERROR", msg)
 			return exit.Error
@@ -816,7 +834,7 @@ func (c *Context) remoteDryRun(rc *remoteClient, slug string, payload any) int {
 		return c.remoteErr(resp, data, err)
 	}
 	var res engine.DryRunResult
-	if err := json.Unmarshal(data, &res); err != nil {
+	if err := decodeRemote(data, &res); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
@@ -861,7 +879,7 @@ func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from
 	var parsed struct {
 		Runs []runSummary `json:"runs"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := decodeRemote(data, &parsed); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
@@ -889,9 +907,10 @@ func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from
 	idw, wfw, sw := len("RUN"), len("WORKFLOW"), len(out.Skipped)
 	for _, r := range parsed.Runs {
 		idw = max(idw, len(strconv.FormatInt(r.ID, 10)))
-		wfw = max(wfw, len(r.Workflow))
+		wfw = max(wfw, len(out.Line(r.Workflow)))
 		sw = max(sw, len(r.Status))
 	}
+	wfw, sw = min(wfw, maxColumn), min(sw, maxColumn)
 	head := fmt.Sprintf("%-*s  %*s  %-*s  %-19s  %6s  %s", sw, "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
 	fmt.Fprintln(p.Writer(), head)
 	for _, r := range parsed.Runs {
@@ -911,7 +930,7 @@ func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from
 			trigger += fmt.Sprintf(", rerun of %d", *r.RerunOf)
 		}
 		pad := strings.Repeat(" ", max(sw-len(r.Status), 0))
-		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, r.Workflow, started, took, trigger)
+		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, out.Line(r.Workflow), out.Line(started), took, out.Line(trigger))
 	}
 	return exit.OK
 }
@@ -926,7 +945,7 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 		return c.remoteErr(resp, data, err)
 	}
 	var d showJSON
-	if err := json.Unmarshal(data, &d); err != nil {
+	if err := decodeRemote(data, &d); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
@@ -949,7 +968,7 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 			by = " by " + who
 		}
 	}
-	fmt.Fprintf(w, "run %d  %s  %s%s\n", d.ID, d.Workflow, p.Status(d.Status), by)
+	fmt.Fprintf(w, "run %d  %s  %s%s\n", d.ID, out.Line(d.Workflow), p.Status(d.Status), out.Line(by))
 	trigger := d.Trigger
 	if d.FiredBy != "" {
 		trigger += ", by " + d.FiredBy
@@ -957,19 +976,19 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 	if d.RerunOf != nil && *d.RerunOf != 0 {
 		trigger += fmt.Sprintf(", rerun of run %d", *d.RerunOf)
 	}
-	fmt.Fprintf(w, "trigger  %s\n", trigger)
+	fmt.Fprintf(w, "trigger  %s\n", out.Line(trigger))
 	if d.WorkflowHash != "" {
 		short := d.WorkflowHash
 		if len(short) > 12 {
 			short = short[:12]
 		}
-		fmt.Fprintf(w, "hash     %s\n", short)
+		fmt.Fprintf(w, "hash     %s\n", out.Line(short))
 	}
 	started := d.Started
 	if t, err := time.Parse(time.RFC3339, d.Started); err == nil {
 		started = out.Time(t)
 	}
-	fmt.Fprintf(w, "started  %s\n", started)
+	fmt.Fprintf(w, "started  %s\n", out.Line(started))
 	if d.DurationMS != nil {
 		fmt.Fprintf(w, "took     %s\n", out.Duration(time.Duration(*d.DurationMS)*time.Millisecond))
 	}
@@ -1006,6 +1025,7 @@ func (c *Context) remoteShow(rc *remoteClient, id string) int {
 		if a.Output != nil && !a.Stopped {
 			fmt.Fprintf(w, "%soutput  %s\n", indent, brief(a.Output))
 		}
+		printItems(p, indent, a.Status, a.Output)
 	}
 	return exit.OK
 }
@@ -1021,7 +1041,7 @@ func (c *Context) remoteRerun(rc *remoteClient, id string, body map[string]any, 
 		return c.remoteErr(resp, data, err)
 	}
 	var outRes apiRunResponse
-	if err := json.Unmarshal(data, &outRes); err != nil {
+	if err := decodeRemote(data, &outRes); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
@@ -1036,7 +1056,7 @@ func (c *Context) remoteSecretsList(rc *remoteClient) int {
 	var parsed struct {
 		Secrets []string `json:"secrets"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := decodeRemote(data, &parsed); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
@@ -1052,7 +1072,7 @@ func (c *Context) remoteSecretsList(rc *remoteClient) int {
 		return exit.OK
 	}
 	for _, n := range parsed.Secrets {
-		fmt.Fprintln(c.Env.Stdout, n)
+		fmt.Fprintln(c.Env.Stdout, out.Line(n))
 	}
 	return exit.OK
 }
@@ -1070,7 +1090,7 @@ func (c *Context) remoteMCPList(rc *remoteClient, server string) int {
 		var parsed struct {
 			Servers []mcpServerJSON `json:"servers"`
 		}
-		if err := json.Unmarshal(data, &parsed); err != nil {
+		if err := decodeRemote(data, &parsed); err != nil {
 			c.writeCLIError(0, "DECODE_ERROR", err.Error())
 			return exit.Error
 		}
@@ -1097,7 +1117,7 @@ func (c *Context) remoteMCPList(rc *remoteClient, server string) int {
 			if s.Transport == "stdio" {
 				target = strings.Join(s.Command, " ")
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, s.Transport, target)
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", column(s.Name), column(s.Transport), out.Line(target))
 		}
 		tw.Flush()
 		return exit.OK
@@ -1110,7 +1130,7 @@ func (c *Context) remoteMCPList(rc *remoteClient, server string) int {
 			InputSchema map[string]any `json:"input_schema"`
 		} `json:"tools"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := decodeRemote(data, &parsed); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
@@ -1135,7 +1155,7 @@ func (c *Context) remoteMCPList(rc *remoteClient, server string) int {
 		if i > 0 {
 			fmt.Fprintln(w)
 		}
-		fmt.Fprintln(w, t.Name)
+		fmt.Fprintln(w, out.Line(t.Name))
 		if t.Description != "" {
 			fmt.Fprintf(w, "  %s\n", oneLine(t.Description))
 		}
@@ -1150,7 +1170,7 @@ func (c *Context) remoteMCPList(rc *remoteClient, server string) int {
 			if a.Required {
 				req = "required"
 			}
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", a.Name, a.Type, req, oneLine(a.Description))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", column(a.Name), column(a.Type), req, oneLine(a.Description))
 		}
 		tw.Flush()
 		for _, line := range strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n") {
@@ -1168,7 +1188,7 @@ func (c *Context) remoteAgentsList(rc *remoteClient) int {
 	var parsed struct {
 		Agents []agentJSON `json:"agents"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := decodeRemote(data, &parsed); err != nil {
 		c.writeCLIError(0, "DECODE_ERROR", err.Error())
 		return exit.Error
 	}
@@ -1195,7 +1215,7 @@ func (c *Context) remoteAgentsList(rc *remoteClient) int {
 		if a.Kind == "command" {
 			target, model = strings.Join(a.Command, " "), "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", a.Name, a.Kind, target, model)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", column(a.Name), column(a.Kind), column(target), out.Line(model))
 	}
 	tw.Flush()
 	return exit.OK

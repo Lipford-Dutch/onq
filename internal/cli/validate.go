@@ -79,7 +79,7 @@ func runValidate(c *Context) int {
 			continue
 		}
 		for _, e := range errs {
-			fmt.Fprintln(p.Writer(), e.String())
+			fmt.Fprintln(p.Writer(), out.Line(e.String()))
 		}
 		if len(errs) == 0 {
 			fmt.Fprintf(p.Writer(), "%s: %s\n", wf.File, p.Status(out.OK))

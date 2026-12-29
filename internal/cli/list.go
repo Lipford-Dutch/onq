@@ -91,7 +91,7 @@ func runList(c *Context) int {
 		if !e.Valid {
 			trigger = "invalid: onq validate " + e.Slug
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", out.Line(e.Slug), trigger, e.Steps, out.Line(e.Name))
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", out.Line(e.Slug), out.Line(trigger), e.Steps, out.Line(e.Name))
 	}
 	tw.Flush()
 	return exit.OK

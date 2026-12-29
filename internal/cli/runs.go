@@ -311,17 +311,17 @@ func runShow(c *Context) int {
 		if a.Output != nil && !a.Stopped {
 			fmt.Fprintf(w, "%soutput  %s\n", indent, brief(a.Output))
 		}
-		printItems(p, indent, a)
+		printItems(p, indent, a.Status, a.Output)
 	}
 	return exit.OK
 }
 
 // printItems prints one line per item of a for_each step that failed or
 // was cancelled: its index, how it ended and, with a retry, its attempts.
-func printItems(p *out.Printer, indent string, a store.Attempt) {
-	o, _ := a.Output.(map[string]any)
+func printItems(p *out.Printer, indent, status string, output any) {
+	o, _ := output.(map[string]any)
 	results, _ := o["results"].([]any)
-	failed, ok := o["failed_index"].(int64)
+	failed, ok := wholeNumber(o["failed_index"])
 	if !ok || results == nil {
 		return
 	}
@@ -334,18 +334,31 @@ func printItems(p *out.Printer, indent string, a store.Attempt) {
 		case i < len(statuses):
 			word = fmt.Sprint(statuses[i])
 		case int64(i) == failed:
-			word = a.Status
+			word = status
 		case r == nil:
 			word = "not reached"
 		}
 		line := fmt.Sprintf("%sitem %*d  %s", indent, iw, i, p.Status(word))
 		if i < len(tries) {
-			if n, _ := tries[i].(int64); n > 0 {
+			if n, _ := wholeNumber(tries[i]); n > 0 {
 				line += strings.Repeat(" ", max(len("not reached")-len(word), 0)) + fmt.Sprintf("  attempt %d", n)
 			}
 		}
 		fmt.Fprintln(p.Writer(), line)
 	}
+}
+
+// wholeNumber reads a whole number from a run's stored output: an int64 from
+// this machine's history, a json.Number from a server's answer.
+func wholeNumber(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	}
+	return 0, false
 }
 
 // brief is v as one line of JSON, cut to fit a terminal line.
