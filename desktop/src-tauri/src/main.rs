@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1000,14 +1000,10 @@ fn probe_remote_origin(origin: &str) -> Result<(), String> {
     let host = parsed
         .host_str()
         .ok_or_else(|| "Server URL has no hostname.".to_string())?;
-    let port = parsed
-        .port_or_known_default()
-        .ok_or_else(|| "Server URL has no port.".to_string())?;
-
-    let addrs: Vec<_> = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("Could not resolve {host}: {e}"))?
-        .collect();
+    // Not from host: an IPv6 address has brackets there, which do not resolve.
+    let addrs = parsed
+        .socket_addrs(|| None)
+        .map_err(|e| format!("Could not resolve {host}: {e}"))?;
 
     if addrs.is_empty() {
         return Err(format!("No network address found for {host}."));
@@ -1968,6 +1964,34 @@ mod tests {
         let closed_port = pick_free_port().unwrap();
         let closed_origin = format!("http://127.0.0.1:{closed_port}");
         assert!(probe_remote_origin(&closed_origin).is_err());
+    }
+
+    #[test]
+    fn a_server_saved_by_ipv6_address_passes_the_connection_check() {
+        let Ok(listener) = TcpListener::bind("[::1]:0") else {
+            eprintln!("skipped: this machine has no IPv6 loopback");
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let mut store = profiles::ProfileStore::default();
+        let saved = store
+            .add_remote("v6", &format!("https://[::1]:{port}"))
+            .unwrap();
+        assert_eq!(probe_remote_origin(saved.url.as_deref().unwrap()), Ok(()));
+
+        // Over http the server must also answer, asked for by its own name.
+        let (mut first, _) = listener.accept().unwrap();
+        assert_eq!(first.read(&mut [0u8; 1]).unwrap(), 0);
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 256];
+            let n = stream.read(&mut request).unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&request[..n]).into_owned()
+        });
+        assert_eq!(probe_remote_origin(&format!("http://[::1]:{port}")), Ok(()));
+        let request = server.join().unwrap();
+        assert!(request.contains(&format!("\r\nHost: [::1]:{port}\r\n")));
     }
 
     /// Serves HTTP on loopback the way `onq serve` answers: `answer` picks
