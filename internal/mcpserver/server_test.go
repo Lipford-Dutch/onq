@@ -719,6 +719,8 @@ func TestNoRedactorReturnsNothing(t *testing.T) {
 		"read_workflow":  {"slug": "greet"},
 		"list_runs":      {},
 		"read_run":       {"id": res.RunID},
+		"run_workflow":   {"slug": "greet", "wait": true, "payload": map[string]any{"body": map[string]any{"name": literal}}},
+		"rerun":          {"id": res.RunID, "all": true, "wait": true},
 	} {
 		got := callTool(t, cs, name, args)
 		b, _ := json.Marshal(got)
