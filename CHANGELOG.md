@@ -36,10 +36,11 @@ Fixed:
   decimal and exponent spellings.
 - A broken HTTP MCP answer no longer causes an automatic second tool execution.
   OnQ still sends a call again, once, after 401 or 404, or when an HTTP/1.1
-  connection closes with no answer at all. When an HTTP/2 connection breaks
-  after the call went out, the step fails instead: OnQ cannot see whether an
-  answer had begun. Step retries can repeat calls too. Use an idempotency key
-  for tools with side effects.
+  connection closes with no answer at all. When a connection is reset, or an
+  HTTP/2 connection breaks after the call went out, the step fails instead and
+  says the call is not sent again: OnQ cannot see whether an answer had begun.
+  Step retries can repeat calls too. Use an idempotency key for tools with side
+  effects.
 
 ## 0.6.0 (2026-12-29)
 

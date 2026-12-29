@@ -297,6 +297,7 @@ func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.
 	}
 	closed := errors.Is(err, sdk.ErrConnectionClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 	state := post.Load()
+	cut := fmt.Errorf("MCP server %q: the connection broke before the answer to %s was complete, and it is not sent again because the server may have carried it out: %v", c.name, what, err)
 	if proc == nil && (errors.Is(err, sdk.ErrSessionMissing) || state == postRefused || closed) {
 		c.retire(l)
 		again = state != postAnswered && state != postSent
@@ -305,13 +306,16 @@ func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.
 			return true, fmt.Errorf("MCP server %q closed the connection during %s", c.name, what)
 		case tooLarge(err): // below
 		case closed:
-			return false, fmt.Errorf("MCP server %q: the connection broke before the answer to %s was complete, and it is not sent again because the server may have carried it out: %v", c.name, what, err)
+			return false, cut
 		default:
 			return again, fmt.Errorf("MCP server %q: %v", c.name, err)
 		}
 	}
 	if proc == nil && tooLarge(err) {
 		return false, fmt.Errorf("MCP server %q sent an event over the limit of 16 MiB during %s, which is not sent again because the server may have carried it out", c.name, what)
+	}
+	if proc == nil && post.broke.Load() {
+		return false, cut
 	}
 	if proc != nil && (proc.exited() || closed && proc.waitExit(time.Second)) {
 		c.drop(l)
@@ -331,10 +335,13 @@ func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.
 type postKey struct{}
 
 // postState is how far the attempt's latest POST has come.
-type postState struct{ atomic.Int32 }
+type postState struct {
+	atomic.Int32
+	broke atomic.Bool // the connection failed after it went out, before the answer's end
+}
 
 const (
-	postNone     int32 = iota // none was sent
+	postNone     int32 = iota // none went out
 	postSent                  // on its way
 	postDropped               // it failed with not one byte of an answer
 	postRefused               // 404 or 401: the session or the token is no longer good
@@ -701,35 +708,73 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	post, ok := r.Context().Value(postKey{}).(*postState)
-	if !ok || r.Method != http.MethodPost { // a GET resumes the answer to a POST
+	if !ok {
 		return t.base.RoundTrip(r)
+	}
+	if r.Method != http.MethodPost { // a GET resumes the answer to a POST
+		resp, err := t.base.RoundTrip(r)
+		if err == nil && resp.StatusCode == http.StatusOK {
+			post.broke.Store(false)
+			resp.Body = &answerBody{ReadCloser: resp.Body, broke: &post.broke}
+		}
+		return resp, err
 	}
 	post.Store(postSent)
 	// An answer cut off in its headers is only an error below, so watch for its
 	// first byte. HTTP/2 reports that byte only once the headers are whole:
 	// there a request that went out may have been answered. A field whose name
 	// starts with a colon goes out on HTTP/2 alone, whatever the URL says.
-	var begun atomic.Bool
+	var out, begun atomic.Bool
 	r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
 		GotFirstResponseByte: func() { begun.Store(true) },
 		WroteHeaderField: func(name string, _ []string) {
+			out.Store(true)
 			if strings.HasPrefix(name, ":") {
 				begun.Store(true)
 			}
 		},
 	}))
 	resp, err := t.base.RoundTrip(r)
-	switch {
-	case err != nil && !begun.Load() && !errors.Is(err, io.ErrUnexpectedEOF): // that is part of a TLS record
-		post.Store(postDropped)
-	case err != nil:
-		post.Store(postAnswered)
-	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized:
-		post.Store(postRefused)
-	default:
-		post.Store(postAnswered)
+	if err != nil {
+		post.broke.Store(out.Load())
+		switch {
+		case !out.Load():
+			post.Store(postNone)
+		case !begun.Load() && !errors.Is(err, io.ErrUnexpectedEOF): // that is part of a TLS record
+			post.Store(postDropped)
+		default:
+			post.Store(postAnswered)
+		}
+		return nil, err
 	}
-	return resp, err
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized {
+		post.Store(postRefused)
+		return resp, nil
+	}
+	post.Store(postAnswered)
+	resp.Body = &answerBody{ReadCloser: resp.Body, broke: &post.broke}
+	return resp, nil
+}
+
+// answerBody notes when the connection fails under the body of an answer: the
+// SDK's error does not always say.
+type answerBody struct {
+	io.ReadCloser
+	broke  *atomic.Bool
+	closed atomic.Bool
+}
+
+func (b *answerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && !b.closed.Load() && !errors.Is(err, context.Canceled) {
+		b.broke.Store(true)
+	}
+	return n, err
+}
+
+func (b *answerBody) Close() error {
+	b.closed.Store(true)
+	return b.ReadCloser.Close()
 }
 
 // process is a running stdio server.
