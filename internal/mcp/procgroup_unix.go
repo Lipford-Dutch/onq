@@ -53,12 +53,15 @@ func (g *group) stop() {
 	}
 }
 
-// keep puts a new guard in the group each time the one there is lost.
+// keep puts a new guard in the group each time the one there is lost, at
+// once unless they are lost one right after another.
 func (g *group) keep(guard *guard) {
-	for {
+	for rapid := 0; ; {
 		began := time.Now()
 		guard.wait()
-		if time.Since(began) < time.Second {
+		if time.Since(began) >= time.Second {
+			rapid = 0
+		} else if rapid++; rapid > 1 {
 			time.Sleep(time.Second) // something kills them as they come
 		}
 		g.mu.Lock() // a stop during this would miss the guard on its way in

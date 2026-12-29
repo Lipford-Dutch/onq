@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -95,5 +97,47 @@ func TestServerExitEmptiesItsGroup(t *testing.T) {
 	}
 	if _, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "again"}); err != nil {
 		t.Errorf("the next call: %v", err)
+	}
+}
+
+// A new server's guard that is lost is replaced at once. Only when the next
+// one is lost right away too does the third wait.
+func TestLostGuardIsReplacedAtOnce(t *testing.T) {
+	cmd := exec.Command("sleep", "60")
+	stop, err := startGroup(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { stop(); cmd.Wait() }()
+	// next returns the group's guard once there is one other than last.
+	next := func(last int) int {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			out, err := exec.Command("ps", "-axo", "pid=,pgid=,args=").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range strings.Split(string(out), "\n") {
+				var pid, pgid int
+				if _, err := fmt.Sscan(line, &pid, &pgid); err == nil && pgid == cmd.Process.Pid && pid != last && strings.HasSuffix(strings.TrimSpace(line), " "+guardArg) {
+					return pid
+				}
+			}
+		}
+		t.Fatal("no new guard")
+		return 0
+	}
+	first := next(0)
+	lost := time.Now()
+	syscall.Kill(first, syscall.SIGKILL)
+	second := next(first)
+	if d := time.Since(lost); d >= time.Second {
+		t.Errorf("the first guard was replaced after %s", d)
+	}
+	again := time.Now()
+	syscall.Kill(second, syscall.SIGKILL)
+	next(second)
+	if d := time.Since(again); again.Sub(lost) < 900*time.Millisecond && d < time.Second {
+		t.Errorf("the second guard, lost right away too, was replaced after only %s", d)
 	}
 }
