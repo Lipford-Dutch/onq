@@ -17,10 +17,9 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/triggers"
-	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
-type runSummary struct {
+type RunSummary struct {
 	ID           int64   `json:"id"`
 	Workflow     string  `json:"workflow"`
 	WorkflowHash string  `json:"workflow_hash,omitempty"`
@@ -34,7 +33,7 @@ type runSummary struct {
 	FiredBy      string  `json:"fired_by,omitempty"`
 }
 
-type attemptSummary struct {
+type AttemptSummary struct {
 	Name       string `json:"name"`
 	Kind       string `json:"kind"`
 	Status     string `json:"status"`
@@ -48,12 +47,12 @@ type attemptSummary struct {
 	Error      string `json:"error"`
 }
 
-type runDetail struct {
-	runSummary
+type RunDetail struct {
+	RunSummary
 	WorkflowYAML string           `json:"workflow_yaml,omitempty"`
-	CancelledBy  json.RawMessage  `json:"cancelled_by,omitempty"` // a cancelled run only: who, or null when nobody is known
+	CancelledBy  any              `json:"cancelled_by,omitempty"` // a cancelled run only: who, or null when nobody is known
 	Payload      any              `json:"payload,omitempty"`
-	Steps        []attemptSummary `json:"steps"`
+	Steps        []AttemptSummary `json:"steps"`
 }
 
 func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
@@ -64,7 +63,7 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p token
 		return
 	}
 	status := q.Get("status")
-	if status != "" && !validRunStatus(status) {
+	if status != "" && !ValidRunStatus(status) {
 		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid status",
 			fmt.Sprintf("unknown status %q; use queued, running, ok, failed, skipped or cancelled", status), nil)
 		return
@@ -115,14 +114,14 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p token
 		return
 	}
 	red := h.redactor()
-	filtered := make([]runSummary, 0, min(len(runs), limit))
+	filtered := make([]RunSummary, 0, min(len(runs), limit))
 	hasMore := false
 	for _, run := range runs {
 		if len(filtered) == limit {
 			hasMore = true
 			break
 		}
-		filtered = append(filtered, formatRunSummary(run, red))
+		filtered = append(filtered, FormatRunSummary(run, red))
 	}
 	var nextCursor string
 	if hasMore && len(filtered) > 0 {
@@ -160,7 +159,7 @@ func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request, p tokens.
 			includeIO = b
 		}
 	}
-	writeJSON(w, http.StatusOK, formatRunDetail(run, h.redactor(), includeIO))
+	writeJSON(w, http.StatusOK, FormatRunDetail(run, h.redactor(), includeIO))
 }
 
 func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
@@ -215,19 +214,8 @@ func (h *Handler) handleRerun(w http.ResponseWriter, r *http.Request, p tokens.P
 	}
 	defer claim.Release()
 
-	var target *workflow.Workflow
-	for _, l := range h.opts.Service.Loaded() {
-		if workflow.Slug(l.File) == old.Workflow {
-			if l.Workflow == nil {
-				writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Workflow is invalid", strings.Join(l.Invalid, "\n"), l.Invalid)
-				return
-			}
-			target = l.Workflow
-			break
-		}
-	}
+	target := h.loadedWorkflow(w, old.Workflow)
 	if target == nil {
-		writeWorkflowNotFound(w, old.Workflow)
 		return
 	}
 
@@ -285,27 +273,28 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request, p toke
 	})
 }
 
-func (h *Handler) waitForRun(ctx context.Context, runID int64, timeoutMS int) (*store.Run, bool) {
+// WaitForRun waits for a terminal state. Only REST supplies a shutdown signal.
+func WaitForRun(ctx context.Context, db *store.DB, stopping <-chan struct{}, runID int64, timeoutMS int) (*store.Run, bool) {
 	timeout := 30 * time.Second
 	if timeoutMS > 0 {
 		timeout = min(time.Duration(timeoutMS)*time.Millisecond, 5*time.Minute)
 	}
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	ch, unsub := h.opts.DB.SubscribeEvents()
+	ch, unsub := db.SubscribeEvents()
 	defer unsub()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
-		run, err := h.opts.DB.Get(runID)
+		run, err := db.Get(runID)
 		if err == nil && run.Status != out.Running && run.Status != out.Queued {
 			return run, true
 		}
 		select {
 		case <-ctx.Done():
 			return run, false
-		case <-h.stopping:
+		case <-stopping:
 			return run, false
 		case <-deadline.C:
 			return run, false
@@ -315,7 +304,7 @@ func (h *Handler) waitForRun(ctx context.Context, runID int64, timeoutMS int) (*
 	}
 }
 
-func validRunStatus(s string) bool {
+func ValidRunStatus(s string) bool {
 	switch s {
 	case out.Queued, out.Running, out.OK, out.Failed, out.Skipped, out.Cancelled:
 		return true
@@ -323,25 +312,21 @@ func validRunStatus(s string) bool {
 	return false
 }
 
-func utcTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+func UTCTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-func formatRunSummary(r store.Run, red *secrets.Redactor) runSummary {
-	errText := r.Error
-	if red != nil {
-		errText = red.String(errText)
-	}
-	s := runSummary{
+func FormatRunSummary(r store.Run, red *secrets.Redactor) RunSummary {
+	s := RunSummary{
 		ID:           r.ID,
 		Workflow:     r.Workflow,
 		WorkflowHash: r.WorkflowHash,
 		Trigger:      r.Trigger,
 		Status:       r.Status,
-		Started:      utcTime(r.Started),
-		Error:        errText,
+		Started:      UTCTime(r.Started),
+		Error:        red.String(r.Error),
 		FiredBy:      r.FiredBy,
 	}
 	if !r.Finished.IsZero() {
-		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
+		f, ms := UTCTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
 		s.Finished, s.DurationMS = &f, &ms
 	}
 	if r.RerunOf != 0 {
@@ -350,52 +335,35 @@ func formatRunSummary(r store.Run, red *secrets.Redactor) runSummary {
 	return s
 }
 
-func formatRunDetail(run *store.Run, red *secrets.Redactor, includeIO bool) runDetail {
-	wfYAML := run.WorkflowYAML
-	if red != nil && wfYAML != "" {
-		wfYAML = red.String(wfYAML)
-	}
-	d := runDetail{
-		runSummary:   formatRunSummary(*run, red),
-		WorkflowYAML: wfYAML,
-		Steps:        make([]attemptSummary, 0, len(run.Steps)),
+func FormatRunDetail(run *store.Run, red *secrets.Redactor, includeIO bool) RunDetail {
+	d := RunDetail{
+		RunSummary:   FormatRunSummary(*run, red),
+		WorkflowYAML: red.String(run.WorkflowYAML),
+		Steps:        make([]AttemptSummary, 0, len(run.Steps)),
 	}
 	if run.Status == out.Cancelled {
 		d.CancelledBy = json.RawMessage("null")
 		if run.CancelledBy != "" {
-			d.CancelledBy, _ = json.Marshal(run.CancelledBy)
+			d.CancelledBy = run.CancelledBy
 		}
 	}
 	if includeIO {
-		payload := run.Payload
-		if red != nil {
-			payload = red.Value(payload)
-		}
-		d.Payload = payload
+		d.Payload = red.Value(run.Payload)
 	}
 	for _, a := range run.Steps {
-		errText := a.Error
-		if red != nil {
-			errText = red.String(errText)
-		}
-		as := attemptSummary{
+		as := AttemptSummary{
 			Name:       a.Name,
 			Kind:       a.Kind,
 			Status:     a.Status,
 			Attempt:    a.Attempt,
 			Attempts:   a.Attempts,
 			Stopped:    a.Stopped,
-			Started:    utcTime(a.Started),
+			Started:    UTCTime(a.Started),
 			DurationMS: a.Duration.Milliseconds(),
-			Error:      errText,
+			Error:      red.String(a.Error),
 		}
 		if includeIO {
-			inVal, outVal := a.Input, a.Output
-			if red != nil {
-				inVal = red.Value(inVal)
-				outVal = red.Value(outVal)
-			}
-			as.Input, as.Output = inVal, outVal
+			as.Input, as.Output = red.Value(a.Input), red.Value(a.Output)
 		}
 		d.Steps = append(d.Steps, as)
 	}
@@ -464,10 +432,8 @@ func (h *Handler) answerRun(w http.ResponseWriter, r *http.Request, resp map[str
 	if !wait {
 		return http.StatusAccepted
 	}
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
-	run, completed := h.waitForRun(r.Context(), runID, waitMS)
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	run, completed := WaitForRun(r.Context(), h.opts.DB, h.stopping, runID, waitMS)
 	if run == nil {
 		return http.StatusAccepted
 	}
@@ -476,7 +442,7 @@ func (h *Handler) answerRun(w http.ResponseWriter, r *http.Request, resp map[str
 	resp["error"] = red.String(run.Error)
 	resp["completed"] = completed
 	if completed {
-		resp["run"] = formatRunDetail(run, red, true)
+		resp["run"] = FormatRunDetail(run, red, true)
 		return http.StatusOK
 	}
 	return http.StatusAccepted

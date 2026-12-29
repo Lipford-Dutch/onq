@@ -94,7 +94,7 @@ func TestCancelledByNull(t *testing.T) {
 		{store.Run{ID: 2, Status: out.Cancelled, CancelledBy: "keith"}, `"cancelled_by":"keith"`},
 		{store.Run{ID: 3, Status: out.Failed}, ""},
 	} {
-		b, err := json.Marshal(formatRunDetail(&tc.run, nil, false))
+		b, err := json.Marshal(FormatRunDetail(&tc.run, nil, false))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -66,7 +66,7 @@ func TestAllowListPages(t *testing.T) {
 	last := env.addRun(t, "a")
 
 	var runs struct {
-		Runs    []runSummary `json:"runs"`
+		Runs    []RunSummary `json:"runs"`
 		HasMore bool         `json:"has_more"`
 	}
 	rr := env.do("GET", "/api/v1/runs?limit=20", rda, "", nil)

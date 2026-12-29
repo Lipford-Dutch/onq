@@ -188,6 +188,16 @@ func (s *Service) Loaded() []Loaded {
 	return list
 }
 
+// Lookup returns the first loaded file for slug, including invalid files.
+func (s *Service) Lookup(slug string) (Loaded, bool) {
+	for _, l := range s.Loaded() {
+		if workflow.Slug(l.File) == slug {
+			return l, true
+		}
+	}
+	return Loaded{}, false
+}
+
 // Dir is the workflows folder.
 func (s *Service) Dir() string { return s.opts.Dir }
 

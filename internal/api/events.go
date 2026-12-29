@@ -117,9 +117,7 @@ func (h *Handler) streamEventsSSE(w http.ResponseWriter, r *http.Request, p toke
 		writeProblem(w, http.StatusInternalServerError, "INTERNAL", "Streaming unsupported", "response writer does not support streaming", nil)
 		return
 	}
-	if rc := http.NewResponseController(w); rc != nil {
-		_ = rc.SetWriteDeadline(time.Time{})
-	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")

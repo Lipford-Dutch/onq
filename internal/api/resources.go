@@ -4,12 +4,15 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
@@ -97,33 +100,35 @@ func (h *Handler) handleListSecrets(w http.ResponseWriter, _ *http.Request, _ to
 }
 
 func (h *Handler) handleListMCPServers(w http.ResponseWriter, _ *http.Request, _ tokens.Principal) {
-	type item struct {
-		Name      string   `json:"name"`
-		Transport string   `json:"transport"`
-		Command   []string `json:"command,omitempty"`
-		URL       string   `json:"url,omitempty"`
-	}
-	names := make([]string, 0, len(h.opts.MCPServers))
-	for n := range h.opts.MCPServers {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	red := h.redactor()
-	out := make([]item, 0, len(names))
+	out := ListMCPServers(h.opts.MCPServers, h.redactor())
+	writeJSON(w, http.StatusOK, map[string]any{"servers": out})
+}
+
+type MCPServerSummary struct {
+	Name      string   `json:"name"`
+	Transport string   `json:"transport"`
+	Command   []string `json:"command,omitempty"`
+	URL       string   `json:"url,omitempty"`
+}
+
+// ListMCPServers returns the sorted, redacted configuration for REST and MCP.
+func ListMCPServers(servers map[string]config.MCPServer, red *secrets.Redactor) []MCPServerSummary {
+	names := slices.Sorted(maps.Keys(servers))
+	out := make([]MCPServerSummary, 0, len(names))
 	for _, n := range names {
-		s := h.opts.MCPServers[n]
+		s := servers[n]
 		cmd := make([]string, len(s.Command))
 		for i, c := range s.Command {
 			cmd[i] = red.String(c)
 		}
-		out = append(out, item{
+		out = append(out, MCPServerSummary{
 			Name:      n,
 			Transport: s.Transport(),
 			Command:   cmd,
 			URL:       red.String(s.URL),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"servers": out})
+	return out
 }
 
 func (h *Handler) handleListMCPTools(w http.ResponseWriter, r *http.Request, _ tokens.Principal) {
@@ -159,28 +164,30 @@ func (h *Handler) handleListMCPTools(w http.ResponseWriter, r *http.Request, _ t
 }
 
 func (h *Handler) handleListAgents(w http.ResponseWriter, _ *http.Request, _ tokens.Principal) {
-	type item struct {
-		Name     string   `json:"name"`
-		Kind     string   `json:"kind"`
-		Protocol string   `json:"protocol,omitempty"`
-		Command  []string `json:"command,omitempty"`
-		URL      string   `json:"url,omitempty"`
-		Model    string   `json:"model,omitempty"`
-	}
-	names := make([]string, 0, len(h.opts.Agents))
-	for n := range h.opts.Agents {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	red := h.redactor()
-	out := make([]item, 0, len(names))
+	out := ListAgents(h.opts.Agents, h.redactor())
+	writeJSON(w, http.StatusOK, map[string]any{"agents": out})
+}
+
+type AgentSummary struct {
+	Name     string   `json:"name"`
+	Kind     string   `json:"kind"`
+	Protocol string   `json:"protocol,omitempty"`
+	Command  []string `json:"command,omitempty"`
+	URL      string   `json:"url,omitempty"`
+	Model    string   `json:"model,omitempty"`
+}
+
+// ListAgents returns the sorted, redacted configuration for REST and MCP.
+func ListAgents(agents map[string]config.Agent, red *secrets.Redactor) []AgentSummary {
+	names := slices.Sorted(maps.Keys(agents))
+	out := make([]AgentSummary, 0, len(names))
 	for _, n := range names {
-		a := h.opts.Agents[n]
+		a := agents[n]
 		cmd := make([]string, len(a.Command))
 		for i, c := range a.Command {
 			cmd[i] = red.String(c)
 		}
-		out = append(out, item{
+		out = append(out, AgentSummary{
 			Name:     n,
 			Kind:     a.Kind(),
 			Protocol: a.Protocol,
@@ -189,7 +196,7 @@ func (h *Handler) handleListAgents(w http.ResponseWriter, _ *http.Request, _ tok
 			Model:    a.Model,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agents": out})
+	return out
 }
 
 func (h *Handler) handleListTokens(w http.ResponseWriter, _ *http.Request, _ tokens.Principal) {
@@ -336,11 +343,7 @@ func (h *Handler) handleSkillMD(w http.ResponseWriter, _ *http.Request, p tokens
 	if len(h.opts.MCPServers) == 0 {
 		b.WriteString("- *(none configured)*\n")
 	} else {
-		names := make([]string, 0, len(h.opts.MCPServers))
-		for n := range h.opts.MCPServers {
-			names = append(names, n)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(h.opts.MCPServers))
 		for _, n := range names {
 			fmt.Fprintf(&b, "- `%s` (%s) — inspect tools at `GET /api/v1/mcp-servers/%s/tools`\n", n, h.opts.MCPServers[n].Transport(), n)
 		}
@@ -350,11 +353,7 @@ func (h *Handler) handleSkillMD(w http.ResponseWriter, _ *http.Request, p tokens
 	if len(h.opts.Agents) == 0 {
 		b.WriteString("- *(none configured)*\n")
 	} else {
-		names := make([]string, 0, len(h.opts.Agents))
-		for n := range h.opts.Agents {
-			names = append(names, n)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(h.opts.Agents))
 		for _, n := range names {
 			a := h.opts.Agents[n]
 			fmt.Fprintf(&b, "- `%s` (%s", n, a.Kind())

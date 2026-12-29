@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -18,9 +18,6 @@ func init() {
 	Register("runs", runRuns)
 	Register("show", runShow)
 }
-
-// utcTime is how --json shows a time (PLAN §6).
-func utcTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // runSummary is one run in runs --json, and the head of show --json.
 type runSummary struct {
@@ -39,9 +36,9 @@ type runSummary struct {
 }
 
 func summarize(r store.Run) runSummary {
-	s := runSummary{ID: r.ID, Workflow: r.Workflow, WorkflowHash: r.WorkflowHash, Trigger: r.Trigger, FiredBy: r.FiredBy, Status: r.Status, Started: utcTime(r.Started), Error: r.Error}
+	s := runSummary{ID: r.ID, Workflow: r.Workflow, WorkflowHash: r.WorkflowHash, Trigger: r.Trigger, FiredBy: r.FiredBy, Status: r.Status, Started: api.UTCTime(r.Started), Error: r.Error}
 	if !r.Finished.IsZero() {
-		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
+		f, ms := api.UTCTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
 		s.Finished, s.DurationMS = &f, &ms
 	}
 	if r.RerunOf != 0 {
@@ -90,13 +87,9 @@ func runRuns(c *Context) int {
 	if err != nil || len(args) > 1 || limit < 1 || before < 0 {
 		return usage(c, "runs [<workflow>] [--limit <n>] [--query <text>] [--from <date>] [--to <date>] [--status <status>] [--before <id>] [--json]")
 	}
-	if status != "" {
-		switch status {
-		case out.Queued, out.Running, out.OK, out.Failed, out.Skipped, out.Cancelled:
-		default:
-			c.writeCLIError(0, "USAGE", fmt.Sprintf("unknown status %q; use queued, running, ok, failed, skipped or cancelled", status))
-			return exit.Usage
-		}
+	if status != "" && !api.ValidRunStatus(status) {
+		c.writeCLIError(0, "USAGE", fmt.Sprintf("unknown status %q; use queued, running, ok, failed, skipped or cancelled", status))
+		return exit.Usage
 	}
 	from, err := store.ParseFrom(fromRaw)
 	if err != nil {
@@ -275,7 +268,7 @@ func runShow(c *Context) int {
 		for _, a := range run.Steps {
 			j.Steps = append(j.Steps, attemptJSON{
 				Name: a.Name, Kind: a.Kind, Status: a.Status, Attempt: a.Attempt, Attempts: a.Attempts, Stopped: a.Stopped,
-				Started: utcTime(a.Started), DurationMS: a.Duration.Milliseconds(), Input: a.Input, Output: a.Output, Error: a.Error,
+				Started: api.UTCTime(a.Started), DurationMS: a.Duration.Milliseconds(), Input: a.Input, Output: a.Output, Error: a.Error,
 			})
 		}
 		c.writeJSON(j)
