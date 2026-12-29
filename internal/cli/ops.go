@@ -47,14 +47,29 @@ type syncSidecar struct {
 	// Local is pausedHash of the file as pull or push left it, so switching
 	// the workflow on or off here does not count as an edit.
 	Local string `json:"local,omitempty"`
-	// Server is set when the workflow is on in one place and off in the
-	// other: how the server's file says it, "default" (it does not say, so it
-	// is on), "true" or "false". push to the same slug sends it back that way.
+	// Server is how the server's file says whether the workflow is on:
+	// "default" (it does not say, so it is on), "true" or "false". push to the
+	// same slug sends it that way, whatever was switched here since. It is
+	// empty in a sidecar from before OnQ recorded it.
 	Server string `json:"server,omitempty"`
 }
 
 // pausedHash identifies what a workflow does, whether it is on or off.
 func pausedHash(text string) string { return sha256Hex([]byte(wfiles.SetEnabled(text, false))) }
+
+// serverState is syncSidecar.Server for the server's file text.
+func serverState(text string) string {
+	on, ok := workflowOn(text)
+	switch {
+	case !ok:
+		return ""
+	case !on:
+		return "false"
+	case withoutEnabled(wfiles.SetEnabled(text, false)) == strings.ReplaceAll(text, "\r\n", "\n"):
+		return "default"
+	}
+	return "true"
+}
 
 // withoutEnabled takes out the line SetEnabled added.
 func withoutEnabled(text string) string {
@@ -149,9 +164,8 @@ func runPush(c *Context) int {
 			slug = src
 		}
 	}
-	// Where pull left the workflow on in one place and off in the other, the
-	// server keeps its state. Another slug is another workflow: it gets this
-	// copy as it is.
+	// The server's workflow stays on or off, whatever was switched here.
+	// Another slug is another workflow: it gets this copy as it is.
 	local := string(data)
 	on, ok := workflowOn(local)
 	serverOn := sc.Server != "false"
@@ -166,8 +180,6 @@ func runPush(c *Context) int {
 			return exit.Error
 		}
 		data = []byte(text)
-	} else if sc.Slug == slug {
-		sc.Server = ""
 	}
 	useIfMatch := !force && hasSidecar && sc.Slug == slug && sc.Hash != ""
 
@@ -218,7 +230,7 @@ func runPush(c *Context) int {
 	// Do not move a sidecar off the slug the file was originally pulled from when
 	// pushing to a different --slug.
 	if !hasSidecar || sc.Slug == slug {
-		_ = writeSidecar(srcPath, syncSidecar{Slug: slug, Hash: newHash, Local: pausedHash(local), Server: sc.Server})
+		_ = writeSidecar(srcPath, syncSidecar{Slug: slug, Hash: newHash, Local: pausedHash(local), Server: serverState(string(data))})
 	}
 	if c.JSON {
 		c.writeJSON(wf)
@@ -234,7 +246,7 @@ func runPush(c *Context) int {
 		fmt.Fprintln(c.Env.Stdout, "It stays on on the server; only your copy is paused.")
 	case kept:
 		fmt.Fprintln(c.Env.Stdout, "It stays paused on the server; only your copy is on.")
-	case sc.Server != "" && ok:
+	case hasSidecar && sc.Slug != slug && ok:
 		fmt.Fprintf(c.Env.Stdout, "It is %s there, as your copy is.\n", onOff(on))
 	}
 	return exit.OK
@@ -351,16 +363,7 @@ func runPull(c *Context) int {
 		c.writeCLIError(0, "CANNOT_PAUSE", fmt.Sprintf("cannot switch workflow %q on or off, so it was not written; on the server, put \"enabled: true\" or \"enabled: false\" on a line of its own below its name", slug))
 		return exit.Error
 	}
-	sc := syncSidecar{Slug: slug, Hash: wf.Hash, Local: pausedHash(text)}
-	switch {
-	case serverOn == on:
-	case !serverOn:
-		sc.Server = "false"
-	case withoutEnabled(wfiles.SetEnabled(wf.Text, false)) == strings.ReplaceAll(wf.Text, "\r\n", "\n"):
-		sc.Server = "default"
-	default:
-		sc.Server = "true"
-	}
+	sc := syncSidecar{Slug: slug, Hash: wf.Hash, Local: pausedHash(text), Server: serverState(wf.Text)}
 	if readErr == nil && text == string(existing) {
 		err = writeSidecar(outPath, sc) // the workflow file is right as it is
 	} else {

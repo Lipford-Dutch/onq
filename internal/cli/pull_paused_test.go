@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -182,8 +183,7 @@ func TestPushLeavesServerOn(t *testing.T) {
 		}
 	}
 
-	// Paused on the server stays paused; paused here after a push from a
-	// copy that was on is sent as written.
+	// Paused on the server stays paused, and a pause made here stays here.
 	off := strings.Replace(hookOn, "\n", "\nenabled: false\n", 1)
 	s := newOneWorkflowServer(t, off)
 	s.run("pull", "hello")
@@ -195,8 +195,8 @@ func TestPushLeavesServerOn(t *testing.T) {
 	s.run("pull", "hello", "--enable")
 	s.run("--data", s.dir, "pause", "hello")
 	s.run("push", "hello")
-	if on, ok := workflowOn(s.text); on || !ok {
-		t.Errorf("a pause made here did not reach the server: %q", s.text)
+	if s.text != hookOn {
+		t.Errorf("a pause made here reached the server: %q", s.text)
 	}
 }
 
@@ -277,6 +277,79 @@ func TestPushKeepsServerState(t *testing.T) {
 				t.Errorf("after the copy, the server's workflow is on=%v", on)
 			}
 		})
+	}
+}
+
+// Switching the copy on or off here never reaches the server, neither after a
+// pull that left both alike nor after a push that did.
+func TestPushIgnoresALocalSwitch(t *testing.T) {
+	for _, serverOn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("server on=%v", serverOn), func(t *testing.T) {
+			srvDir, dir := t.TempDir(), t.TempDir()
+			text := hookOn
+			if !serverOn {
+				text = strings.Replace(hookOn, "\n", "\nenabled: false\n", 1)
+			}
+			baseURL, tok, stop := startTestAPIServer(t, srvDir, secrets.Map{}, nil, nil)
+			defer stop()
+			remote := filepath.Join(srvDir, "workflows", "hello.yaml")
+			if err := os.WriteFile(remote, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s := &oneWorkflowServer{t: t, dir: dir, env: map[string]string{"ONQ_DATA": dir, "ONQ_URL": baseURL, "ONQ_TOKEN": tok}}
+			toggle := func(on bool) {
+				verb := "pause"
+				if on {
+					verb = "resume"
+				}
+				s.run("--data", dir, verb, "hello")
+			}
+			last := "one"
+			push := func(when string, extra ...string) {
+				t.Helper()
+				local, _ := s.local()
+				next := last + "x"
+				if err := os.WriteFile(s.path(), []byte(strings.Replace(local, "[echo, "+last+"]", "[echo, "+next+"]", 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				last = next
+				s.run(append([]string{"push", "hello"}, extra...)...)
+				got, err := os.ReadFile(remote)
+				if on, ok := workflowOn(string(got)); err != nil || !ok || on != serverOn || !strings.Contains(string(got), "[echo, "+next+"]") {
+					t.Errorf("%s: the server is on=%v (%v), want %v: %s", when, on, err, serverOn, got)
+				}
+			}
+			args := []string{"pull", "hello"}
+			if serverOn {
+				args = append(args, "--enable")
+			}
+			s.run(args...) // both alike
+			toggle(!serverOn)
+			push("switched after a matching pull")
+			toggle(serverOn)
+			push("alike again")
+			toggle(!serverOn)
+			push("switched after a push that left both alike")
+			push("switched, with --force", "--force")
+		})
+	}
+
+	// A workflow this machine made is no different.
+	srvDir, dir := t.TempDir(), t.TempDir()
+	baseURL, tok, stop := startTestAPIServer(t, srvDir, secrets.Map{}, nil, nil)
+	defer stop()
+	s := &oneWorkflowServer{t: t, dir: dir, env: map[string]string{"ONQ_DATA": dir, "ONQ_URL": baseURL, "ONQ_TOKEN": tok}}
+	if err := os.MkdirAll(filepath.Dir(s.path()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path(), []byte(hookOn), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.run("push", "hello")
+	s.run("--data", dir, "pause", "hello")
+	s.run("push", "hello")
+	if got, err := os.ReadFile(filepath.Join(srvDir, "workflows", "hello.yaml")); err != nil || string(got) != hookOn {
+		t.Errorf("the server has %q (%v)", got, err)
 	}
 }
 

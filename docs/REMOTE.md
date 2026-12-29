@@ -112,13 +112,14 @@ the pulled hash beside it in a hidden sidecar (`.<file>.onq-sync`) that
   Turning a workflow on or off here does not count as a local edit.
 - `pull --enable` switches the workflow on here at once. A running `onq serve`
   can start it within seconds.
-- `push` leaves the workflow on or paused as it was on the server when your copy
-  differs from it, so an edit neither switches off a live workflow nor, after
-  `--enable`, switches on a paused one. Use `onq pause` or `onq resume` against
-  the server for that. With another `--slug` it makes another workflow, which is
-  on or paused as your copy is: paused, after a plain pull.
-- Update OnQ on every machine that pushes. A version before this one sends a
-  pulled copy as it is, so it switches the workflow off on the server.
+- `push` leaves the workflow on or paused as it was on the server when you last
+  pulled or pushed it. Turning your copy on or off, by `pull`, `--enable`,
+  `onq pause` or `onq resume`, does not reach the server. Use `onq pause` or
+  `onq resume` against the server for that. `--force` also undoes a pause or
+  resume made on the server since. A file with no pull record is sent as it is. With another `--slug`, `push` makes another workflow, which is on or
+  paused as your copy is: paused, after a plain pull.
+- Update OnQ on every machine that pushes. A version before this one sends your
+  copy's own state, so it can switch the workflow off or on on the server.
 - `pull` rejects malformed YAML and invalid workflow structure before writing
   either file. Missing local secrets, agents or MCP servers produce warnings
   so you can still edit a workflow that runs on the server.
