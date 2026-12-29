@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -207,6 +208,51 @@ func TestMCPServeOnlineValidateStopsServers(t *testing.T) {
 	inW.Close()
 	if code := <-done; code != exit.OK {
 		t.Fatalf("mcp serve exited %d: %s", code, stderr.String())
+	}
+}
+
+// Killed outright during a call, mcp serve leaves no MCP server behind, nor
+// anything the server started. The fake sleeps through its input closing.
+func TestMCPServeKilledLeavesNoServer(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "fake.log")
+	data := mcpData(t, fmt.Sprintf("mcp_servers:\n  fake:\n    command: [%q, -log, %q, -spawn]\n", fakeBin, log), map[string]string{
+		"slow": "name: Slow\non: {webhook: {path: /hooks/slow}}\nsteps:\n  - name: s\n    mcp: {server: fake, tool: sleep, arguments: {seconds: 60}}\n",
+	})
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "ONQ_TEST_MCP_SERVE="+data)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintln(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
+	fmt.Fprintln(stdin, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	fmt.Fprintln(stdin, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_workflow","arguments":{"slug":"slow"}}}`)
+	var pids []int
+	waitFor(t, "the call on the server", func() bool {
+		b, _ := os.ReadFile(log)
+		pids = nil
+		for _, line := range strings.Split(string(b), "\n") {
+			var pid int
+			if _, err := fmt.Sscanf(line, "start %d", &pid); err == nil {
+				pids = append(pids, pid)
+			}
+		}
+		return len(pids) == 2 && strings.Contains(string(b), "sleep ")
+	})
+	for _, pid := range pids {
+		defer func() {
+			if p, err := os.FindProcess(pid); err == nil {
+				p.Kill()
+			}
+		}()
+	}
+	cmd.Process.Kill()
+	cmd.Wait()
+	for _, pid := range pids {
+		waitGone(t, pid)
 	}
 }
 

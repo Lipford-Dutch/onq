@@ -17,6 +17,10 @@ import (
 var fakeBin string
 
 func TestMain(m *testing.M) {
+	// A test that must kill onq runs it as a process of its own.
+	if data := os.Getenv("ONQ_TEST_MCP_SERVE"); data != "" {
+		os.Exit(Run([]string{"--data", data, "mcp", "serve"}, Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Getenv: os.Getenv, Environ: os.Environ}))
+	}
 	users.SetTestCost(1000) // logins in these tests need not be slow
 	dir, err := os.MkdirTemp("", "onq-cli-test")
 	if err != nil {

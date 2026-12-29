@@ -27,6 +27,8 @@ type Fake struct {
 	// SDK's client opens every connection with server/discover, then falls
 	// back to initialize where needed (over HTTP it sends both).
 	OnHandshake func()
+	// OnSleep, when set, is called when the sleep tool starts to sleep.
+	OnSleep func()
 	// Exit, when set, is what the exit tool calls; without it the tool fails.
 	Exit func()
 
@@ -131,6 +133,9 @@ func (f *Fake) Server() *sdk.Server {
 				Seconds float64 `json:"seconds"`
 			}
 			json.Unmarshal(req.Params.Arguments, &in)
+			if f.OnSleep != nil {
+				f.OnSleep()
+			}
 			time.Sleep(time.Duration(in.Seconds * float64(time.Second)))
 			return text("awake"), nil
 		})
