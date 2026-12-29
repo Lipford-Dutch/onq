@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -44,7 +45,7 @@ func (h *HTTP) Check(cfg *Node) []FieldError {
 		return errs
 	}
 	if m, ok := cfg.Map["method"]; ok {
-		if s, lit := m.Literal(); lit && !contains(httpMethods, s) {
+		if s, lit := m.Literal(); lit && !slices.Contains(httpMethods, s) {
 			errs = append(errs, errorf("method", m.Line, "%q is not a method; use %s", s, JoinWords(httpMethods, "or")))
 		}
 	}
@@ -270,15 +271,6 @@ func byteSize(n int64) string {
 		return fmt.Sprintf("%d KiB", n>>10)
 	}
 	return fmt.Sprintf("%d bytes", n)
-}
-
-func contains(list []string, s string) bool {
-	for _, e := range list {
-		if e == s {
-			return true
-		}
-	}
-	return false
 }
 
 // setQuery puts values into the query string raw: the first pair with a

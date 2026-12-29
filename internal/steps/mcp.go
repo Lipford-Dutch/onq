@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
@@ -171,7 +172,7 @@ func checkArguments(cfg *Node, schema map[string]any) []FieldError {
 	var errs []FieldError
 	if req, ok := schema["required"].([]any); ok {
 		for _, r := range req {
-			if name, ok := r.(string); ok && !containsKey(keys, name) {
+			if name, ok := r.(string); ok && !slices.Contains(keys, name) {
 				errs = append(errs, errorf("arguments", line, "argument %q is required", name))
 			}
 		}
@@ -213,13 +214,4 @@ func schemaType(v any) (Type, bool) {
 		return List, true
 	}
 	return Any, false
-}
-
-func containsKey(keys []string, k string) bool {
-	for _, e := range keys {
-		if e == k {
-			return true
-		}
-	}
-	return false
 }

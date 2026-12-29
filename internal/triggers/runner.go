@@ -79,7 +79,7 @@ type firing struct {
 
 // Queued is the status Fire gives a firing waiting its turn; the run is
 // stored as running meanwhile.
-const Queued = "queued"
+const Queued = out.Queued
 
 // Fired says what became of a firing: its run id, and out.Running, Queued
 // or out.Skipped. Duplicate is true when a webhook's dedupe key matched an

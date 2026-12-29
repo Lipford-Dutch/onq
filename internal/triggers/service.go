@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,11 +67,7 @@ type Service struct {
 }
 
 // TriggerHealth is the live trigger state of one workflow.
-type TriggerHealth struct {
-	LastPoll    time.Time `json:"last_poll,omitempty"`
-	LastPollErr string    `json:"last_poll_error,omitempty"`
-	NextFire    time.Time `json:"next_fire,omitempty"`
-}
+type TriggerHealth = store.TriggerHealth
 
 // entry is one workflow file and the version of it that is running.
 type entry struct {
@@ -99,7 +96,7 @@ func New(opts Options) *Service {
 		opts.Secrets = secrets.FromEnv(nil)
 	}
 	if opts.Log == nil {
-		opts.Log = NewLogger(nopWriter{}, nil)
+		opts.Log = NewLogger(io.Discard, nil)
 	}
 	base := opts.Base
 	if base == nil {
@@ -117,10 +114,6 @@ func New(opts Options) *Service {
 	s.runner.SetOnFinish(s.onRunFinished)
 	return s
 }
-
-type nopWriter struct{}
-
-func (nopWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 // Runner is the Service's runner.
 func (s *Service) Runner() *Runner { return s.runner }
@@ -239,9 +232,7 @@ func (s *Service) setNextFire(slug string, next time.Time) {
 	s.health[slug] = h
 	s.mu.Unlock()
 	if s.opts.DB != nil {
-		_ = s.opts.DB.SetTriggerHealth(slug, store.TriggerHealth{
-			LastPoll: h.LastPoll, LastPollErr: h.LastPollErr, NextFire: h.NextFire,
-		})
+		_ = s.opts.DB.SetTriggerHealth(slug, h)
 	}
 }
 
@@ -256,9 +247,7 @@ func (s *Service) recordPoll(slug string, at time.Time, err error, next time.Tim
 	s.health[slug] = h
 	s.mu.Unlock()
 	if s.opts.DB != nil {
-		_ = s.opts.DB.SetTriggerHealth(slug, store.TriggerHealth{
-			LastPoll: h.LastPoll, LastPollErr: h.LastPollErr, NextFire: h.NextFire,
-		})
+		_ = s.opts.DB.SetTriggerHealth(slug, h)
 	}
 }
 

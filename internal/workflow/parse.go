@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -126,7 +127,7 @@ func (p *parser) workflow(root *steps.Node) {
 		return
 	}
 	for _, k := range root.Keys {
-		if !contains(topKeys, k) {
+		if !slices.Contains(topKeys, k) {
 			p.add("", k, root.Map[k].Line, "unknown key %q%s; a workflow has name, on and steps, and may have enabled, on_failure, overlap and catch_up", k, steps.Suggest(k, topKeys))
 		}
 	}
@@ -155,18 +156,18 @@ func (p *parser) workflow(root *steps.Node) {
 	} else {
 		p.add("", "on", root.Line, "is required: add one trigger under on: schedule, webhook, poll or run")
 	}
-	var sc *scope
+	sc := &scope{roots: []string{"trigger", "steps", "secrets", "run"}, steps: map[string]int{}, secrets: p.store}
 	if n, ok := root.Map["steps"]; ok {
-		sc = p.steps(n)
+		p.wf.Steps = p.steps("steps", n, sc)
 	} else {
 		p.add("", "steps", root.Line, "is required: a list of steps")
 	}
 	if n, ok := root.Map["on_failure"]; ok {
-		p.onFailureSteps(n, sc)
+		p.wf.OnFailure = p.steps("on_failure", n, sc)
 	}
 	p.wf.Overlap = DefaultOverlap(p.wf.Trigger.Kind)
 	if n, ok := root.Map["overlap"]; ok {
-		if s, ok := n.Value.(string); ok && n.Kind == steps.ScalarNode && contains(overlaps, s) {
+		if s, ok := n.Value.(string); ok && n.Kind == steps.ScalarNode && slices.Contains(overlaps, s) {
 			p.wf.Overlap = s
 		} else {
 			p.add("", "overlap", n.Line, "must be skip, queue or allow")
@@ -190,7 +191,7 @@ func (p *parser) trigger(on *steps.Node) {
 	}
 	var kinds []string
 	for _, k := range on.Keys {
-		if !contains(triggerKeys, k) {
+		if !slices.Contains(triggerKeys, k) {
 			p.add("", "on."+k, on.Map[k].Line, "unknown trigger %q%s; use schedule, webhook, poll or run", k, steps.Suggest(k, triggerKeys))
 			continue
 		}
@@ -338,7 +339,7 @@ func (p *parser) trigger(on *steps.Node) {
 			return
 		}
 		if st := p.literal(field+".status", n.Map["status"]); st != "" {
-			if !contains(runStatuses, st) {
+			if !slices.Contains(runStatuses, st) {
 				p.add("", field+".status", n.Map["status"].Line, "%q is not a run status; use failed, ok, skipped or cancelled", st)
 			} else {
 				t.RunStatus = st
@@ -526,58 +527,13 @@ func (p *parser) fieldErrs(step, prefix string, errs []steps.FieldError, hint st
 	}
 }
 
-func (p *parser) steps(list *steps.Node) *scope {
-	sc := &scope{roots: []string{"trigger", "steps", "secrets", "run"}, steps: map[string]int{}, secrets: p.store}
+func (p *parser) steps(field string, list *steps.Node, sc *scope) []*Step {
 	if list.Kind != steps.ListNode || len(list.List) == 0 {
-		p.add("", "steps", list.Line, "must be a list with at least one step")
-		return sc
+		p.add("", field, list.Line, "must be a list with at least one step")
+		return nil
 	}
-	// First pass: names and kinds, so a step can be checked against all others.
-	for i, n := range list.List {
-		st := p.stepShape(i, n)
-		sc.kinds = append(sc.kinds, st.Kind)
-		sc.forEach = append(sc.forEach, st.ForEach != nil)
-		if st.Name != "" {
-			if _, dup := sc.steps[st.Name]; dup {
-				p.add(st.Name, "name", n.Map["name"].Line, "step name %q is used twice; step names must be unique", st.Name)
-			} else {
-				sc.steps[st.Name] = i
-			}
-		}
-		p.wf.Steps = append(p.wf.Steps, st)
-	}
-	for i, st := range p.wf.Steps {
-		if st.Config == nil && st.If == nil && st.ForEach == nil {
-			continue
-		}
-		sc.self = i
-		label := p.label(i, st)
-		if st.If != nil {
-			p.condition(label, st.If, sc)
-		}
-		cfgScope := sc
-		if st.ForEach != nil {
-			p.forEach(label, st.ForEach, sc)
-			cfgScope = sc.withForEach()
-		}
-		if st.Config != nil {
-			p.expressions(label, st.Kind, st.Config, cfgScope)
-			if k, ok := steps.Lookup(st.Kind); ok {
-				p.fieldErrs(label, st.Kind, k.Check(st.Config), "")
-			}
-		}
-	}
-	return sc
-}
-
-func (p *parser) onFailureSteps(list *steps.Node, sc *scope) {
-	if sc == nil {
-		sc = &scope{roots: []string{"trigger", "steps", "secrets", "run"}, steps: map[string]int{}, secrets: p.store}
-	}
-	if list.Kind != steps.ListNode || len(list.List) == 0 {
-		p.add("", "on_failure", list.Line, "must be a list with at least one step")
-		return
-	}
+	// Collect names and kinds first so references can be checked across both lists.
+	var parsed []*Step
 	offset := len(sc.kinds)
 	for i, n := range list.List {
 		st := p.stepShape(i, n)
@@ -590,9 +546,9 @@ func (p *parser) onFailureSteps(list *steps.Node, sc *scope) {
 				sc.steps[st.Name] = offset + i
 			}
 		}
-		p.wf.OnFailure = append(p.wf.OnFailure, st)
+		parsed = append(parsed, st)
 	}
-	for i, st := range p.wf.OnFailure {
+	for i, st := range parsed {
 		if st.Config == nil && st.If == nil && st.ForEach == nil {
 			continue
 		}
@@ -613,6 +569,7 @@ func (p *parser) onFailureSteps(list *steps.Node, sc *scope) {
 			}
 		}
 	}
+	return parsed
 }
 
 // label is how errors name step i: its name, or its position when it has
@@ -645,8 +602,8 @@ func (p *parser) stepShape(i int, n *steps.Node) *Step {
 	var found []string
 	for _, k := range n.Keys {
 		switch {
-		case contains(commonKeys, k):
-		case contains(kinds, k):
+		case slices.Contains(commonKeys, k):
+		case slices.Contains(kinds, k):
 			found = append(found, k)
 		default:
 			all := append(append([]string(nil), commonKeys...), kinds...)
@@ -843,12 +800,3 @@ type brokenExpr struct{}
 
 // Broken tells a step kind the mistake has been reported already.
 func (brokenExpr) Broken() {}
-
-func contains(list []string, s string) bool {
-	for _, e := range list {
-		if e == s {
-			return true
-		}
-	}
-	return false
-}

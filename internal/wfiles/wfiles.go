@@ -506,33 +506,5 @@ func writeAtomic(dir, path string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".onq-wfiles-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			tmp.Close()
-			os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o644); err != nil {
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := fsutil.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	ok = true
-	return nil
+	return fsutil.WriteAtomic(path, ".onq-wfiles-*.tmp", data, func(f *os.File) error { return f.Chmod(0o644) }, 0)
 }

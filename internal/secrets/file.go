@@ -156,27 +156,7 @@ func (f *File) write() error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".secrets-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // a no-op once renamed
-	if err := PreparePrivate(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return fsutil.Rename(tmp.Name(), f.path)
+	return fsutil.WriteAtomic(f.path, ".secrets-*", append(b, '\n'), PreparePrivate, 0)
 }
 
 // PreparePrivate checks inherited Windows permissions before writing any data.

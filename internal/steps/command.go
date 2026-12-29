@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
 func init() { Register("command", &Command{MaxOutput: 1 << 20}) }
@@ -25,10 +27,6 @@ var commandFields = map[string]Field{
 	"env":           {Type: TextMap},
 	"allow_failure": {Type: Bool},
 }
-
-// secretEnvPrefix marks the variables secrets come from; a command does not
-// inherit them, it gets a secret only through env.
-const secretEnvPrefix = "ONQ_SECRET_"
 
 // Check validates a command step's config.
 func (c *Command) Check(cfg *Node) []FieldError {
@@ -121,7 +119,7 @@ func (c *Command) Run(ctx context.Context, raw any) (any, error) {
 	cmd.Dir = dir
 	cmd.WaitDelay = 2 * time.Second // then close its output even if a grandchild holds it
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, secretEnvPrefix) {
+		if !strings.HasPrefix(kv, secrets.EnvPrefix) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}

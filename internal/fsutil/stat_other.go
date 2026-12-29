@@ -1,6 +1,6 @@
 //go:build !unix && !windows
 
-package users
+package fsutil
 
 import "os"
 

@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -73,14 +75,14 @@ func checkAgent(name string, a Agent) error {
 	for i, arg := range a.Command {
 		add(fmt.Sprintf("%s.command[%d]", at, i), arg)
 	}
-	for _, k := range sortedKeys(a.Env) {
+	for _, k := range slices.Sorted(maps.Keys(a.Env)) {
 		if !envName.MatchString(k) {
 			return fmt.Errorf("%s.env.%s: %q is not a variable name; use letters, digits and _", at, k, k)
 		}
 		add(at+".env."+k, a.Env[k])
 	}
 	add(at+".url", a.URL)
-	for _, k := range sortedKeys(a.Headers) {
+	for _, k := range slices.Sorted(maps.Keys(a.Headers)) {
 		if a.APIKey != "" && strings.EqualFold(k, "Authorization") {
 			return fmt.Errorf("%s.headers.%s: api_key sends the Authorization header; use api_key or the header, not both", at, k)
 		}

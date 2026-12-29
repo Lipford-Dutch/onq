@@ -156,12 +156,20 @@ func (in input) textList(k string) ([]string, error) {
 	return out, nil
 }
 
-// typeWord names a resolved value's type for an error message.
 func typeWord(v any) string {
+	// Step configuration also accepts native Go integers as numbers.
+	if _, ok := v.(int); ok {
+		return "a number"
+	}
+	return ResolvedType(v)
+}
+
+// ResolvedType names an expression result's type for an error message.
+func ResolvedType(v any) string {
 	switch v.(type) {
 	case string:
 		return "text"
-	case int64, float64, int:
+	case int64, float64:
 		return "a number"
 	case bool:
 		return "true or false"

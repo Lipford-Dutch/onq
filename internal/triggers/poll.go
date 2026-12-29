@@ -49,31 +49,9 @@ func (s *Service) pollOnce(ctx context.Context, wf *workflow.Workflow) (int, err
 		return s.pollWithCursor(ctx, wf)
 	}
 	vars := workflow.Vars{Secrets: s.secrets()}
-	url, err := workflow.Resolve(ctx, t.URL, vars)
-	if err != nil {
-		return 0, fmt.Errorf("url: %v", err)
-	}
-	in := map[string]any{"url": url}
-	if t.Headers != nil {
-		if in["headers"], err = workflow.Resolve(ctx, t.Headers, vars); err != nil {
-			return 0, fmt.Errorf("headers: %v", err)
-		}
-	}
-	http, _ := steps.Lookup("http")
-	fctx, cancel := context.WithTimeout(ctx, min(t.Every, maxPollWait))
-	defer cancel()
-	response, err := http.Run(fctx, in)
+	items, _, err := fetchPollItems(ctx, t, vars)
 	if err != nil {
 		return 0, err
-	}
-	vars.Response = response
-	v, err := workflow.Resolve(ctx, t.Items, vars)
-	if err != nil {
-		return 0, fmt.Errorf("items: %v", err)
-	}
-	items, ok := v.([]any)
-	if !ok {
-		return 0, fmt.Errorf("items: %s gave %T, not a list", t.Items.Value, v)
 	}
 	byHash := map[string]any{}
 	hashes := make([]string, len(items))
@@ -141,7 +119,6 @@ func (s *Service) pollWithCursor(ctx context.Context, wf *workflow.Workflow) (in
 		cur, _ = scalarString(v)
 	}
 
-	httpStep, _ := steps.Lookup("http")
 	keySrc := ""
 	if t.Key != nil {
 		keySrc, _ = t.Key.Value.(string)
@@ -150,30 +127,9 @@ func (s *Service) pollWithCursor(ctx context.Context, wf *workflow.Workflow) (in
 	for page := 0; page < maxPollPages; page++ {
 		prevCur := cur
 		vars := workflow.Vars{Secrets: s.secrets(), Cursor: cur}
-		u, err := workflow.Resolve(ctx, t.URL, vars)
-		if err != nil {
-			return fired, fmt.Errorf("url: %v", err)
-		}
-		in := map[string]any{"url": u}
-		if t.Headers != nil {
-			if in["headers"], err = workflow.Resolve(ctx, t.Headers, vars); err != nil {
-				return fired, fmt.Errorf("headers: %v", err)
-			}
-		}
-		fctx, cancel := context.WithTimeout(ctx, min(t.Every, maxPollWait))
-		response, err := httpStep.Run(fctx, in)
-		cancel()
+		items, response, err := fetchPollItems(ctx, t, vars)
 		if err != nil {
 			return fired, err
-		}
-		vars.Response = response
-		v, err := workflow.Resolve(ctx, t.Items, vars)
-		if err != nil {
-			return fired, fmt.Errorf("items: %v", err)
-		}
-		items, ok := v.([]any)
-		if !ok {
-			return fired, fmt.Errorf("items: %s gave %T, not a list", t.Items.Value, v)
 		}
 		usePosition := t.Key == nil && !c.NextUsesItem
 		offset := 0
@@ -302,6 +258,36 @@ func evalCursorNext(ctx context.Context, expr *steps.Node, vars workflow.Vars, r
 		return "", fmt.Errorf("gave %T; cursor.next must be text, a number or true or false", v)
 	}
 	return s, nil
+}
+
+func fetchPollItems(ctx context.Context, t workflow.Trigger, vars workflow.Vars) ([]any, any, error) {
+	url, err := workflow.Resolve(ctx, t.URL, vars)
+	if err != nil {
+		return nil, nil, fmt.Errorf("url: %v", err)
+	}
+	in := map[string]any{"url": url}
+	if t.Headers != nil {
+		if in["headers"], err = workflow.Resolve(ctx, t.Headers, vars); err != nil {
+			return nil, nil, fmt.Errorf("headers: %v", err)
+		}
+	}
+	http, _ := steps.Lookup("http")
+	fctx, cancel := context.WithTimeout(ctx, min(t.Every, maxPollWait))
+	defer cancel()
+	response, err := http.Run(fctx, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	vars.Response = response
+	v, err := workflow.Resolve(ctx, t.Items, vars)
+	if err != nil {
+		return nil, nil, fmt.Errorf("items: %v", err)
+	}
+	items, ok := v.([]any)
+	if !ok {
+		return nil, nil, fmt.Errorf("items: %s gave %T, not a list", t.Items.Value, v)
+	}
+	return items, response, nil
 }
 
 func scalarString(v any) (string, bool) {

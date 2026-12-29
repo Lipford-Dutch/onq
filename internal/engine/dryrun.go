@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Lipford-Dutch/onq/internal/secrets"
+	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -228,7 +229,7 @@ func dryRunStep(ctx context.Context, st *workflow.Step, phase string, vars workf
 		default:
 			items, ok := rawItems.([]any)
 			if !ok {
-				ds.ForEachError = fmt.Sprintf("must give a list, got %s", valueTypeWord(rawItems))
+				ds.ForEachError = fmt.Sprintf("must give a list, got %s", steps.ResolvedType(rawItems))
 				return ds
 			}
 			n := len(items)

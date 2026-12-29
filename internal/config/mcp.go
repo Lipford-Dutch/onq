@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -84,7 +86,7 @@ func checkMCPServer(name string, s MCPServer) error {
 	for i, a := range s.Command {
 		add(fmt.Sprintf("%s.command[%d]", at, i), a)
 	}
-	for _, k := range sortedKeys(s.Env) {
+	for _, k := range slices.Sorted(maps.Keys(s.Env)) {
 		if !envName.MatchString(k) {
 			return fmt.Errorf("%s.env.%s: %q is not a variable name; use letters, digits and _", at, k, k)
 		}
@@ -92,7 +94,7 @@ func checkMCPServer(name string, s MCPServer) error {
 	}
 	add(at+".dir", s.Dir)
 	add(at+".url", s.URL)
-	for _, k := range sortedKeys(s.Headers) {
+	for _, k := range slices.Sorted(maps.Keys(s.Headers)) {
 		add(at+".headers."+k, s.Headers[k])
 	}
 	for i, v := range values {
@@ -170,13 +172,4 @@ func expand(s string, value func(string) (string, error)) (string, error) {
 		b.WriteString(v)
 		s = s[i+end+1:]
 	}
-}
-
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
