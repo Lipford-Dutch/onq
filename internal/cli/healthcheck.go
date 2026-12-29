@@ -12,6 +12,7 @@ import (
 
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/out"
 )
 
 func init() { Register("healthcheck", runHealthcheck) }
@@ -76,14 +77,14 @@ func runHealthcheck(c *Context) int {
 		Version string `json:"version"`
 	}
 	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(c.Env.Stderr, "onq: unhealthy: %s answered %s\n", displayURL, resp.Status)
+		fmt.Fprintf(c.Env.Stderr, "onq: unhealthy: %s answered %s\n", displayURL, out.Line(resp.Status))
 		return exit.Error
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&h); err != nil || !h.OK {
 		fmt.Fprintf(c.Env.Stderr, "onq: unhealthy: %s did not answer {\"ok\": true}\n", displayURL)
 		return exit.Error
 	}
-	fmt.Fprintf(c.Env.Stdout, "healthy: onq %s at %s\n", h.Version, displayURL)
+	fmt.Fprintf(c.Env.Stdout, "healthy: onq %s at %s\n", out.Line(h.Version), displayURL)
 	return exit.OK
 }
 

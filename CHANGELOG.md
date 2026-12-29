@@ -11,6 +11,9 @@ Security:
   hides a path, a sign-in or a numeric address behind URL shorthand is
   refused, and so is the app's own reserved name. The server list is written
   to a new, owner-only file each time.
+- Text that comes from a server, or from an MCP server's tool list, prints
+  with its control and bidirectional characters escaped in every command, so
+  it cannot recolor, retitle or rewrite the terminal.
 
 Fixed:
 
@@ -24,6 +27,13 @@ Fixed:
 - `onq mcp serve` stops the MCP servers that an online `validate_workflow`
   started once the check is done. They used to stay running, a new set for
   each check, until `mcp serve` itself ended.
+- Against a server, `show`, `run`, `rerun`, `logs` and `run --dry-run` keep
+  whole numbers past 2^53 digit for digit.
+- `show` against a server lists the items of a `for_each` step that failed,
+  as it does on the machine itself.
+- `cancel --json` with no server answers with an error object.
+- `logs --follow` stops with the reason when the run history cannot be read
+  any more.
 
 ## 0.4.1 (2026-12-24)
 

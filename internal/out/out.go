@@ -52,10 +52,13 @@ var statusCode = map[string]string{
 }
 
 // Status returns the status word, colored beside the word when allowed.
-// An unknown word is returned unchanged.
+// An unknown word, as another version's server may send, is returned as Line.
 func (p *Printer) Status(word string) string {
 	code, known := statusCode[word]
-	if !p.color || !known {
+	if !known {
+		return Line(word)
+	}
+	if !p.color {
 		return word
 	}
 	return "\x1b[" + code + "m" + word + "\x1b[0m"

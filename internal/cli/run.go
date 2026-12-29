@@ -244,7 +244,7 @@ func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width, sw
 		}
 		// Pad the plain word, then color it, so columns line up either way.
 		pad := strings.Repeat(" ", max(sw-len(s.status), 0))
-		line := fmt.Sprintf("%s%s  %-*s  %6s  %s", p.Status(s.status), pad, width, s.name, dur, strings.Join(notes, "  "))
+		line := fmt.Sprintf("%s%s  %-*s  %6s  %s", p.Status(s.status), pad, width, out.Line(s.name), dur, strings.Join(notes, "  "))
 		fmt.Fprintln(p.Writer(), strings.TrimRight(line, " "))
 	}
 }
@@ -261,7 +261,7 @@ func printDryRun(c *Context, res *engine.DryRunResult) {
 		return
 	}
 	w := c.Out().Writer()
-	fmt.Fprintf(w, "dry-run %s (no steps executed)\n", res.Workflow)
+	fmt.Fprintf(w, "dry-run %s (no steps executed)\n", out.Line(res.Workflow))
 	width := 0
 	for _, s := range res.Steps {
 		width = max(width, len(s.Name))
@@ -282,12 +282,12 @@ func printDryRun(c *Context, res *engine.DryRunResult) {
 		}
 		ifNote := ""
 		if s.If != "" {
-			ifNote = fmt.Sprintf("  if: %s -> %s", oneLine(s.If), s.IfStatus)
+			ifNote = fmt.Sprintf("  if: %s -> %s", oneLine(s.If), out.Line(s.IfStatus))
 		}
 		if s.ForEachCount != nil {
 			ifNote += fmt.Sprintf("  for_each: %d item(s)", *s.ForEachCount)
 		}
-		fmt.Fprintf(w, "%-5s  %-*s  (%s)%s%s\n", label, width, s.Name, s.Kind, phase, ifNote)
+		fmt.Fprintf(w, "%-5s  %-*s  (%s)%s%s\n", label, width, out.Line(s.Name), out.Line(s.Kind), out.Line(phase), ifNote)
 		if s.Config != nil {
 			fmt.Fprintf(w, "       config      %s\n", brief(s.Config))
 		}

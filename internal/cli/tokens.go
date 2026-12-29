@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
 )
 
@@ -147,7 +148,7 @@ func (c *Context) printTokensList(list []tokens.Token) int {
 		if t.ExpiresAt != nil {
 			exp = t.ExpiresAt.UTC().Format(time.RFC3339)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", t.ID, t.Name, strings.Join(sc, ","), wfs, exp)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", out.Line(t.ID), out.Line(t.Name), out.Line(strings.Join(sc, ",")), out.Line(wfs), exp)
 	}
 	tw.Flush()
 	return exit.OK
@@ -239,7 +240,7 @@ func (c *Context) remoteTokensCreate(rc *remoteClient, name string, scopes []tok
 		Plaintext string       `json:"plaintext"`
 	}
 	_ = json.Unmarshal(data, &parsed)
-	fmt.Fprintf(c.Env.Stdout, "Created token %s (%s). Save it now — it will not be shown again:\n%s\n", parsed.Token.Name, parsed.Token.ID, parsed.Plaintext)
+	fmt.Fprintf(c.Env.Stdout, "Created token %s (%s). Save it now — it will not be shown again:\n%s\n", out.Line(parsed.Token.Name), out.Line(parsed.Token.ID), out.Line(parsed.Plaintext))
 	return exit.OK
 }
 
