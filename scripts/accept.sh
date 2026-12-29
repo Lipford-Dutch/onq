@@ -665,8 +665,10 @@ echo "== examples"
 ex="$scratch/examples"
 mkdir -p "$ex/workflows"
 cat examples/config/config.yaml examples/config/agents.yaml >"$ex/config.yaml"
+docs=(docs/INSTALL.md docs/AGENTS-GUIDE.md docs/MIGRATE-PIPEDREAM.md README.md)
 # Every secret the examples and the docs name gets a dummy value.
-for name in $(grep -oh 'secrets\.[a-z_0-9]*' examples/*.yaml docs/INSTALL.md docs/AGENTS-GUIDE.md README.md | sed 's/^secrets\.//' | sort -u); do
+for name in $({ grep -oh 'secrets\.[a-z_0-9]*' examples/*.yaml "${docs[@]}" | sed 's/^secrets\.//'
+                grep -h '^ *secret: [a-z_0-9]*$' examples/*.yaml "${docs[@]}" | sed 's/^ *secret: //'; } | sort -u); do
   upper="$(printf '%s' "$name" | tr 'a-z' 'A-Z')"
   export "ONQ_SECRET_$upper=dummy-$name-value"
 done
@@ -718,14 +720,14 @@ if [ "$n" -lt 5 ]; then echo "want at least 5 suite recipes, have $n"; exit 1; f
 go test -count=1 -run '^TestSuiteRecipes' ./internal/cli >/dev/null
 
 echo "== docs examples"
-# Each yaml block in INSTALL.md, AGENTS-GUIDE.md and README.md follows a
+# Each yaml block in the guides and README follows a
 # marker: example (a file in examples/, byte for byte, and it validates),
 # config (a file that must be a config.yaml that loads) or workflow (it
 # validates).
 dd="$scratch/docs-yaml"
 mkdir "$dd"
 i=0
-for doc in docs/INSTALL.md docs/AGENTS-GUIDE.md README.md; do
+for doc in "${docs[@]}"; do
   i=$((i + 1))
   mkdir "$dd/$i"
   awk -v dir="$dd/$i" -v doc="$doc" '
@@ -750,7 +752,7 @@ for f in "$dd"/*/*.yaml; do
   esac
   n=$((n + 1))
 done
-if [ "$n" -lt 5 ]; then echo "want at least 5 yaml blocks in the docs, have $n"; exit 1; fi
+if [ "$n" -lt 10 ]; then echo "want at least 10 yaml blocks in the docs, have $n"; exit 1; fi
 # The guide stays short; its MCP tables list every tool, resource and prompt.
 test "$(wc -l <docs/AGENTS-GUIDE.md | tr -d ' ')" -lt 300
 
