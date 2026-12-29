@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # The acceptance for this repo. Worker, reviewer and CI run this exact script.
-# Bash 3.2 compatible (macOS). Goldens and live checks are added by the
-# milestone that makes them true.
+# Bash 3.2 compatible (macOS).
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -35,7 +34,7 @@ CGO_ENABLED=0 go build -trimpath -o "$bin" ./cmd/onq
 # Only a binary built with the onq_test_clock tag honors ONQ_TEST_CLOCK; the
 # history goldens below use it, and $bin, built as a release is, must not.
 CGO_ENABLED=0 go build -trimpath -tags onq_test_clock -o "$scratch/onq-testclock" ./cmd/onq
-# M4: the fake MCP server the live checks call. Built here, before HOME moves.
+# The fake MCP server the live checks call. Built here, before HOME moves.
 CGO_ENABLED=0 go build -o "$scratch/fakemcp" ./internal/mcp/mcpfake/fakemcp
 ver="$("$bin" version)"
 echo "$ver"
@@ -53,7 +52,7 @@ export ONQ_SECRET_API_TOKEN="token-for-tests-7f3a"
 export ONQ_SECRET_HOOK_TOKEN="hook-token-for-tests"
 mkdir -p "$ONQ_DATA/workflows"
 cp testdata/workflows/valid/*.yaml "$ONQ_DATA/workflows/"
-# The MCP servers (M4) and the agents the valid fixtures name.
+# The MCP servers and the agents the valid fixtures name.
 cat testdata/config/mcp-servers.yaml testdata/config/agents.yaml >"$ONQ_DATA/config.yaml"
 
 echo "== goldens"
@@ -75,7 +74,7 @@ diff -u testdata/golden/list.json "$scratch/got.json"
 echo "== FORMAT.md examples"
 # Every yaml block in the doc follows a fixture marker, matches that file
 # byte for byte and validates, so the doc cannot drift from the format.
-# A config marker (M4) is a config.yaml example: it must load.
+# A config marker is a config.yaml example: it must load.
 mkdir "$scratch/doc"
 awk -v dir="$scratch/doc" '
   /^<!-- (fixture|config): .* -->$/ { kind = $2; fixture = $3; next }
@@ -133,7 +132,7 @@ if grep -q 'never' "$scratch/out.txt"; then echo "a step after the failure ran";
 "$bin" run secret-echo --json >>"$scratch/out.txt"
 if grep -qF "$ONQ_SECRET_API_TOKEN" "$scratch/out.txt"; then echo "a secret appears in run output"; exit 1; fi
 grep -qF '•••• ${secrets.api_token}' "$scratch/out.txt"
-# M2: run history, retries and secrets.
+# Run history, retries and secrets.
 # History goldens. ONQ_TEST_CLOCK, set only by the tests and this script and
 # honored only by a binary built with -tags onq_test_clock,
 # starts every run at a fixed time and moves 10ms per clock read, so times
@@ -217,7 +216,7 @@ cp testdata/workflows/valid/early-stop.yaml "$par/workflows/"
 for i in 1 2 3 4; do "$bin" --data "$par" run early-stop >/dev/null & done
 wait
 test "$("$bin" --data "$par" runs --json | grep -o '"id":' | wc -l | tr -d ' ')" -eq 4
-# M4: the fake MCP server over stdio: its tools match a golden, a workflow
+# The fake MCP server over stdio: its tools match a golden, a workflow
 # calls echo and the next step uses the output, and no server is left.
 mkdir -p "$scratch/mcp/workflows"
 cp testdata/workflows/mcp/*.yaml "$scratch/mcp/workflows/"
@@ -313,7 +312,7 @@ while kill -0 "$pid" 2>/dev/null; do
   if [ "$tries" -gt 30 ]; then echo "the agent's child $pid outlived the timeout"; kill "$pid"; exit 1; fi
   sleep 0.1
 done
-# M3: serve. It starts on a free port; the address comes from its log and
+# Serve. It starts on a free port; the address comes from its log and
 # readiness from /healthz, never from sleeping a fixed time.
 srv="$scratch/serve"
 mkdir -p "$srv/workflows"
@@ -430,7 +429,7 @@ grep -q "process $serve_pid" "$scratch/err.txt"
 if grep -qF "$ONQ_SECRET_HOOK_TOKEN" "$scratch/serve.log"; then echo "a secret is in the serve log"; exit 1; fi
 if grep -q 'three' "$scratch/serve.log"; then echo "a payload is in the serve log"; exit 1; fi
 if grep -vqE '^time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z event=[a-z-]+' "$scratch/serve.log"; then echo "a serve log line is not key=value"; exit 1; fi
-# M5: the web UI on the same serve. The workflows page answers with the
+# The web UI on the same serve. The workflows page answers with the
 # CSP header and names a workflow, a webhook run's page shows its status
 # word, and a re-run posted without the form's token is refused.
 curl -sS -D "$scratch/ui.head" -o "$scratch/ui.html" "$base/"
@@ -439,7 +438,7 @@ grep -qi "^content-security-policy: default-src 'none'" "$scratch/ui.head"
 grep -q 'Burst' "$scratch/ui.html"
 grep -q '</svg>ok</span>' <<<"$(curl -fsS "$base/runs/$id")"
 test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/runs/$id/rerun")" = 403
-# M7: /settings shows the version and secret names (never values), and
+# /settings shows the version and secret names (never values), and
 # POST /theme sets onq_theme and returns to the page.
 ver_html="$(printf '%s' "${ver#onq }" | sed 's/+/\&\#43;/g')"
 curl -sS -D "$scratch/settings.head" -o "$scratch/settings.html" "$base/settings"
@@ -453,7 +452,7 @@ test "$(curl -sS -b "$scratch/cookies.txt" -c "$scratch/cookies.txt" -o /dev/nul
   -X POST "$base/theme" -H "Origin: $base" -d "csrf=$csrf&theme=dark&return=/settings")" = 303
 grep -q 'onq_theme[[:space:]]dark' "$scratch/cookies.txt"
 grep -q 'data-theme="dark"' <<<"$(curl -fsS -b "$scratch/cookies.txt" "$base/settings")"
-# M8: create a workflow through the browser form, fire it, refuse an invalid
+# Create a workflow through the browser form, fire it, refuse an invalid
 # edit without touching disk, and delete it (runs stay in history).
 curl -sS -b "$scratch/cookies.txt" -c "$scratch/cookies.txt" -o "$scratch/new-wf.html" "$base/new"
 grep -q 'New workflow' "$scratch/new-wf.html"
@@ -495,7 +494,7 @@ serve_pid=""
 test "$code" -eq 0
 grep -q 'event=stopped' "$scratch/serve.log"
 
-# M5: beyond loopback. With no password serve refuses to start and says
+# Beyond loopback. With no password serve refuses to start and says
 # how to set one; with one, the pages want a login while /healthz and the
 # webhooks still answer.
 code=0
@@ -538,7 +537,7 @@ test "$code" -eq 1
 grep -q 'trust_proxy' "$scratch/err.txt"
 rm "$srv/config.yaml"
 
-# M9: OnQ as an MCP server over stdio and over HTTP on serve.
+# OnQ as an MCP server over stdio and over HTTP on serve.
 mcpsrv="$scratch/mcp-serve"
 mkdir -p "$mcpsrv/workflows"
 cp testdata/workflows/valid/early-stop.yaml "$mcpsrv/workflows/"
@@ -593,7 +592,7 @@ kill -TERM "$serve_pid"
 wait "$serve_pid" || true
 serve_pid=""
 
-# M11: accounts. onq users adds them from standard input; serve starts
+# Accounts. onq users adds them from standard input; serve starts
 # beyond loopback with them and no password; a viewer is refused a fire
 # (403), an editor fires, and the run says who fired it.
 acc="$scratch/acc"
@@ -657,7 +656,7 @@ kill -TERM "$serve_pid"
 wait "$serve_pid" || true
 serve_pid=""
 
-# M6: packaging and docs. The examples validate, and those that need nothing
+# Packaging and docs. The examples validate, and those that need nothing
 # but OnQ run; the yaml in the docs validates; no relative link is dead; a
 # release archive for this host holds the licences and a binary that prints
 # the version it was given.
@@ -694,7 +693,7 @@ for f in examples/*.yaml; do
   ran=$((ran + 1))
 done
 if [ "$ran" -lt 2 ]; then echo "want at least 2 examples that run here, ran $ran"; exit 1; fi
-# #47: the suite recipes in examples/suite/ validate with their config, and
+# The suite recipes in examples/suite/ validate with their config, and
 # each has its Needs and Try it lines. TestSuiteRecipes* in the gate run them
 # against fakes of the sibling apps, under run and under serve.
 suite="$scratch/suite"
@@ -717,7 +716,6 @@ for f in examples/suite/*.yaml; do
   n=$((n + 1))
 done
 if [ "$n" -lt 5 ]; then echo "want at least 5 suite recipes, have $n"; exit 1; fi
-go test -count=1 -run '^TestSuiteRecipes' ./internal/cli >/dev/null
 
 echo "== docs examples"
 # Each yaml block in the guides and README follows a
@@ -765,6 +763,10 @@ done
 if [ "$n" -lt 10 ]; then echo "want at least 10 yaml blocks in the docs, have $n"; exit 1; fi
 # The guide stays short; its MCP tables list every tool, resource and prompt.
 test "$(wc -l <docs/AGENTS-GUIDE.md | tr -d ' ')" -lt 300
+# The Status section says what is true now; history belongs in CHANGELOG.md.
+n="$(awk '/^## /{ on = ($0 == "## Status") } on' AGENTS.md | wc -l | tr -d ' ')"
+if [ "$n" -eq 0 ]; then echo "AGENTS.md has no Status section"; exit 1; fi
+if [ "$n" -gt 25 ]; then echo "AGENTS.md: Status has $n lines, want at most 25: replace a line, do not append"; exit 1; fi
 
 echo "== links"
 # A relative link or image in a doc must name a file or folder that exists.

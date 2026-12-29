@@ -25,13 +25,15 @@ maintainers on 2026-11-30 for M5.
 
 ## Icon names by use
 
-- Triggers: `clock` (schedule), `webhook`, `refresh-cw` (poll), `play` (manual), `plug` (mcp).
-- Steps: `globe` (http), `terminal` (command), `plug` (mcp), `circle-stop` (stop), `list` (any other kind).
-- Statuses: `loader` (running), `circle-check` (ok), `circle-x` (failed), `circle-slash` (skipped).
+- Triggers: `clock` (schedule), `webhook`, `refresh-cw` (poll), `play` (manual, and any other kind), `plug` (mcp).
+- Steps: `globe` (http), `terminal` (command), `plug` (mcp), `user` (agent), `circle-stop` (stop), `list` (any other kind).
+- Statuses: `clock` (queued), `loader` (running), `circle-check` (ok), `circle-x`
+  (failed), `circle-stop` (cancelled), `circle-slash` (skipped), `rotate-cw` (reused).
 - Elsewhere: `rotate-cw` (Re-run), `arrow-left` (breadcrumbs), `chevron-right`
   (disclosures; turned when open), `search` (the run filter), `file-text`
   (file paths), `triangle-alert` (problems), `clock` and `timer` (a run's start
-  and duration), `key` (login and secrets), `external-link` (Docs nav link),
+  and duration), `key` (login, secrets and tokens), `user` and `users` (accounts),
+  `x` (Cancel run, Remove), `check` (a saved profile), `external-link` (Docs nav link),
   `monitor`, `sun` and `moon` (theme toggle).
-- Delivered and not used yet: `check`, `chevron-down`, `copy` (needs
-  JavaScript), `repeat`, `x`.
+- Delivered and not used yet: `chevron-down`, `copy` (needs JavaScript), `repeat`
+  (set for a trigger kind, `run`, that nothing stores).

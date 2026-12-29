@@ -31,7 +31,7 @@ rules.
   type. Module path: `github.com/Lipford-Dutch/onq`.
 - Use the plan's words: workflow, trigger, step, run, step result, attempt,
   secret, cursor. Trigger kinds: schedule, webhook, poll. Step kinds: HTTP,
-  command, MCP tool.
+  command, MCP tool, agent, respond, stop.
 - Run statuses, exactly: **queued, running, ok, failed, cancelled,
   skipped**. Same words in the UI, CLI output, `--json` and docs. A run a
   person or a token stops is `cancelled`, never `failed`, and says who:
@@ -347,4 +347,3 @@ year.
   default, with a header control that posts to `/theme` and stores the choice
   in the `onq_theme` cookie (`light` or `dark`; cleared for system). No
   JavaScript is needed.
-- Components: re-sync the design system from code after M5.
