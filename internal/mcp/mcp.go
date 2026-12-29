@@ -249,8 +249,9 @@ func (m *Manager) Close() error {
 // fails because the server went away, the session is dropped so the next
 // call starts it again; when an HTTP server answers 404 or 401, or closes
 // the connection without an answer, the session is retired and f is run once
-// more on a new session. Once the server has begun to answer, f is not run
-// again: a tool may do its work twice. f must use the context it is given. what names
+// more on a new session. Once the server has begun to answer, or may have, f
+// is not run again: a tool may do its work twice. Over HTTP/2 it may have as
+// soon as the request went out. f must use the context it is given. what names
 // the operation in errors. An error never carries a secret: a failed
 // request names its URL, and a server that exits may have printed anything.
 func (m *Manager) do(ctx context.Context, server, what string, f func(context.Context, *sdk.ClientSession) error) (err error) {
@@ -304,7 +305,7 @@ func (m *Manager) try(ctx context.Context, c *conn, what string, f func(context.
 			return true, fmt.Errorf("MCP server %q closed the connection during %s", c.name, what)
 		case tooLarge(err): // below
 		case closed:
-			return false, fmt.Errorf("MCP server %q: the connection broke during the answer to %s, which is not sent again because the server may have carried it out: %v", c.name, what, err)
+			return false, fmt.Errorf("MCP server %q: the connection broke before the answer to %s was complete, and it is not sent again because the server may have carried it out: %v", c.name, what, err)
 		default:
 			return again, fmt.Errorf("MCP server %q: %v", c.name, err)
 		}
@@ -337,7 +338,7 @@ const (
 	postSent                  // on its way
 	postDropped               // it failed with not one byte of an answer
 	postRefused               // 404 or 401: the session or the token is no longer good
-	postAnswered              // any other answer has begun
+	postAnswered              // any other answer has begun, or may have
 )
 
 // tooLarge reports whether err is the SDK's for an event over its limit,
@@ -704,11 +705,22 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return t.base.RoundTrip(r)
 	}
 	post.Store(postSent)
-	var begun atomic.Bool // an answer cut off in its headers is only an error below
-	r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotFirstResponseByte: func() { begun.Store(true) }}))
+	// An answer cut off in its headers is only an error below, so watch for its
+	// first byte. HTTP/2 reports that byte only once the headers are whole:
+	// there a request that went out may have been answered. A field whose name
+	// starts with a colon goes out on HTTP/2 alone, whatever the URL says.
+	var begun atomic.Bool
+	r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+		GotFirstResponseByte: func() { begun.Store(true) },
+		WroteHeaderField: func(name string, _ []string) {
+			if strings.HasPrefix(name, ":") {
+				begun.Store(true)
+			}
+		},
+	}))
 	resp, err := t.base.RoundTrip(r)
 	switch {
-	case err != nil && !begun.Load():
+	case err != nil && !begun.Load() && !errors.Is(err, io.ErrUnexpectedEOF): // that is part of a TLS record
 		post.Store(postDropped)
 	case err != nil:
 		post.Store(postAnswered)

@@ -3,9 +3,13 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -540,12 +544,170 @@ func TestAnsweredCallRunsOnce(t *testing.T) {
 	})
 }
 
+// h2Conn is a test server's connection and how many requests came over it.
+type h2Conn struct {
+	net.Conn
+	requests atomic.Uint32
+}
+
+type h2ConnKey struct{}
+
+// TestCallOverTLSRunsOnce checks a call is not sent again over HTTP/2, where
+// OnQ cannot see whether an answer had begun, nor over HTTP/1.1 when part of
+// a TLS record came. Over HTTP/1.1 a close with nothing sent still is.
+func TestCallOverTLSRunsOnce(t *testing.T) {
+	// headers is a HEADERS frame with ":status: 200" that says more will come.
+	headers := func(stream uint32) []byte {
+		return append(binary.BigEndian.AppendUint32([]byte{0, 0, 1, 1, 0}, stream), 0x88)
+	}
+	for _, c := range []struct {
+		name  string
+		h2    bool
+		plain bool // write under TLS, not through it
+		sent  func(stream uint32) []byte
+		runs  int32
+	}{
+		{"h2 cut between header frames", true, false, headers, 1},
+		{"h2 cut in a frame", true, false, func(s uint32) []byte { return headers(s)[:9] }, 1},
+		{"h2 cut in a frame header", true, false, func(s uint32) []byte { return headers(s)[:4] }, 1},
+		{"h2 nothing sent", true, false, nil, 1},
+		{"h1 cut in a TLS record", false, true, func(uint32) []byte { return []byte{23, 3, 3, 0, 99, 1, 2, 3} }, 1},
+		{"h1 nothing sent", false, false, nil, 2},
+	} {
+		for _, old := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/old=%v", c.name, old), func(t *testing.T) {
+				var ran atomic.Int32
+				answer := toolHandler(t, old, func(w http.ResponseWriter, id, _ string) {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"small"}]}}`, id)
+				})
+				ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if (r.ProtoMajor == 2) != c.h2 {
+						t.Errorf("the request came over %s", r.Proto)
+					}
+					conn := r.Context().Value(h2ConnKey{}).(*h2Conn)
+					n := conn.requests.Add(1)
+					b, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(b))
+					if !bytes.Contains(b, []byte(`"tools/call"`)) || ran.Add(1) != 1 {
+						answer.ServeHTTP(w, r)
+						return
+					}
+					under := conn.Conn.(*tls.Conn).NetConn()
+					if c.sent != nil && c.plain {
+						under.Write(c.sent(0))
+					} else if c.sent != nil {
+						conn.Write(c.sent(2*n - 1))
+					}
+					under.Close()
+				}))
+				ts.EnableHTTP2 = c.h2
+				ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+				ts.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+					return context.WithValue(ctx, h2ConnKey{}, &h2Conn{Conn: conn})
+				}
+				ts.StartTLS()
+				defer ts.Close()
+				trustServer(t, ts)
+				m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+				defer m.Close()
+				res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
+				if n := ran.Load(); n != c.runs {
+					t.Errorf("the tool ran %d times, want %d", n, c.runs)
+				}
+				if c.runs == 1 && (err == nil || !strings.Contains(err.Error(), "not sent again")) {
+					t.Errorf("got %+v, %v; want an error that says it is not sent again", res, err)
+				}
+				if c.runs == 2 && err != nil {
+					t.Error(err)
+				}
+				if res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "b"}); err != nil || res.Text != "small" {
+					t.Errorf("the next call: %+v, %v", res, err)
+				}
+			})
+		}
+	}
+}
+
+// TestPostStateFollowsTheWire checks what decides is the protocol a request
+// went out on, also for HTTP/2 without TLS.
+func TestPostStateFollowsTheWire(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		var conns sync.Map
+		ts := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if (r.ProtoMajor == 2) != h2 {
+				t.Errorf("the request came over %s", r.Proto)
+			}
+			io.Copy(io.Discard, r.Body)
+			c, _ := conns.Load(r.RemoteAddr)
+			c.(net.Conn).Close()
+		}))
+		ts.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+			conns.Store(c.RemoteAddr().String(), c)
+			return ctx
+		}
+		p := new(http.Protocols)
+		p.SetHTTP1(!h2)
+		p.SetUnencryptedHTTP2(h2)
+		ts.Config.Protocols = p
+		ts.Start()
+		base := &http.Transport{Protocols: p}
+		post := func(url string) int32 {
+			var state postState
+			r, err := http.NewRequestWithContext(context.WithValue(t.Context(), postKey{}, &state), http.MethodPost, url, strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp, err := (headerTransport{base: base}).RoundTrip(r); err == nil {
+				resp.Body.Close()
+				t.Error("the closed connection gave an answer")
+			}
+			return state.Load()
+		}
+		want := postDropped
+		if h2 {
+			want = postAnswered
+		}
+		if got := post(ts.URL); got != want {
+			t.Errorf("h2=%v: state %d, want %d", h2, got, want)
+		}
+		ts.Close()
+		if got := post(ts.URL); got != postDropped {
+			t.Errorf("h2=%v: a request that never went out has state %d, want %d", h2, got, postDropped)
+		}
+		base.CloseIdleConnections()
+	}
+}
+
+// trustServer makes OnQ's HTTP client trust ts's certificate for the test.
+func trustServer(t *testing.T, ts *httptest.Server) {
+	t.Helper()
+	tr := config.MCPServer{}.HTTPTransport().(*http.Transport)
+	was := tr.TLSClientConfig
+	c := &tls.Config{}
+	if was != nil {
+		c = was.Clone()
+	}
+	c.RootCAs = ts.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	tr.TLSClientConfig = c
+	t.Cleanup(func() {
+		tr.CloseIdleConnections()
+		tr.TLSClientConfig = was
+	})
+}
+
 // toolServer is the fake with call answering every tools/call; old makes it
 // speak the older protocol, with sessions.
 func toolServer(t *testing.T, old bool, call func(w http.ResponseWriter, id, text string)) *httptest.Server {
+	ts := httptest.NewServer(toolHandler(t, old, call))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func toolHandler(t *testing.T, old bool, call func(w http.ResponseWriter, id, text string)) http.Handler {
 	server := (&mcpfake.Fake{}).Server()
 	fake := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: !old})
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			http.Error(w, "nothing to resume", http.StatusNotFound)
 			return
@@ -569,9 +731,7 @@ func toolServer(t *testing.T, old bool, call func(w http.ResponseWriter, id, tex
 			r.Body = io.NopCloser(bytes.NewReader(b))
 			fake.ServeHTTP(w, r)
 		}
-	}))
-	t.Cleanup(ts.Close)
-	return ts
+	})
 }
 
 // TestCancelLeavesAnotherRunsCall checks a stopped call does not kill a

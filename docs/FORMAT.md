@@ -631,12 +631,17 @@ kept in plain text. The secret's value is never printed.
 Give the server's final `url`: a redirect that changes the origin or the
 method is refused. One server-sent event may be up to 16 MiB.
 
-OnQ sends a call to an HTTP server again, once, only when no answer to it
-began: the server refused it with `401` or `404`, or closed the connection
-without a word. It cannot tell a server that never got the call from one that
-ran the tool and then died. So a tool that must never run twice should be safe
-to repeat, or take an idempotency key of its own among its arguments. A step's
-`retry` sends the call again too, whatever went wrong.
+OnQ sends a call to an HTTP server again, once, in two cases: the server
+refused it with `401` or `404`, or the connection is HTTP/1.1 and closed with
+no answer at all. It does not send a call again when part of an answer came,
+or when the connection is HTTP/2 and broke after the call went out: OnQ cannot
+see there whether an answer had begun. An `https` server often speaks HTTP/2.
+The step then fails and says the call is not sent again.
+
+With no answer at all, OnQ cannot tell a server that never got the call from
+one that ran the tool and then died. So a tool that must never run twice should
+be safe to repeat, or take an idempotency key of its own among its arguments. A
+step's `retry` sends the call again too, whatever went wrong.
 
 <!-- config: testdata/config/mcp-servers.yaml -->
 ```yaml

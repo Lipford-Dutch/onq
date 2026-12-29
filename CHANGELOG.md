@@ -35,9 +35,11 @@ Fixed:
   webhooks, polls, reruns, payload files, step output and history, including
   decimal and exponent spellings.
 - A broken HTTP MCP answer no longer causes an automatic second tool execution.
-  OnQ may still retry once after 401, 404 or a connection closed before any
-  response bytes. Step retries can repeat calls too. Use an idempotency key for
-  tools with side effects.
+  OnQ still sends a call again, once, after 401 or 404, or when an HTTP/1.1
+  connection closes with no answer at all. When an HTTP/2 connection breaks
+  after the call went out, the step fails instead: OnQ cannot see whether an
+  answer had begun. Step retries can repeat calls too. Use an idempotency key
+  for tools with side effects.
 
 ## 0.6.0 (2026-12-29)
 
