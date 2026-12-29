@@ -1,6 +1,7 @@
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use url::Url;
 
@@ -133,6 +134,36 @@ pub fn validate_and_normalize_origin(raw: &str) -> Result<String, String> {
         return Err("Server URL must not include a URL fragment (#...).".to_string());
     }
 
+    // Url::parse folds dot segments, backslashes, control characters and
+    // numeric IPv4 aliases away, so what was typed is checked as well: the
+    // saved origin must be the one the person read.
+    let authority = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest.strip_suffix('/').unwrap_or(rest))
+        .unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains(['/', '\\', '@', '%'])
+        || trimmed.contains(char::is_control)
+    {
+        return Err(
+            "Enter the server origin only, without credentials or a path (for example, https://onq.example.org)."
+                .to_string(),
+        );
+    }
+    // An IPv6 host keeps its brackets and an international name is converted,
+    // so only these two are compared with what was typed.
+    if scheme == "http" || matches!(parsed.host(), Some(url::Host::Ipv4(_))) {
+        let typed_host = authority.split(':').next().unwrap_or_default();
+        if !typed_host.eq_ignore_ascii_case(host) {
+            return Err(format!(
+                "This address means {host}. Enter it that way if it is the server you want."
+            ));
+        }
+    }
+    if host.trim_end_matches('.') == "tauri.localhost" {
+        return Err("This hostname is reserved for the desktop app.".to_string());
+    }
+
     // url::Url normalizes scheme and ASCII host to lowercase and omits default ports via port().
     let canonical = match parsed.port() {
         Some(port) => format!("{scheme}://{host}:{port}"),
@@ -158,12 +189,15 @@ pub fn canonical_http_origin(url: &Url) -> Option<String> {
     })
 }
 
-/// Returns true if `url` is one of Tauri's built-in bundled UI origins.
+/// Returns true if `url` is one of Tauri's built-in bundled UI origins,
+/// without credentials or a port.
 pub fn is_bundled_ui_url(url: &Url) -> bool {
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return false;
+    }
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost"),
         "http" | "https" => url.host_str() == Some("tauri.localhost"),
-        "about" => url.as_str() == "about:blank",
         _ => false,
     }
 }
@@ -285,23 +319,49 @@ impl ProfileStore {
         store
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    /// Writes the store. Changes go through `commit`, so only it calls this.
+    fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed creating config directory: {e}"))?;
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("failed serializing server profiles: {e}"))?;
-        let tmp_path = path.with_extension("json.tmp");
-        fs::write(&tmp_path, json.as_bytes())
-            .map_err(|e| format!("failed writing server profiles: {e}"))?;
+        // A new file under a name nobody can guess, owner-only from the start.
+        let tmp_path = path.with_extension(format!("{}.tmp", generate_profile_id()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        fs::rename(&tmp_path, path).map_err(|e| format!("failed saving server profiles: {e}"))?;
-        Ok(())
+        let saved = options
+            .open(&tmp_path)
+            .and_then(|mut file| file.write_all(json.as_bytes()))
+            .map_err(|e| format!("failed writing server profiles: {e}"))
+            .and_then(|()| {
+                fs::rename(&tmp_path, path)
+                    .map_err(|e| format!("failed saving server profiles: {e}"))
+            });
+        if saved.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        saved
+    }
+
+    /// Makes `change` and saves it. When either fails, the store keeps what it
+    /// had, so memory never says more than the file and a retry can work.
+    pub fn commit<T>(
+        &mut self,
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut next = self.clone();
+        let done = change(&mut next)?;
+        next.save(path)?;
+        *self = next;
+        Ok(done)
     }
 
     pub fn all_profiles(&self) -> Vec<ServerProfile> {
@@ -562,6 +622,134 @@ mod tests {
                 "expected '{input}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn rejects_disguised_and_reserved_origins() {
+        // URL parsing folds each of these into a plain origin.
+        for input in [
+            "https://example.org/a/..",
+            "https://example.org/%2e",
+            "https:\\\\example.org",
+            "https:example.org",
+            "https://@example.org",
+            "https://exam\tple.org",
+            "https://tauri.localhost",
+            "https://tauri.localhost:8443",
+            "https://tauri.localhost.",
+            "https://TAURI.localhost.:8443",
+            "http://127.1",
+            "http://2130706433",
+            "https://127.1",
+            "https://2130706433",
+            "https://0x7f000001",
+            "https://0177.0.0.1:8443",
+            "https://127.0.0.1.",
+            "https://\u{ff11}27.0.0.1",
+            "https://ex%61mple.org",
+        ] {
+            assert!(
+                validate_and_normalize_origin(input).is_err(),
+                "expected '{input}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_addresses_and_international_names_are_accepted() {
+        for (input, want) in [
+            ("https://127.0.0.1:8443", "https://127.0.0.1:8443"),
+            ("https://192.168.1.50/", "https://192.168.1.50"),
+            ("https://[::1]:8443", "https://[::1]:8443"),
+            (
+                "https://b\u{fc}cher.example",
+                "https://xn--bcher-kva.example",
+            ),
+        ] {
+            assert_eq!(validate_and_normalize_origin(input).unwrap(), want);
+        }
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_is_not_made() {
+        let path = temp_config_path("commit");
+        let mut store = ProfileStore::default();
+        let id = store
+            .commit(&path, |s| s.add_remote("Ops", "https://onq.example.org"))
+            .unwrap()
+            .id;
+        store.commit(&path, |s| s.select_profile(&id)).unwrap();
+        let before = store.clone();
+
+        // A folder where the file goes makes every save fail.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(store.commit(&path, |s| s.remove_remote(&id)).is_err());
+        assert!(store
+            .commit(&path, |s| s.update_remote(
+                &id,
+                "New",
+                "https://b.example.org"
+            ))
+            .is_err());
+        assert!(store
+            .commit(&path, |s| s.add_remote("B", "https://b.example.org"))
+            .is_err());
+        assert!(store
+            .commit(&path, |s| s.select_profile(LOCAL_PROFILE_ID))
+            .is_err());
+        assert_eq!(store, before);
+
+        // The same remove works once the file can be written.
+        fs::remove_dir(&path).unwrap();
+        assert!(store.commit(&path, |s| s.remove_remote(&id)).unwrap());
+        assert!(store.remote_profiles.is_empty());
+        assert_eq!(ProfileStore::load(&path), store);
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn only_the_exact_bundled_ui_address_is_trusted() {
+        for input in [
+            "tauri://user@localhost",
+            "tauri://localhost:123",
+            "https://user@tauri.localhost",
+            "about:blank",
+        ] {
+            assert_eq!(
+                evaluate_navigation(&Url::parse(input).unwrap(), None),
+                NavigationDecision::Block,
+                "{input}"
+            );
+        }
+        assert_eq!(
+            evaluate_navigation(&Url::parse("http://tauri.localhost:8080/").unwrap(), None),
+            NavigationDecision::OpenExternal
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_does_not_write_through_a_planted_temporary_file() {
+        let path = temp_config_path("planted");
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        let victim = dir.join("victim");
+        fs::write(&victim, "keep me").unwrap();
+        std::os::unix::fs::symlink(&victim, path.with_extension("json.tmp")).unwrap();
+
+        ProfileStore::default().save(&path).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(!fs::symlink_metadata(&path).unwrap().is_symlink());
+
+        // A save that cannot finish leaves no temporary file behind.
+        let blocked = dir.join("blocked").join("server-profiles.json");
+        fs::create_dir_all(&blocked).unwrap();
+        assert!(ProfileStore::default().save(&blocked).is_err());
+        assert_eq!(fs::read_dir(blocked.parent().unwrap()).unwrap().count(), 1);
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

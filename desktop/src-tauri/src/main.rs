@@ -968,6 +968,9 @@ fn start_local_server(
     }
 }
 
+/// Reports whether the local server answers. It asks /healthz, which needs no
+/// sign-in: with an account or a web password, / answers with a redirect to
+/// the login page.
 fn probe_http_ready(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
@@ -976,7 +979,8 @@ fn probe_http_ready(port: u16) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
 
-    let request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let request =
+        format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
@@ -997,7 +1001,7 @@ fn probe_http_ready(port: u16) -> bool {
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok());
-    matches!(code, Some(200 | 302))
+    code == Some(200)
 }
 
 /// Probes whether a remote origin is reachable over the network before navigating
@@ -1627,9 +1631,8 @@ fn connect_profile(
 ) -> Result<DesktopStateSnapshot, String> {
     let target = {
         let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
-        let profile = rt.store.select_profile(&id)?;
-        rt.store.save(&state.config_path)?;
-        profile
+        rt.store
+            .commit(&state.config_path, |s| s.select_profile(&id))?
     };
     activate_profile(handle, state.inner().clone(), target);
     Ok(state.snapshot())
@@ -1659,8 +1662,8 @@ fn add_remote_profile(
 ) -> Result<DesktopStateSnapshot, String> {
     {
         let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
-        rt.store.add_remote(&name, &url)?;
-        rt.store.save(&state.config_path)?;
+        rt.store
+            .commit(&state.config_path, |s| s.add_remote(&name, &url))?;
     }
     Ok(state.snapshot())
 }
@@ -1675,13 +1678,14 @@ fn update_remote_profile(
 ) -> Result<DesktopStateSnapshot, String> {
     let updated_active = {
         let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
-        let updated = rt.store.update_remote(&id, &name, &url)?;
+        let updated = rt
+            .store
+            .commit(&state.config_path, |s| s.update_remote(&id, &name, &url))?;
         let is_active = rt.store.active_profile_id == updated.id;
         if is_active {
             rt.allowed_origin = updated.url.clone();
             rt.active_origin = None;
         }
-        rt.store.save(&state.config_path)?;
         if is_active {
             Some(updated)
         } else {
@@ -1702,12 +1706,13 @@ fn remove_remote_profile(
 ) -> Result<DesktopStateSnapshot, String> {
     let (was_active, fallback_profile) = {
         let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
-        let was_active = rt.store.remove_remote(&id)?;
+        let was_active = rt
+            .store
+            .commit(&state.config_path, |s| s.remove_remote(&id))?;
         if was_active {
             rt.allowed_origin = None;
             rt.active_origin = None;
         }
-        rt.store.save(&state.config_path)?;
         (was_active, rt.store.active_profile())
     };
     if was_active {
@@ -1884,8 +1889,14 @@ fn main() {
                         if should_hide_on_close(tray_active, quitting_now) {
                             let first_close = !rt.store.tray_notice_shown;
                             if first_close {
-                                rt.store.tray_notice_shown = true;
-                                let _ = rt.store.save(&state_for_close.config_path);
+                                let saved = rt.store.commit(&state_for_close.config_path, |s| {
+                                    s.tray_notice_shown = true;
+                                    Ok(())
+                                });
+                                if saved.is_err() {
+                                    // Not again until the next launch.
+                                    rt.store.tray_notice_shown = true;
+                                }
                             }
                             (true, first_close)
                         } else {
@@ -1999,6 +2010,49 @@ mod tests {
         let closed_port = pick_free_port().unwrap();
         let closed_origin = format!("http://127.0.0.1:{closed_port}");
         assert!(probe_remote_origin(&closed_origin).is_err());
+    }
+
+    /// Serves HTTP on loopback the way `onq serve` answers: `answer` picks
+    /// the status line and headers for a request path.
+    fn http_server(answer: fn(&str) -> &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 512];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = request.split_whitespace().nth(1).unwrap_or("");
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        answer(path)
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_local_workspace_that_asks_for_a_login_is_ready() {
+        // With an account, or a web password, serve sends / to its login page.
+        let with_login = http_server(|path| match path {
+            "/healthz" => "200 OK",
+            _ => "303 See Other\r\nLocation: /login",
+        });
+        assert!(probe_http_ready(with_login));
+
+        let broken = http_server(|_| "500 Internal Server Error");
+        assert!(!probe_http_ready(broken));
+
+        let not_onq = http_server(|path| match path {
+            "/" => "200 OK",
+            _ => "404 Not Found",
+        });
+        assert!(!probe_http_ready(not_onq));
     }
 
     #[test]
@@ -2171,6 +2225,38 @@ mod tests {
         assert!(html.contains("data-folder-error"));
         assert!(html.contains("tray_notice_text"));
         assert!(html.contains("only while the local workspace is active"));
+    }
+
+    #[test]
+    fn launcher_reports_failures() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let run = Command::new("node")
+            .arg(dir.join("tests/launcher.js"))
+            .arg(dir.join("../ui/index.html"))
+            .output();
+        let run = match run {
+            Ok(run) => run,
+            // Every CI runner has Node; a machine without it can still test.
+            Err(e) if std::env::var_os("CI").is_none() => {
+                eprintln!("skipped: this test needs node ({e})");
+                return;
+            }
+            Err(e) => panic!("this test needs node: {e}"),
+        };
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let seen: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        // The add and edit form is hidden while a server is being removed.
+        assert_eq!(seen["remove_error"], "disk full");
+        assert_eq!(seen["after_copy"], "Copied");
+        assert_eq!(seen["after_refusal"], "Copy path");
+        assert!(seen["copy_error"]
+            .as_str()
+            .unwrap()
+            .contains("Could not copy path"));
     }
 
     #[test]

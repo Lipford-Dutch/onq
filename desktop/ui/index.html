@@ -612,6 +612,7 @@
       <p class="subtitle">Run workflows on your bundled local workspace or connect to a self-hosted remote OnQ server.</p>
 
       <div id="profile-list" class="profile-list"></div>
+      <div id="profile-list-error" class="form-error hidden" role="alert"></div>
 
       <div id="add-trigger-row" class="actions left">
         <button id="btn-show-add-form" type="button">Add remote server</button>
@@ -698,6 +699,7 @@
       var btnReturn = document.getElementById("btn-return");
 
       var profileListEl = document.getElementById("profile-list");
+      var profileListErrorEl = document.getElementById("profile-list-error");
       var addTriggerRow = document.getElementById("add-trigger-row");
       var remoteForm = document.getElementById("remote-form");
       var formTitle = document.getElementById("form-title");
@@ -735,6 +737,11 @@
           return profile.name + " · " + profile.url;
         }
         return profile.name;
+      }
+
+      function showProfileListError(msg) {
+        profileListErrorEl.textContent = msg ? String(msg) : "";
+        profileListErrorEl.classList.toggle("hidden", !msg);
       }
 
       function showDataFolderError(msg) {
@@ -788,6 +795,7 @@
 
       function renderProfiles() {
         profileListEl.innerHTML = "";
+        showProfileListError("");
         renderDataFolder();
         renderTrayNotes();
         if (!state || !Array.isArray(state.profiles)) return;
@@ -986,12 +994,13 @@
           renderProfiles();
           setView("switcher");
         } catch (err) {
-          showFormError(err);
+          showProfileListError(err);
         }
       }
 
       async function copyDataFolderPath() {
         showDataFolderError("");
+        btnCopyDataFolder.textContent = "Copy path";
         var text = (state && state.app_data_dir) || dataFolderPathEl.textContent || "";
         if (!text || text === "Loading…") return;
         try {
@@ -1004,8 +1013,9 @@
             ta.style.opacity = "0";
             document.body.appendChild(ta);
             ta.select();
-            document.execCommand("copy");
+            var copied = document.execCommand("copy");
             document.body.removeChild(ta);
+            if (!copied) throw new Error("the system refused it; select the path and copy it");
           }
           btnCopyDataFolder.textContent = "Copied";
           window.setTimeout(function () {
