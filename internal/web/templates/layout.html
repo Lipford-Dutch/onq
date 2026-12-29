@@ -120,3 +120,5 @@
 {{define "problem"}}
 <div class="problem" role="alert">{{icon "triangle-alert"}}<div class="problem__body"><p>invalid: <code>onq validate</code> says{{if .Active}}; the earlier version is still active{{end}}</p><ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul></div></div>
 {{end}}
+
+{{define "used-by"}}{{range $i, $u := .}}{{if $i}}, {{end}}{{if $u.Href}}<a class="data" href="{{$u.Href}}">{{$u.Label}}</a>{{else}}{{$u.Label}}{{end}}{{end}}{{end}}

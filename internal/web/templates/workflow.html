@@ -81,44 +81,14 @@
     {{if .Steps}}
     <section class="section">
       <h2>Steps</h2>
-      <ol class="steps">
-        {{- range .Steps}}
-        <li class="step">
-          <div class="step__head">
-            <span class="step__name">{{.Name}}</span>
-            <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
-            {{- if .If}}<span class="step__cond data" title="Runs when {{.If}}">if {{.If}}</span>{{end}}
-            {{- if .Timeout}}<span class="step__cond data">{{.Timeout}}</span>{{end}}
-            {{- if .Retry}}<span class="step__cond data">{{.Retry}}</span>{{end}}
-          </div>
-          {{- if .Summary}}
-          <div class="step__summary data">{{.Summary}}</div>
-          {{- end}}
-        </li>
-        {{- end}}
-      </ol>
+      {{template "step-list" .Steps}}
     </section>
     {{end}}
 
     {{if .OnFailure}}
     <section class="section">
       <h2>On failure</h2>
-      <ol class="steps">
-        {{- range .OnFailure}}
-        <li class="step">
-          <div class="step__head">
-            <span class="step__name">{{.Name}}</span>
-            <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
-            {{- if .If}}<span class="step__cond data" title="Runs when {{.If}}">if {{.If}}</span>{{end}}
-            {{- if .Timeout}}<span class="step__cond data">{{.Timeout}}</span>{{end}}
-            {{- if .Retry}}<span class="step__cond data">{{.Retry}}</span>{{end}}
-          </div>
-          {{- if .Summary}}
-          <div class="step__summary data">{{.Summary}}</div>
-          {{- end}}
-        </li>
-        {{- end}}
-      </ol>
+      {{template "step-list" .OnFailure}}
     </section>
     {{end}}
 
@@ -177,3 +147,20 @@
   {{end}}
 </div>
 {{end}}
+
+{{define "step-list"}}<ol class="steps">
+        {{- range .}}
+        <li class="step">
+          <div class="step__head">
+            <span class="step__name">{{.Name}}</span>
+            <span class="step__kind">{{icon (kindIcon .Kind)}}{{.Kind}}</span>
+            {{- if .If}}<span class="step__cond data" title="Runs when {{.If}}">if {{.If}}</span>{{end}}
+            {{- if .Timeout}}<span class="step__cond data">{{.Timeout}}</span>{{end}}
+            {{- if .Retry}}<span class="step__cond data">{{.Retry}}</span>{{end}}
+          </div>
+          {{- if .Summary}}
+          <div class="step__summary data">{{.Summary}}</div>
+          {{- end}}
+        </li>
+        {{- end}}
+      </ol>{{end}}
