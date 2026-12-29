@@ -42,7 +42,7 @@ func TestWriteToolsCarryGitOutcome(t *testing.T) {
 		data := t.TempDir()
 		writeWF(t, data, "keep", hook("keep"))
 		git(t, data, "init", "-q")
-		b := NewFolderBackend(FolderOptions{DataDir: data})
+		b := testFolderBackend(FolderOptions{DataDir: data})
 		b.Files().EnableGit(io.Discard)
 		o := call(t, b, "write_workflow", map[string]any{"slug": "a", "text": hook("a")})
 		if o.Git == nil || o.Git.Status != "committed" || o.Git.Hash != git(t, data, "rev-parse", "--short", "HEAD") {
@@ -63,7 +63,7 @@ func TestWriteToolsCarryGitOutcome(t *testing.T) {
 	})
 	t.Run("failed", func(t *testing.T) {
 		data := t.TempDir()
-		b := NewFolderBackend(FolderOptions{DataDir: data})
+		b := testFolderBackend(FolderOptions{DataDir: data})
 		b.Files().EnableGit(io.Discard)
 		t.Setenv("PATH", t.TempDir())
 		if o := call(t, b, "write_workflow", map[string]any{"slug": "a", "text": hook("a")}); o.Git == nil || o.Git.Status != "failed" || o.Git.Reason == "" {
@@ -71,7 +71,7 @@ func TestWriteToolsCarryGitOutcome(t *testing.T) {
 		}
 	})
 	t.Run("off", func(t *testing.T) {
-		b := NewFolderBackend(FolderOptions{DataDir: t.TempDir()})
+		b := testFolderBackend(FolderOptions{DataDir: t.TempDir()})
 		cs := connectInMemory(t, b)
 		for _, res := range []string{
 			toolText(callTool(t, cs, "write_workflow", map[string]any{"slug": "a", "text": hook("a")})),

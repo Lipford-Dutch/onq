@@ -59,9 +59,6 @@ func OpenFile(path string) (*File, error) {
 	return f, nil
 }
 
-// Path is where the file lives.
-func (f *File) Path() string { return f.path }
-
 // Get returns a secret's value.
 func (f *File) Get(name string) (string, bool) { return f.values.Get(name) }
 

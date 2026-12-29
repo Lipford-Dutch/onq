@@ -35,9 +35,6 @@ func New(w io.Writer, o Options) *Printer {
 	return &Printer{w: w, color: o.Terminal && !o.JSON && o.NoColor == ""}
 }
 
-// Color reports whether this Printer emits escape codes.
-func (p *Printer) Color() bool { return p.color }
-
 // Writer returns the destination.
 func (p *Printer) Writer() io.Writer { return p.w }
 

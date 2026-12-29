@@ -315,9 +315,6 @@ func (s *Store) ValidateOnline(ctx context.Context, name, text string, online bo
 		}
 	}
 	lctx := ctx
-	if lctx == nil {
-		lctx = context.Background()
-	}
 	var closeMgr func()
 	if s.mcpServers != nil {
 		servers, err := s.mcpServers()
@@ -350,9 +347,6 @@ func (s *Store) ValidateOnline(ctx context.Context, name, text string, online bo
 			Line:    line,
 			Message: "contains a hidden secret value (" + secrets.Mask + "); a hidden secret cannot be written back, use ${secrets.<name>} instead",
 		}})
-	}
-	if errs == nil {
-		errs = []workflow.Error{}
 	}
 	msgs := make([]string, len(errs))
 	for i, e := range errs {
@@ -459,15 +453,6 @@ func (s *Store) Save(ctx context.Context, slug, text, expectedHash string) (File
 		Hash: Hash([]byte(text)),
 		Git:  gitRes,
 	}, nil
-}
-
-// Delete removes the workflow file for slug. It returns ErrNotFound if no
-// such file exists.
-func (s *Store) Delete(slug string) error { return s.DeleteContext(context.Background(), slug) }
-
-func (s *Store) DeleteContext(ctx context.Context, slug string) error {
-	_, err := s.DeleteResult(ctx, slug)
-	return err
 }
 
 // DeleteResult removes the workflow file for slug and returns the outcome of

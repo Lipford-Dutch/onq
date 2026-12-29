@@ -36,12 +36,16 @@ func open(t *testing.T, dir string) *DB {
 }
 
 func TestMigrations(t *testing.T) {
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	db := open(t, dir)
 	var n int
 	db.db.QueryRow(`SELECT count(*) FROM migrations`).Scan(&n)
-	if n != SchemaVersion() || n < 1 {
-		t.Fatalf("%d migrations recorded, want %d", n, SchemaVersion())
+	if n != len(ms) || n < 1 {
+		t.Fatalf("%d migrations recorded, want %d", n, len(ms))
 	}
 	var mode string
 	db.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode)
@@ -55,7 +59,7 @@ func TestMigrations(t *testing.T) {
 	// Reopening is a no-op.
 	db = open(t, dir)
 	db.db.QueryRow(`SELECT count(*) FROM migrations`).Scan(&n)
-	if n != SchemaVersion() {
+	if n != len(ms) {
 		t.Errorf("reopen left %d migrations", n)
 	}
 	// A database from a newer onq is refused.
@@ -63,7 +67,7 @@ func TestMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	_, err := Open(dir)
+	_, err = Open(dir)
 	if err == nil || !strings.Contains(err.Error(), "schema version 99") || !strings.Contains(err.Error(), filepath.Join(dir, FileName)) {
 		t.Errorf("newer schema: err = %v", err)
 	}

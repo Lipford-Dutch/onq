@@ -114,8 +114,8 @@ func TestContextOutColor(t *testing.T) {
 			ctx := &Context{JSON: c.json, Env: Env{
 				Getenv: func(k string) string { return c.env[k] }, Terminal: c.terminal,
 			}}
-			if got := ctx.Out().Color(); got != c.want {
-				t.Errorf("Color() = %v, want %v", got, c.want)
+			if got := strings.Contains(ctx.Out().Status("ok"), "\x1b"); got != c.want {
+				t.Errorf("colored status = %v, want %v", got, c.want)
 			}
 		})
 	}
@@ -140,6 +140,14 @@ func TestDataDirPrecedence(t *testing.T) {
 				t.Errorf("DataDir() = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestEveryCommandRegistered(t *testing.T) {
+	for _, s := range specs {
+		if implemented[s.name] == nil {
+			t.Errorf("no implementation for %s", s.name)
+		}
 	}
 }
 

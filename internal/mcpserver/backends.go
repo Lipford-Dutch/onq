@@ -312,26 +312,14 @@ func NewFolderBackend(opts FolderOptions) *FolderBackend {
 		runCtx:      runCtx,
 		stepContext: opts.StepContext,
 	}
-	wopts := wfiles.Options{
-		Dir:     filepath.Join(opts.DataDir, "workflows"),
-		Secrets: b.secrets,
-	}
-	if opts.StepContext != nil {
-		wopts.LinkContext = opts.StepContext
-	} else {
-		wopts.MCPServers = b.mcpServers
-	}
-	b.files = wfiles.New(wopts)
+	b.files = wfiles.New(wfiles.Options{
+		Dir:         filepath.Join(opts.DataDir, "workflows"),
+		Secrets:     opts.LoadSecrets,
+		LinkContext: opts.StepContext,
+	})
 	// No serve runs to say which paths are taken: the folder does.
 	b.files.SetWebhookConflict(b.files.FolderWebhookConflict)
 	return b
-}
-
-func (f *FolderBackend) secrets() (secrets.Store, error) {
-	if f.loadSecrets == nil {
-		return secrets.FromEnv(nil), nil
-	}
-	return f.loadSecrets()
 }
 
 func (f *FolderBackend) mcpServers() (map[string]config.MCPServer, error) {
@@ -398,33 +386,15 @@ func (f *FolderBackend) RunWorkflow(ctx context.Context, slug string, payload an
 	if err != nil {
 		return RunResult{}, err
 	}
-	sec, err := f.secrets()
+	sec, err := f.loadSecrets()
 	if err != nil {
 		return RunResult{}, err
 	}
-	var rctx context.Context
-	if f.stepContext != nil {
-		var closeStep func()
-		rctx, closeStep, err = f.stepContext(f.runCtx, sec)
-		if err != nil {
-			return RunResult{}, err
-		}
-		if closeStep != nil {
-			defer closeStep()
-		}
-	} else {
-		cfg, err := config.Load(f.dataDir)
-		if err != nil {
-			return RunResult{}, err
-		}
-		m := mcp.NewManager(cfg.MCPServers, sec)
-		defer m.Close()
-		rctx, err = notify.With(f.runCtx, cfg, sec)
-		if err != nil {
-			return RunResult{}, err
-		}
-		rctx = mcp.WithManager(rctx, m)
+	rctx, closeStep, err := f.stepContext(f.runCtx, sec)
+	if err != nil {
+		return RunResult{}, err
 	}
+	defer closeStep()
 	wf, errs := workflow.Parse(file.File, []byte(file.Text), sec)
 	errs = workflow.Merge(errs, workflow.Link(rctx, wf, false))
 	if len(errs) > 0 {
@@ -467,7 +437,7 @@ func (f *FolderBackend) DryRun(ctx context.Context, slug string, payload any) (*
 	if !v.OK {
 		return nil, &wfiles.InvalidError{Errors: v.Errors}
 	}
-	sec, err := f.secrets()
+	sec, err := f.loadSecrets()
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +463,7 @@ func (f *FolderBackend) GetRun(id int64) (*store.Run, error) {
 }
 
 func (f *FolderBackend) Redactor() (*secrets.Redactor, error) {
-	sec, err := f.secrets()
+	sec, err := f.loadSecrets()
 	if err != nil {
 		return nil, err
 	}
@@ -531,7 +501,7 @@ func (f *FolderBackend) IdempotencyDB() (*store.DB, func(), error) {
 }
 
 func (f *FolderBackend) SecretNames() ([]string, error) {
-	sec, err := f.secrets()
+	sec, err := f.loadSecrets()
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +522,7 @@ func (f *FolderBackend) ListMCPTools(ctx context.Context, server string) ([]mcp.
 	if _, ok := servers[server]; !ok {
 		return nil, fmt.Errorf("MCP server %q is not in %s", server, config.FileName)
 	}
-	sec, err := f.secrets()
+	sec, err := f.loadSecrets()
 	if err != nil {
 		return nil, err
 	}

@@ -23,7 +23,7 @@ func TestMCPParityToolsResourcesPromptsAndScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretVal := "mcp-secret-val-8822"
-	b := NewFolderBackend(FolderOptions{
+	b := testFolderBackend(FolderOptions{
 		DataDir: data,
 		LoadSecrets: func() (secrets.Store, error) {
 			return secrets.Map{"db_pass": secretVal}, nil
@@ -122,7 +122,7 @@ func TestMCPParityToolsResourcesPromptsAndScopes(t *testing.T) {
 func TestHTTPScopedTokenAndConcurrentBurstNoLockout(t *testing.T) {
 	data := t.TempDir()
 	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
-	b := NewFolderBackend(FolderOptions{DataDir: data})
+	b := testFolderBackend(FolderOptions{DataDir: data})
 	live, err := tokens.OpenLive(filepath.Join(data, tokens.FileName))
 	if err != nil {
 		t.Fatal(err)

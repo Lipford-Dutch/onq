@@ -369,21 +369,13 @@ func newHTTPServer(h http.Handler) *http.Server {
 // /mcp and /healthz, outside the login and form checks, and the web UI at / for everything else.
 func newMux(svc *triggers.Service, version string, ui, mcpHandler http.Handler, apiHandler *api.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
-	if ui != nil {
-		mux.Handle("/", ui)
-	}
+	mux.Handle("/", ui)
 	mux.Handle("/hooks/", svc.Hooks())
-	if apiHandler != nil {
-		mux.Handle("/api/v1/", apiHandler)
-		mux.Handle("GET /metrics", apiHandler.Metrics())
-		mux.HandleFunc("GET /llms.txt", apiHandler.HandleLLMsTxt)
-		mux.HandleFunc("GET /.well-known/onq.json", apiHandler.HandleWellKnown)
-	}
-	if mcpHandler != nil {
-		mux.Handle("/mcp", mcpHandler)
-	} else {
-		mux.HandleFunc("/mcp", http.NotFound)
-	}
+	mux.Handle("/api/v1/", apiHandler)
+	mux.Handle("GET /metrics", apiHandler.Metrics())
+	mux.HandleFunc("GET /llms.txt", apiHandler.HandleLLMsTxt)
+	mux.HandleFunc("GET /.well-known/onq.json", apiHandler.HandleWellKnown)
+	mux.Handle("/mcp", mcpHandler)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		h := svc.Health()
 		status := "ok"

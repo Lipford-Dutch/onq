@@ -72,7 +72,7 @@ func TestSlugValidation(t *testing.T) {
 		if _, err := st.Save(context.Background(), slug, validYAML, ""); !errors.Is(err, ErrInvalidSlug) {
 			t.Errorf("Save(%q) = %v, want ErrInvalidSlug", slug, err)
 		}
-		if err := st.Delete(slug); !errors.Is(err, ErrInvalidSlug) {
+		if _, err := st.DeleteResult(context.Background(), slug); !errors.Is(err, ErrInvalidSlug) {
 			t.Errorf("Delete(%q) = %v, want ErrInvalidSlug", slug, err)
 		}
 	}
@@ -125,7 +125,7 @@ func TestExistingLegacySlugNames(t *testing.T) {
 			t.Fatalf("Save(%q) text = %q", slug, f2.Text)
 		}
 		// Delete works on an existing legacy-named file.
-		if err := st.Delete(slug); err != nil {
+		if _, err := st.DeleteResult(context.Background(), slug); err != nil {
 			t.Fatalf("Delete(%q): %v", slug, err)
 		}
 	}
@@ -209,10 +209,10 @@ func TestCreateReadSaveDelete(t *testing.T) {
 	}
 
 	// Delete removes the file; second Delete returns ErrNotFound.
-	if err := st.Delete("hello"); err != nil {
+	if _, err := st.DeleteResult(context.Background(), "hello"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if err := st.Delete("hello"); !errors.Is(err, ErrNotFound) {
+	if _, err := st.DeleteResult(context.Background(), "hello"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("second Delete = %v, want ErrNotFound", err)
 	}
 	if _, err := st.Read("hello"); !errors.Is(err, ErrNotFound) {
@@ -414,7 +414,7 @@ func TestGitCommitsOnlyWorkflow(t *testing.T) {
 	if _, err := st.Save(ctx, "hello", validYAML2, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeleteContext(ctx, "hello"); err != nil {
+	if _, err := st.DeleteResult(ctx, "hello"); err != nil {
 		t.Fatal(err)
 	}
 	if git("log", "--format=%an") != "keith\nkeith\nkeith" || git("diff", "--cached", "--name-only") != "workflows/other.yaml" || git("ls-tree", "--name-only", "-r", "HEAD") != "" {

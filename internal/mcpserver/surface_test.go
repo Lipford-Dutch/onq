@@ -33,7 +33,7 @@ func newHTTPEnv(t *testing.T, sec secrets.Map) *httpEnv {
 	t.Helper()
 	data := t.TempDir()
 	os.MkdirAll(filepath.Join(data, "workflows"), 0o755)
-	b := NewFolderBackend(FolderOptions{DataDir: data, LoadSecrets: func() (secrets.Store, error) { return sec, nil }})
+	b := testFolderBackend(FolderOptions{DataDir: data, LoadSecrets: func() (secrets.Store, error) { return sec, nil }})
 	live, err := tokens.OpenLive(filepath.Join(data, tokens.FileName))
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestMCPCancelledRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	cs := connectInMemory(t, NewFolderBackend(FolderOptions{DataDir: data}))
+	cs := connectInMemory(t, testFolderBackend(FolderOptions{DataDir: data}))
 	var run map[string]any
 	decodeResult(t, callTool(t, cs, "read_run", map[string]any{"id": id}), &run)
 	if run["status"] != "cancelled" || run["cancelled_by"] != "token:ci" {
@@ -229,7 +229,7 @@ func TestMCPCancelledRun(t *testing.T) {
 // an error, not a prompt with holes in it.
 func TestDebugPromptNeedsRunID(t *testing.T) {
 	data := t.TempDir()
-	cs := connectInMemory(t, NewFolderBackend(FolderOptions{DataDir: data}))
+	cs := connectInMemory(t, testFolderBackend(FolderOptions{DataDir: data}))
 	for _, args := range []map[string]string{nil, {"run_id": ""}, {"run_id": "x"}} {
 		if pr, err := cs.GetPrompt(context.Background(), &sdk.GetPromptParams{Name: "debug_failed_run", Arguments: args}); err == nil {
 			t.Fatalf("debug_failed_run %v: %+v", args, pr.Messages[0].Content)
@@ -246,7 +246,7 @@ func TestDebugPromptNeedsRunID(t *testing.T) {
 func TestStdioRefusesTakenWebhookPath(t *testing.T) {
 	data := t.TempDir()
 	writeWF(t, data, "a", hook("a"))
-	cs := connectInMemory(t, NewFolderBackend(FolderOptions{DataDir: data}))
+	cs := connectInMemory(t, testFolderBackend(FolderOptions{DataDir: data}))
 	taken := strings.Replace(hook("b"), "/hooks/b", "/hooks/a", 1)
 	res := callTool(t, cs, "write_workflow", map[string]any{"slug": "b", "text": taken})
 	if !res.IsError || !strings.Contains(toolText(res), "/hooks/a is already used by a.yaml") {
@@ -271,7 +271,7 @@ func TestFormatResourceIsTheGuide(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(data, "config.yaml"), []byte("docs_url: https://docs.example/onq/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cs := connectInMemory(t, NewFolderBackend(FolderOptions{DataDir: data}))
+	cs := connectInMemory(t, testFolderBackend(FolderOptions{DataDir: data}))
 	rr, err := cs.ReadResource(context.Background(), &sdk.ReadResourceParams{URI: "onq://format"})
 	if err != nil {
 		t.Fatal(err)

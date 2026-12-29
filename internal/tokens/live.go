@@ -44,9 +44,6 @@ func OpenLive(path string) (*Live, error) {
 	return &Live{path: path, set: s, stat: st}, nil
 }
 
-// Path returns the path to tokens.yaml.
-func (l *Live) Path() string { return l.path }
-
 // Current returns the current token set, reloading from disk if changed.
 func (l *Live) Current() *Set {
 	st := statOf(l.path)

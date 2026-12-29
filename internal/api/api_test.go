@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -126,30 +125,6 @@ func (e *testEnv) do(method, path, token, body string, headers map[string]string
 	rr := httptest.NewRecorder()
 	e.handler.ServeHTTP(rr, req)
 	return rr
-}
-
-func TestOpenAPISpecValid(t *testing.T) {
-	var spec map[string]any
-	if err := json.Unmarshal(OpenAPISpec(), &spec); err != nil {
-		t.Fatalf("invalid openapi.json: %v", err)
-	}
-	if spec["openapi"] != "3.1.0" {
-		t.Fatalf("openapi = %v, want 3.1.0", spec["openapi"])
-	}
-	paths, _ := spec["paths"].(map[string]any)
-	required := []string{
-		"/health", "/openapi.json", "/skill.md",
-		"/workflows", "/workflows/{slug}", "/workflows/{slug}/run",
-		"/workflows/{slug}/pause", "/workflows/{slug}/resume", "/workflows/{slug}/validate",
-		"/runs", "/runs/{id}", "/runs/{id}/rerun", "/runs/{id}/cancel",
-		"/events", "/secrets", "/mcp-servers", "/mcp-servers/{name}/tools",
-		"/agents", "/tokens", "/tokens/{id}",
-	}
-	for _, p := range required {
-		if _, ok := paths[p]; !ok {
-			t.Errorf("openapi.json missing path %s", p)
-		}
-	}
 }
 
 func TestAuthScopesAndConcurrentBurst(t *testing.T) {

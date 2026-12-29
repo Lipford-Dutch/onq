@@ -36,7 +36,7 @@ func rerunBackends(t *testing.T, sec secrets.Map, text string) map[string]func()
 		"stdio": func() (Backend, string) {
 			data := t.TempDir()
 			writeWF(t, data, "twostep", text)
-			return NewFolderBackend(FolderOptions{DataDir: data, LoadSecrets: func() (secrets.Store, error) { return sec, nil }}), data
+			return testFolderBackend(FolderOptions{DataDir: data, LoadSecrets: func() (secrets.Store, error) { return sec, nil }}), data
 		},
 		"serve": func() (Backend, string) {
 			data := t.TempDir()

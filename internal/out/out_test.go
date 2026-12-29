@@ -29,8 +29,8 @@ func TestStatusColor(t *testing.T) {
 			if got := p.Status(c.word); got != c.want {
 				t.Errorf("Status(%q) = %q, want %q", c.word, got, c.want)
 			}
-			if has := strings.Contains(p.Status(c.word), "\x1b"); c.word != "weird" && has != p.Color() {
-				t.Errorf("escape present = %v but Color() = %v", has, p.Color())
+			if has := strings.Contains(p.Status(c.word), "\x1b"); c.word != "weird" && has != p.color {
+				t.Errorf("escape present = %v but color = %v", has, p.color)
 			}
 		})
 	}

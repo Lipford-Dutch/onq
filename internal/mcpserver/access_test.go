@@ -81,7 +81,7 @@ func TestAllowListOverHTTP(t *testing.T) {
 	last := add("a")
 	db.Close()
 
-	b := NewFolderBackend(FolderOptions{DataDir: data})
+	b := testFolderBackend(FolderOptions{DataDir: data})
 	live, err := tokens.OpenLive(filepath.Join(data, tokens.FileName))
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestHiddenWorkflowToolsNotFound(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(data, "workflows", "beta.yaml"), []byte(beta), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	b := NewFolderBackend(FolderOptions{DataDir: data})
+	b := testFolderBackend(FolderOptions{DataDir: data})
 	live, err := tokens.OpenLive(filepath.Join(data, tokens.FileName))
 	if err != nil {
 		t.Fatal(err)

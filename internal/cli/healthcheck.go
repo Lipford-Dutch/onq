@@ -35,9 +35,6 @@ func runHealthcheck(c *Context) int {
 	if listen != "" && (strings.TrimSpace(c.URLFlag) != "" || strings.TrimSpace(c.ProfileFlag) != "") {
 		return usage(c, "healthcheck [--listen <addr> | --url <server-url> | --profile <name>]")
 	}
-	if code, bad := c.checkTargetConflict(nil); bad {
-		return code
-	}
 	targetURL := ""
 	if listen == "" {
 		rc, isRemote, code := c.remoteClient()

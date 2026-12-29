@@ -80,9 +80,6 @@ func secretsSet(c *Context, name string) int {
 	value = strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r")
 	if err := secrets.SetInFile(path, name, value); err != nil {
 		fmt.Fprintf(c.Env.Stderr, "onq: secret %s: %v\n", name, err)
-		if !secrets.ValidName(name) {
-			return exit.Usage
-		}
 		return exit.Error
 	}
 	fmt.Fprintf(c.Env.Stdout, "secret %s set in %s\n", name, path)

@@ -215,12 +215,7 @@ func Run(args []string, env Env) int {
 			}
 		}
 	}
-	run, ok := implemented[name]
-	if !ok {
-		c.writeCLIError(0, "NOT_IMPLEMENTED", fmt.Sprintf("%s: not implemented yet", name))
-		return exit.Error
-	}
-	return run(c)
+	return implemented[name](c)
 }
 
 func hasJSONFlag(args []string) bool {
