@@ -32,6 +32,10 @@ Each validates. `command-fails`, `retry-fails`, `secret-echo` and
 - `webhook-agent.yaml`: webhook; an `agent` step with `system`, `input` and
   `json`, then a POST when its answer says so. FORMAT.md example. Its agent
   is in `config/agents.yaml`.
+- `webhook-dedupe.yaml`: webhook with a secret and `dedupe` by a delivery
+  header; POST JSON. FORMAT.md example.
+- `poll-cursor.yaml`: poll with `cursor`, which pages through a feed.
+  FORMAT.md example.
 
 ## config
 

@@ -909,34 +909,10 @@ any trigger, so `max_runs` and the workflow's `overlap` rule apply; they are
 stored with the trigger kind `manual` (runs started via OnQ's MCP server are
 stored with the trigger kind `mcp`).
 
-Who may open it follows one rule:
-
-- **A password is set** (the secret `web_password`): every page asks for it,
-  on any address, loopback included. A tunnel or a proxy on the same machine
-  reaches `127.0.0.1` on behalf of the whole internet, so a loopback address
-  does not mean only this machine.
-- **No password, `serve` on a loopback address** (`127.0.0.1`, `::1`,
-  `localhost`) **and no `trust_proxy`**: no login; only this machine can
-  reach it. A request whose `Host` is not `localhost`, `127.0.0.1` or
-  `[::1]`, or that carries a `Forwarded` or `X-Forwarded-*` header, came
-  through a proxy, a tunnel or a web page's trick, and is refused with 403.
-- **No password and any other address, or `trust_proxy: true`**: `serve`
-  refuses to start and says how to set one.
-
-```text
-onq secrets set web_password      or: export ONQ_SECRET_WEB_PASSWORD=...
-onq serve
-```
-
-The `listening` log line says which applies: `web=password` or
-`web=open-loopback`. With a password, every page asks for it once per
-browser; a login lasts 30 days, until Log out, or until `serve` restarts.
-After 5 wrong passwords from one address, each try waits a second, doubling
-up to 5 minutes. `/hooks/` and `/healthz` stay outside the login in every
-mode: a webhook has its own secret.
-
-OnQ speaks plain HTTP. To take webhooks from the internet, put it behind a
-proxy or a tunnel that gives it HTTPS.
+Who may open it, how to set a login and what a wrong password costs are in
+[The web UI](INSTALL.md#the-web-ui) and [Accounts](INSTALL.md#accounts). To take
+webhooks from the internet, see
+[Put it on the internet](INSTALL.md#put-it-on-the-internet).
 
 ## Errors
 
