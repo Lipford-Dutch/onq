@@ -3,6 +3,31 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
+## 0.6.0 (2026-12-29)
+
+Changed:
+
+- `onq pull` refuses a workflow name that is not a safe file name on Linux,
+  macOS and Windows, such as `con`, `a:b` or one with `..` or a dot at the
+  end, before it contacts the server. Such a name used to be accepted, so a
+  workflow that has one can no longer be pulled.
+- `onq pull` checks the workflow before it writes anything, and refuses
+  malformed YAML or an invalid structure with exit code 4. It used to write
+  the file and exit 0. A secret, agent or MCP server that this machine lacks
+  is a warning, so a workflow that runs on the server can still be edited here.
+
+Security:
+
+- The answer to a run that was waited for, over REST and MCP, gets the same
+  secret checks as reading the run, and MCP answers with an error alone when
+  the secrets cannot be loaded.
+
+Fixed:
+
+- `onq pull` no longer leaves a new workflow file beside an old sync file when
+  one of the two cannot be written. If the old sync file cannot be put back,
+  the error names the folder that holds it.
+
 ## 0.5.0 (2026-12-29)
 
 Changed:
