@@ -226,7 +226,7 @@ code { font-size: 12px; line-height: 16px; }
 }
 .breadcrumb a:hover { color: var(--ink); }
 
-/* Buttons. Re-run is the only primary one. */
+/* Buttons. A page has one primary button. */
 .button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 32px; padding: 0 var(--space-3);
