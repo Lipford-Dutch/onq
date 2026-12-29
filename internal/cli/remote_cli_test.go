@@ -211,15 +211,7 @@ func TestC4ClientRequiresOnQAPI(t *testing.T) {
 	defer badJSONSrv.Close()
 
 	runWithURL := func(url string, args ...string) (int, string, string) {
-		var outBuf, errBuf bytes.Buffer
-		full := append([]string{"--url", url}, args...)
-		code := Run(full, Env{
-			Stdout:  &outBuf,
-			Stderr:  &errBuf,
-			Getenv:  func(string) string { return "" },
-			Version: "test",
-		})
-		return code, outBuf.String(), errBuf.String()
+		return runEnv(t, nil, append([]string{"--url", url}, args...)...)
 	}
 
 	// HTML server: runs --json must fail with exit 1, empty stdout, and message naming URL, text/html, 200.
@@ -292,6 +284,11 @@ func TestC4ClientRequiresOnQAPI(t *testing.T) {
 // over a real data folder with one admin token.
 func startTestAPIServer(t *testing.T, dataDir string, sec secrets.Map, mcpServers map[string]config.MCPServer, agents map[string]config.Agent) (baseURL, adminToken string, cleanup func()) {
 	t.Helper()
+	return startScopedAPIServer(t, dataDir, sec, mcpServers, agents, tokens.CreateOptions{Name: "test-admin", Scopes: []tokens.Scope{tokens.ScopeAdmin}})
+}
+
+func startScopedAPIServer(t *testing.T, dataDir string, sec secrets.Map, mcpServers map[string]config.MCPServer, agents map[string]config.Agent, token tokens.CreateOptions) (string, string, func()) {
+	t.Helper()
 	wfDir := filepath.Join(dataDir, "workflows")
 	if err := os.MkdirAll(wfDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -314,7 +311,7 @@ func startTestAPIServer(t *testing.T, dataDir string, sec secrets.Map, mcpServer
 	}
 	var plain string
 	_, err = tokLive.Update(func(s *tokens.Set) error {
-		_, plain, err = s.Add(tokens.CreateOptions{Name: "test-admin", Scopes: []tokens.Scope{tokens.ScopeAdmin}})
+		_, plain, err = s.Add(token)
 		return err
 	})
 	if err != nil {
@@ -418,35 +415,10 @@ agents:
 	defer stop()
 
 	runLocal := func(args ...string) (int, string, string) {
-		var o, e bytes.Buffer
-		code := Run(append([]string{"--data", dataDir}, args...), Env{
-			Stdout: &o,
-			Stderr: &e,
-			Getenv: func(k string) string {
-				if k == "ONQ_SECRET_DEMO_KEY" {
-					return "secret-val-123"
-				}
-				return ""
-			},
-			Environ: func() []string { return []string{"ONQ_SECRET_DEMO_KEY=secret-val-123"} },
-			Version: "test",
-		})
-		return code, o.String(), e.String()
+		return runEnv(t, map[string]string{"ONQ_SECRET_DEMO_KEY": "secret-val-123"}, append([]string{"--data", dataDir}, args...)...)
 	}
 	runRemote := func(args ...string) (int, string, string) {
-		var o, e bytes.Buffer
-		code := Run(append([]string{"--url", baseURL}, args...), Env{
-			Stdout: &o,
-			Stderr: &e,
-			Getenv: func(k string) string {
-				if k == "ONQ_TOKEN" {
-					return tok
-				}
-				return ""
-			},
-			Version: "test",
-		})
-		return code, o.String(), e.String()
+		return runEnv(t, map[string]string{"ONQ_TOKEN": tok}, append([]string{"--url", baseURL}, args...)...)
 	}
 
 	// First run locally and remotely so runs/show/rerun/logs have data.
@@ -566,19 +538,7 @@ steps:
 	defer stop()
 
 	runRemote := func(url string, args ...string) (int, string, string) {
-		var o, e bytes.Buffer
-		code := Run(append([]string{"--url", url}, args...), Env{
-			Stdout: &o,
-			Stderr: &e,
-			Getenv: func(k string) string {
-				if k == "ONQ_TOKEN" {
-					return tok
-				}
-				return ""
-			},
-			Version: "test",
-		})
-		return code, o.String(), e.String()
+		return runEnv(t, map[string]string{"ONQ_TOKEN": tok}, append([]string{"--url", url}, args...)...)
 	}
 
 	// 1. --no-wait returns at once with exit 0 and prints the run id.
@@ -685,22 +645,7 @@ steps:
 	localAlpha := filepath.Join(localWFDir, "alpha.yaml")
 
 	runRemote := func(args ...string) (int, string, string) {
-		var o, e bytes.Buffer
-		code := Run(append([]string{"--url", baseURL}, args...), Env{
-			Stdout: &o,
-			Stderr: &e,
-			Getenv: func(k string) string {
-				switch k {
-				case "ONQ_TOKEN":
-					return tok
-				case "ONQ_DATA":
-					return localData
-				}
-				return ""
-			},
-			Version: "test",
-		})
-		return code, o.String(), e.String()
+		return runEnv(t, map[string]string{"ONQ_TOKEN": tok, "ONQ_DATA": localData}, append([]string{"--url", baseURL}, args...)...)
 	}
 
 	// 1. Initial pull into a local data folder's workflows/ dir.
@@ -820,26 +765,15 @@ func TestC6LogsNewestAndFollowReconnect(t *testing.T) {
 
 	checkNewest := func(name string, args ...string) {
 		t.Helper()
-		var o, e bytes.Buffer
-		code := Run(args, Env{
-			Stdout: &o,
-			Stderr: &e,
-			Getenv: func(k string) string {
-				if k == "ONQ_TOKEN" {
-					return tok
-				}
-				return ""
-			},
-			Version: "test",
-		})
+		code, o, e := runEnv(t, map[string]string{"ONQ_TOKEN": tok}, args...)
 		if code != exit.OK {
-			t.Fatalf("%s: exit %d, stderr=%q", name, code, e.String())
+			t.Fatalf("%s: exit %d, stderr=%q", name, code, e)
 		}
 		var parsed struct {
 			Events []store.Event `json:"events"`
 		}
-		if err := json.Unmarshal(o.Bytes(), &parsed); err != nil {
-			t.Fatalf("%s: bad json %q: %v", name, o.String(), err)
+		if err := json.Unmarshal([]byte(o), &parsed); err != nil {
+			t.Fatalf("%s: bad json %q: %v", name, o, err)
 		}
 		if len(parsed.Events) != 10 {
 			t.Fatalf("%s: got %d events, want 10", name, len(parsed.Events))
@@ -847,8 +781,8 @@ func TestC6LogsNewestAndFollowReconnect(t *testing.T) {
 		if parsed.Events[0].Seq != 66 || parsed.Events[9].Seq != 75 {
 			t.Errorf("%s: got seq range %d..%d, want 66..75 (newest 10 ascending)", name, parsed.Events[0].Seq, parsed.Events[9].Seq)
 		}
-		if !strings.Contains(strings.ToLower(e.String()), "older") {
-			t.Errorf("%s: stderr %q missing closing hint about older events", name, e.String())
+		if !strings.Contains(strings.ToLower(e), "older") {
+			t.Errorf("%s: stderr %q missing closing hint about older events", name, e)
 		}
 	}
 
@@ -944,14 +878,12 @@ func TestC6LogsNewestAndFollowReconnect(t *testing.T) {
 	}
 }
 
-// TestC7HelpExpiresDefaultProfile verifies C7:
+// TestC7HelpExpires verifies C7:
 //   - onq <command> --help and -h exit 0 for every command in specs.
 //   - local-only and indifferent commands do not list remote flags in their help.
 //   - help never prints (default "...") taken from the caller's environment/flags.
 //   - tokens create --expires <past> is refused.
-//   - default_profile is used when no --profile, --url, or ONQ_URL is given,
-//     and an unknown --profile returns an error naming the config file.
-func TestC7HelpExpiresDefaultProfile(t *testing.T) {
+func TestC7HelpExpires(t *testing.T) {
 	// 1. Every command --help and -h exits 0, hides remote flags if local-only/indifferent,
 	// and leaks no caller env values into (default "...").
 	env := map[string]string{
@@ -1019,70 +951,6 @@ func TestC7HelpExpiresDefaultProfile(t *testing.T) {
 		}
 	}
 
-	// 3. default_profile is used when no --profile, --url, or ONQ_URL is given;
-	// unknown --profile names the profile file.
-	srvDir := t.TempDir()
-	wfDir := filepath.Join(srvDir, "workflows")
-	if err := os.MkdirAll(wfDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	wfYAML := "name: Default Prof\non:\n  webhook:\n    path: /hooks/dp\nsteps:\n  - name: s\n    command:\n      argv: [echo, ok]\n"
-	if err := os.WriteFile(filepath.Join(wfDir, "dp.yaml"), []byte(wfYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	baseURL, tok, stop := startTestAPIServer(t, srvDir, secrets.Map{}, nil, nil)
-	defer stop()
-
-	cfgHome := t.TempDir()
-	profDir := filepath.Join(cfgHome, "onq")
-	if err := os.MkdirAll(profDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	profFile := filepath.Join(profDir, "config.yaml")
-	profYAML := "default_profile: main\nprofiles:\n  main:\n    url: " + baseURL + "\n    token_env: DP_TOK\n"
-	if err := os.WriteFile(profFile, []byte(profYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var o, e bytes.Buffer
-	code := Run([]string{"list", "--json"}, Env{
-		Stdout: &o,
-		Stderr: &e,
-		Getenv: func(k string) string {
-			switch k {
-			case "XDG_CONFIG_HOME":
-				return cfgHome
-			case "DP_TOK":
-				return tok
-			}
-			return ""
-		},
-		Version: "test",
-	})
-	if code != exit.OK || !strings.Contains(o.String(), `"dp"`) {
-		t.Errorf("default_profile list: code=%d stdout=%q stderr=%q", code, o.String(), e.String())
-	}
-
-	// Unknown --profile returns an error naming the profile config file.
-	o.Reset()
-	e.Reset()
-	code = Run([]string{"--profile", "missing", "list"}, Env{
-		Stdout: &o,
-		Stderr: &e,
-		Getenv: func(k string) string {
-			if k == "XDG_CONFIG_HOME" {
-				return cfgHome
-			}
-			return ""
-		},
-		Version: "test",
-	})
-	if code == exit.OK {
-		t.Errorf("unknown --profile succeeded")
-	}
-	if !strings.Contains(e.String(), profFile) {
-		t.Errorf("unknown --profile stderr %q does not name config file %q", e.String(), profFile)
-	}
 }
 
 // TestRemoteDocCommands runs every `onq ...` command line shown in docs/REMOTE.md
@@ -1208,19 +1076,10 @@ func TestR1CancelledRunRemoteAndLocal(t *testing.T) {
 	defer stop()
 
 	runLocal := func(args ...string) (int, string, string) {
-		var o, e bytes.Buffer
-		code := Run(append([]string{"--data", dataDir}, args...), Env{Stdout: &o, Stderr: &e, Getenv: func(string) string { return "" }, Version: "test"})
-		return code, o.String(), e.String()
+		return runEnv(t, nil, append([]string{"--data", dataDir}, args...)...)
 	}
 	runRemote := func(args ...string) (int, string, string) {
-		var o, e bytes.Buffer
-		code := Run(append([]string{"--url", baseURL}, args...), Env{Stdout: &o, Stderr: &e, Getenv: func(k string) string {
-			if k == "ONQ_TOKEN" {
-				return tok
-			}
-			return ""
-		}, Version: "test"})
-		return code, o.String(), e.String()
+		return runEnv(t, map[string]string{"ONQ_TOKEN": tok}, append([]string{"--url", baseURL}, args...)...)
 	}
 
 	// show --json keys match including cancelled_by
@@ -1296,16 +1155,6 @@ func TestR1TargetPrecedenceAndDefaultProfile(t *testing.T) {
 	profYAML := "default_profile: prod\nprofiles:\n  prod:\n    url: " + baseURL + "\n    token_env: P_TOK\n"
 	os.WriteFile(filepath.Join(cfgHome, "onq", "config.yaml"), []byte(profYAML), 0o600)
 
-	runWith := func(env map[string]string, args ...string) (int, string, string) {
-		var o, e bytes.Buffer
-		code := Run(args, Env{
-			Stdout: &o, Stderr: &e,
-			Getenv:  func(k string) string { return env[k] },
-			Version: "test",
-		})
-		return code, o.String(), e.String()
-	}
-
 	baseEnv := map[string]string{"XDG_CONFIG_HOME": cfgHome, "P_TOK": tok}
 
 	// 1. --data with --url or --profile -> exit 2.
@@ -1314,31 +1163,35 @@ func TestR1TargetPrecedenceAndDefaultProfile(t *testing.T) {
 		{"--data", localDir, "--profile", "prod", "list"},
 		{"list", "--data", localDir, "--url", baseURL},
 	} {
-		code, _, stderr := runWith(baseEnv, args...)
+		code, _, stderr := runEnv(t, baseEnv, args...)
 		if code != exit.Usage || !strings.Contains(stderr, "--data") {
 			t.Errorf("%v: exit %d stderr=%q, want exit 2 mentioning --data", args, code, stderr)
 		}
 	}
 
 	// 2. default_profile alone: remote-capable command goes remote.
-	code, outStr, errStr := runWith(baseEnv, "list", "--json")
+	code, outStr, errStr := runEnv(t, baseEnv, "list", "--json")
 	if code != exit.OK || !strings.Contains(outStr, `"remote-only"`) {
 		t.Errorf("default_profile list: code=%d out=%q err=%q", code, outStr, errStr)
 	}
 
+	if code, _, stderr := runEnv(t, baseEnv, "--profile", "missing", "list"); code == exit.OK || !strings.Contains(stderr, filepath.Join(cfgHome, "onq", "config.yaml")) {
+		t.Errorf("unknown profile: exit %d, stderr=%q", code, stderr)
+	}
+
 	// 3. default_profile + --data: local wins for list and run!
-	code, outStr, errStr = runWith(baseEnv, "--data", localDir, "list", "--json")
+	code, outStr, errStr = runEnv(t, baseEnv, "--data", localDir, "list", "--json")
 	if code != exit.OK || !strings.Contains(outStr, `"local-only"`) || strings.Contains(outStr, `"remote-only"`) {
 		t.Errorf("--data vs default_profile list: code=%d out=%q err=%q", code, outStr, errStr)
 	}
-	code, outStr, errStr = runWith(baseEnv, "--data", localDir, "run", "local-only", "--json")
+	code, outStr, errStr = runEnv(t, baseEnv, "--data", localDir, "run", "local-only", "--json")
 	if code != exit.OK || !strings.Contains(outStr, `"local-only"`) {
 		t.Errorf("--data vs default_profile run: code=%d out=%q err=%q", code, outStr, errStr)
 	}
 
 	// 4. default_profile + ONQ_DATA: local wins for list.
 	envWithData := map[string]string{"XDG_CONFIG_HOME": cfgHome, "P_TOK": tok, "ONQ_DATA": localDir}
-	code, outStr, errStr = runWith(envWithData, "list", "--json")
+	code, outStr, errStr = runEnv(t, envWithData, "list", "--json")
 	if code != exit.OK || !strings.Contains(outStr, `"local-only"`) {
 		t.Errorf("ONQ_DATA vs default_profile list: code=%d out=%q err=%q", code, outStr, errStr)
 	}
@@ -1397,17 +1250,17 @@ func TestR1TargetPrecedenceAndDefaultProfile(t *testing.T) {
 
 	// 6. ONQ_URL + --data: local wins (even for local-only commands!).
 	envWithURL := map[string]string{"ONQ_URL": baseURL, "ONQ_TOKEN": tok}
-	code, outStr, errStr = runWith(envWithURL, "--data", localDir, "list", "--json")
+	code, outStr, errStr = runEnv(t, envWithURL, "--data", localDir, "list", "--json")
 	if code != exit.OK || !strings.Contains(outStr, `"local-only"`) {
 		t.Errorf("--data vs ONQ_URL list: code=%d out=%q err=%q", code, outStr, errStr)
 	}
-	code, _, errStr = runWith(envWithURL, "--data", localDir, "users", "list")
+	code, _, errStr = runEnv(t, envWithURL, "--data", localDir, "users", "list")
 	if code != exit.OK {
 		t.Errorf("--data vs ONQ_URL users list: code=%d err=%q, want 0", code, errStr)
 	}
 
 	// 7. ONQ_URL without --data: local-only refuses and mentions --data <dir> and unset ONQ_URL.
-	code, _, errStr = runWith(envWithURL, "users", "list")
+	code, _, errStr = runEnv(t, envWithURL, "users", "list")
 	if code != exit.Usage || !strings.Contains(errStr, "--data") || !strings.Contains(errStr, "unset ONQ_URL") {
 		t.Errorf("ONQ_URL users list: code=%d err=%q", code, errStr)
 	}
@@ -1426,18 +1279,7 @@ func TestR1PushPulledUnderOtherName(t *testing.T) {
 	defer stop()
 
 	runRemote := func(args ...string) (int, string, string) {
-		var o, e bytes.Buffer
-		code := Run(append([]string{"--url", baseURL}, args...), Env{
-			Stdout: &o, Stderr: &e,
-			Getenv: func(k string) string {
-				if k == "ONQ_TOKEN" {
-					return tok
-				}
-				return ""
-			},
-			Version: "test",
-		})
-		return code, o.String(), e.String()
+		return runEnv(t, map[string]string{"ONQ_TOKEN": tok}, append([]string{"--url", baseURL}, args...)...)
 	}
 
 	renamed := filepath.Join(t.TempDir(), "h.yaml")
@@ -1748,68 +1590,40 @@ func (w *chanWriter) Write(p []byte) (int, error) {
 // --json does not buffer stderr; `serve --json` writes its listening line
 // immediately while still running.
 func TestR2ServeJSONStreamsStderrImmediately(t *testing.T) {
-	dataDir := t.TempDir()
-	os.MkdirAll(filepath.Join(dataDir, "workflows"), 0o755)
-
-	cw := &chanWriter{ch: make(chan string, 16)}
-	sigs := make(chan os.Signal, 1)
-	done := make(chan int, 1)
-	go func() {
-		c := &Context{
-			Args:     []string{"--listen", "127.0.0.1:0"},
-			DataFlag: dataDir,
-			JSON:     true,
-			Env: Env{
-				Stdout:  &bytes.Buffer{},
-				Stderr:  cw,
-				Getenv:  func(string) string { return "" },
-				Version: "test",
-			},
-		}
-		done <- c.serve(sigs)
-	}()
-
-	// Also verify through Run() with --json and --stop-on-stdin-eof.
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cw2 := &chanWriter{ch: make(chan string, 16)}
-	done2 := make(chan int, 1)
-	dataDir2 := t.TempDir()
-	os.MkdirAll(filepath.Join(dataDir2, "workflows"), 0o755)
+	cw := &chanWriter{ch: make(chan string, 16)}
+	done := make(chan int, 1)
+	dataDir := t.TempDir()
+	os.MkdirAll(filepath.Join(dataDir, "workflows"), 0o755)
 	go func() {
-		done2 <- Run([]string{"--data", dataDir2, "--json", "serve", "--listen", "127.0.0.1:0", "--stop-on-stdin-eof"}, Env{
+		done <- Run([]string{"--data", dataDir, "--json", "serve", "--listen", "127.0.0.1:0", "--stop-on-stdin-eof"}, Env{
 			Stdin:   pr,
 			Stdout:  &bytes.Buffer{},
-			Stderr:  cw2,
+			Stderr:  cw,
 			Getenv:  func(string) string { return "" },
 			Version: "test",
 		})
 	}()
 
+	defer pr.Close()
+	defer func() {
+		pw.Close()
+		<-done
+	}()
 	deadline := time.After(2 * time.Second)
-	got1, got2 := false, false
-	for !got1 || !got2 {
+	for {
 		select {
 		case s := <-cw.ch:
 			if strings.Contains(s, "event=listening") {
-				got1 = true
-			}
-		case s := <-cw2.ch:
-			if strings.Contains(s, "event=listening") {
-				got2 = true
+				return
 			}
 		case <-deadline:
-			sigs <- os.Interrupt
-			pw.Close()
-			t.Fatalf("timed out waiting for unbuffered event=listening on stderr (direct=%v viaRun=%v)", got1, got2)
+			t.Fatal("timed out waiting for unbuffered event=listening on stderr")
 		}
 	}
-	sigs <- os.Interrupt
-	pw.Close()
-	<-done
-	<-done2
 }
 
 // TestR2RemoteLogsTailAndPageCap verifies Round 2 Finding #3:
@@ -1907,18 +1721,7 @@ func TestR2PushCreateUpdateAndSidecar(t *testing.T) {
 	defer stop()
 
 	runRemote := func(args ...string) (int, string, string) {
-		var o, e bytes.Buffer
-		code := Run(append([]string{"--url", baseURL}, args...), Env{
-			Stdout: &o, Stderr: &e,
-			Getenv: func(k string) string {
-				if k == "ONQ_TOKEN" {
-					return tok
-				}
-				return ""
-			},
-			Version: "test",
-		})
-		return code, o.String(), e.String()
+		return runEnv(t, map[string]string{"ONQ_TOKEN": tok}, append([]string{"--url", baseURL}, args...)...)
 	}
 
 	localFile := filepath.Join(t.TempDir(), "orig.yaml")

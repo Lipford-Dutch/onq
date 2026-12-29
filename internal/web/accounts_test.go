@@ -334,21 +334,8 @@ func TestFiredByShown(t *testing.T) {
 	runs[0].FiredBy = "keith"
 	srv := fakeSite(t, secrets.Map{}, runs, nil)
 	for _, p := range []string{"/runs", "/runs/1"} {
-		resp, err := http.Get(srv.URL + p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b := new(strings.Builder)
-		buf := make([]byte, 1<<16)
-		for {
-			n, err := resp.Body.Read(buf)
-			b.Write(buf[:n])
-			if err != nil {
-				break
-			}
-		}
-		resp.Body.Close()
-		if !strings.Contains(plain(b.String()), "manual, by keith") {
+		_, body := fetch(t, srv.URL+p)
+		if !strings.Contains(plain(body), "manual, by keith") {
 			t.Errorf("%s does not say who fired run 1", p)
 		}
 	}

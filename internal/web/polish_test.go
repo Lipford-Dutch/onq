@@ -94,7 +94,7 @@ on_failure:
 	// Now is t0 + 4s (from fakeSite), so running step started at t0+1s has elapsed 3.00s.
 	srv := fakeSite(t, secrets.Map{}, runs, files)
 
-	// U2, U3, U15, ended time, PR #81 redacted header on /runs/1
+	// Check the end time and redacted header on /runs/1.
 	_, body := fetch(t, srv.URL+"/runs/1")
 	for _, want := range []string{
 		`id="step-verify"`,
@@ -120,7 +120,7 @@ on_failure:
 		t.Errorf("/runs/1: expected not-reached step verify before on_failure step page")
 	}
 
-	// U4: running step shows elapsed time (3.00s), not 0.00s
+	// A running step shows elapsed time (3.00s), not 0.00s
 	_, body2 := fetch(t, srv.URL+"/runs/2")
 	if !strings.Contains(body2, "3.00s") {
 		t.Errorf("/runs/2 running step should show elapsed 3.00s")
@@ -142,7 +142,7 @@ on_failure:
 		}
 	}
 
-	// U15: small chain on /runs shows not-reached markers for backup run 1
+	// The small chain on /runs shows not-reached markers for backup run 1
 	_, runsBody := fetch(t, srv.URL+"/runs")
 	if !strings.Contains(runsBody, `aria-label="verify: not reached"`) {
 		t.Errorf("/runs small chain missing not-reached marker for verify")
@@ -332,7 +332,7 @@ func TestRunsFilterLabelsAndNewerPaging(t *testing.T) {
 	}
 }
 
-func TestSettingsConfigAndSecretsU10U13(t *testing.T) {
+func TestSettingsConfigAndSecrets(t *testing.T) {
 	dir := t.TempDir()
 	secretPath := dir + "/secrets"
 	sf, err := secrets.OpenFile(secretPath)
@@ -427,7 +427,7 @@ func TestSettingsConfigAndSecretsU10U13(t *testing.T) {
 	}
 }
 
-func TestEditorGutterNamesAndSampleU14(t *testing.T) {
+func TestEditorGutterNamesAndSample(t *testing.T) {
 	s := newSite(t, secrets.Map{"api_key": "super-secret-value-9999"}, nil)
 	_, body := fetch(t, s.URL+"/new")
 	for _, want := range []string{
