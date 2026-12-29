@@ -64,7 +64,7 @@ func TestAPIRunsSearchDateRangeAndCursor(t *testing.T) {
 		t.Fatalf("q=%%: got %d: %s", w.Code, w.Body.String())
 	}
 	var resp struct {
-		Runs       []runSummary `json:"runs"`
+		Runs       []RunSummary `json:"runs"`
 		NextCursor string       `json:"next_cursor"`
 		HasMore    bool         `json:"has_more"`
 	}
@@ -81,7 +81,7 @@ func TestAPIRunsSearchDateRangeAndCursor(t *testing.T) {
 		t.Fatalf("page 1: got %d: %s", w.Code, w.Body.String())
 	}
 	resp = struct {
-		Runs       []runSummary `json:"runs"`
+		Runs       []RunSummary `json:"runs"`
 		NextCursor string       `json:"next_cursor"`
 		HasMore    bool         `json:"has_more"`
 	}{}
@@ -98,7 +98,7 @@ func TestAPIRunsSearchDateRangeAndCursor(t *testing.T) {
 		t.Fatalf("page 2: got %d: %s", w.Code, w.Body.String())
 	}
 	resp = struct {
-		Runs       []runSummary `json:"runs"`
+		Runs       []RunSummary `json:"runs"`
 		NextCursor string       `json:"next_cursor"`
 		HasMore    bool         `json:"has_more"`
 	}{}

@@ -21,7 +21,6 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
-	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -72,44 +71,8 @@ type RunResult struct {
 	Run       *RunDetail `json:"run,omitempty"`
 }
 
-// RunSummary matches `onq runs --json`.
-type RunSummary struct {
-	ID           int64   `json:"id"`
-	Workflow     string  `json:"workflow"`
-	WorkflowHash string  `json:"workflow_hash,omitempty"`
-	Trigger      string  `json:"trigger"`
-	Status       string  `json:"status"`
-	Started      string  `json:"started"`
-	Finished     *string `json:"finished"`
-	DurationMS   *int64  `json:"duration_ms"`
-	Error        string  `json:"error"`
-	RerunOf      *int64  `json:"rerun_of"`
-	FiredBy      string  `json:"fired_by,omitempty"`
-}
-
-// AttemptSummary matches one step attempt in `onq show --json`.
-type AttemptSummary struct {
-	Name       string `json:"name"`
-	Kind       string `json:"kind"`
-	Status     string `json:"status"`
-	Attempt    int    `json:"attempt"`
-	Attempts   int    `json:"attempts"`
-	Stopped    bool   `json:"stopped"`
-	Started    string `json:"started"`
-	DurationMS int64  `json:"duration_ms"`
-	Input      any    `json:"input,omitempty"`
-	Output     any    `json:"output,omitempty"`
-	Error      string `json:"error"`
-}
-
-// RunDetail matches `onq show --json`.
-type RunDetail struct {
-	RunSummary
-	WorkflowYAML string           `json:"workflow_yaml,omitempty"`
-	CancelledBy  any              `json:"cancelled_by,omitempty"` // a cancelled run only: who, or null when nobody is known
-	Payload      any              `json:"payload,omitempty"`
-	Steps        []AttemptSummary `json:"steps"`
-}
+type RunDetail = api.RunDetail
+type RunSummary = api.RunSummary
 
 // Tool input and output types.
 
@@ -456,7 +419,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if err := checkAccess(ctx, tokens.ScopeRead, in.Workflow); err != nil {
 			return nil, listRunsOutput{}, err
 		}
-		if in.Status != "" && !validStatus(in.Status) {
+		if in.Status != "" && !api.ValidRunStatus(in.Status) {
 			return nil, listRunsOutput{}, codedError("INVALID_ARGUMENT", fmt.Sprintf("unknown status %q; use queued, running, ok, failed, skipped or cancelled", in.Status))
 		}
 		before := in.Before
@@ -496,7 +459,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 				hasMore = true
 				break
 			}
-			list = append(list, summarizeRun(r, red))
+			list = append(list, api.FormatRunSummary(r, red))
 		}
 		nextCursor := ""
 		if hasMore && len(list) > 0 {
@@ -531,7 +494,7 @@ func NewServer(b Backend, version string) *sdk.Server {
 		if in.IncludeIO != nil {
 			includeIO = *in.IncludeIO
 		}
-		return nil, detailRun(run, red, includeIO), nil
+		return nil, api.FormatRunDetail(run, red, includeIO), nil
 	})
 
 	sdk.AddTool(s, &sdk.Tool{
@@ -880,7 +843,7 @@ func registerResources(s *sdk.Server, b Backend, version string) {
 		if err != nil {
 			return nil, err
 		}
-		raw, _ := json.MarshalIndent(detailRun(run, red, true), "", "  ")
+		raw, _ := json.MarshalIndent(api.FormatRunDetail(run, red, true), "", "  ")
 		return &sdk.ReadResourceResult{
 			Contents: []*sdk.ResourceContents{{URI: req.Params.URI, MIMEType: "application/json", Text: string(raw)}},
 		}, nil
@@ -1061,7 +1024,7 @@ func waitResult(ctx context.Context, b Backend, res RunResult, wait bool, waitMS
 		res.Status = run.Status
 		res.Error = red.String(run.Error)
 		if completed {
-			d := detailRun(run, red, true)
+			d := api.FormatRunDetail(run, red, true)
 			res.Run = &d
 		}
 	}
@@ -1077,93 +1040,6 @@ func decodePayload(v any) (any, error) {
 		return nil, err
 	}
 	return steps.DecodeJSON(bytes.NewReader(b))
-}
-
-func validStatus(s string) bool {
-	switch s {
-	case out.Queued, out.Running, out.OK, out.Failed, out.Skipped, out.Cancelled:
-		return true
-	}
-	return false
-}
-
-func utcTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-
-func summarizeRun(r store.Run, red *secrets.Redactor) RunSummary {
-	errText := r.Error
-	if red != nil {
-		errText = red.String(errText)
-	}
-	s := RunSummary{
-		ID:           r.ID,
-		Workflow:     r.Workflow,
-		WorkflowHash: r.WorkflowHash,
-		Trigger:      r.Trigger,
-		Status:       r.Status,
-		Started:      utcTime(r.Started),
-		Error:        errText,
-		FiredBy:      r.FiredBy,
-	}
-	if !r.Finished.IsZero() {
-		f, ms := utcTime(r.Finished), r.Finished.Sub(r.Started).Milliseconds()
-		s.Finished, s.DurationMS = &f, &ms
-	}
-	if r.RerunOf != 0 {
-		s.RerunOf = &r.RerunOf
-	}
-	return s
-}
-
-func detailRun(run *store.Run, red *secrets.Redactor, includeIO bool) RunDetail {
-	wfYAML := run.WorkflowYAML
-	if red != nil && wfYAML != "" {
-		wfYAML = red.String(wfYAML)
-	}
-	d := RunDetail{
-		RunSummary:   summarizeRun(*run, red),
-		WorkflowYAML: wfYAML,
-		Steps:        make([]AttemptSummary, 0, len(run.Steps)),
-	}
-	if run.Status == out.Cancelled {
-		d.CancelledBy = json.RawMessage("null")
-		if run.CancelledBy != "" {
-			d.CancelledBy = run.CancelledBy
-		}
-	}
-	if includeIO {
-		payload := run.Payload
-		if red != nil {
-			payload = red.Value(payload)
-		}
-		d.Payload = payload
-	}
-	for _, a := range run.Steps {
-		errText := a.Error
-		if red != nil {
-			errText = red.String(errText)
-		}
-		as := AttemptSummary{
-			Name:       a.Name,
-			Kind:       a.Kind,
-			Status:     a.Status,
-			Attempt:    a.Attempt,
-			Attempts:   a.Attempts,
-			Stopped:    a.Stopped,
-			Started:    utcTime(a.Started),
-			DurationMS: a.Duration.Milliseconds(),
-			Error:      errText,
-		}
-		if includeIO {
-			inVal, outVal := a.Input, a.Output
-			if red != nil {
-				inVal = red.Value(inVal)
-				outVal = red.Value(outVal)
-			}
-			as.Input, as.Output = inVal, outVal
-		}
-		d.Steps = append(d.Steps, as)
-	}
-	return d
 }
 
 func friendlyFileError(slug string, err error) error {

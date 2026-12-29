@@ -328,6 +328,18 @@ func (h *Handler) setWorkflowEnabled(w http.ResponseWriter, r *http.Request, p t
 	writeJSON(w, http.StatusOK, answer)
 }
 
+func (h *Handler) loadedWorkflow(w http.ResponseWriter, slug string) *workflow.Workflow {
+	l, ok := h.opts.Service.Lookup(slug)
+	if !ok {
+		writeWorkflowNotFound(w, slug)
+		return nil
+	}
+	if l.Workflow == nil {
+		writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Workflow is invalid", strings.Join(l.Invalid, "\n"), l.Invalid)
+	}
+	return l.Workflow
+}
+
 func (h *Handler) handleDryRunWorkflow(w http.ResponseWriter, r *http.Request, p tokens.Principal) {
 	slug := r.PathValue("slug")
 	if !p.AllowsWorkflow(slug) {
@@ -347,19 +359,8 @@ func (h *Handler) handleDryRunWorkflow(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
-	var target *workflow.Workflow
-	for _, l := range h.opts.Service.Loaded() {
-		if workflow.Slug(l.File) == slug {
-			if l.Workflow == nil {
-				writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Workflow is invalid", strings.Join(l.Invalid, "\n"), l.Invalid)
-				return
-			}
-			target = l.Workflow
-			break
-		}
-	}
+	target := h.loadedWorkflow(w, slug)
 	if target == nil {
-		writeWorkflowNotFound(w, slug)
 		return
 	}
 
@@ -399,19 +400,8 @@ func (h *Handler) handleRunWorkflow(w http.ResponseWriter, r *http.Request, p to
 	}
 	defer claim.Release()
 
-	var target *workflow.Workflow
-	for _, l := range h.opts.Service.Loaded() {
-		if workflow.Slug(l.File) == slug {
-			if l.Workflow == nil {
-				writeProblem(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Workflow is invalid", strings.Join(l.Invalid, "\n"), l.Invalid)
-				return
-			}
-			target = l.Workflow
-			break
-		}
-	}
+	target := h.loadedWorkflow(w, slug)
 	if target == nil {
-		writeWorkflowNotFound(w, slug)
 		return
 	}
 

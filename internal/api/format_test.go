@@ -171,7 +171,7 @@ func TestFormatGuideMatchesValidator(t *testing.T) {
 
 	sameSet(t, "run statuses", g.Statuses, []string{out.Queued, out.Running, out.OK, out.Failed, out.Skipped, out.Cancelled})
 	for _, s := range g.Statuses {
-		if !validRunStatus(s) {
+		if !ValidRunStatus(s) {
 			t.Errorf("status %q is not one the API filters by", s)
 		}
 	}

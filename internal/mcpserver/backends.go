@@ -9,14 +9,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/engine"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/notify"
-	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
@@ -113,24 +111,22 @@ func (s *ServedBackend) RunWorkflow(ctx context.Context, slug string, payload an
 	if err := wfiles.SafeSlug(slug); err != nil {
 		return RunResult{}, err
 	}
-	for _, l := range s.service.Loaded() {
-		if workflow.Slug(l.File) != slug {
-			continue
-		}
-		if l.Workflow == nil {
-			return RunResult{}, errors.New(strings.Join(l.Invalid, "\n"))
-		}
-		meta, err := rerun.meta(secrets.WithStore(ctx, s.service.Secrets()), l.Workflow, payload)
-		if err != nil {
-			return RunResult{}, err
-		}
-		f, err := s.service.Runner().FireMeta(l.Workflow, meta, payload)
-		if err != nil {
-			return RunResult{}, err
-		}
-		return rerun.result(RunResult{RunID: f.ID, Workflow: slug, Status: f.Status}), nil
+	l, ok := s.service.Lookup(slug)
+	if !ok {
+		return RunResult{}, fmt.Errorf("no workflow %q: %w", slug, wfiles.ErrNotFound)
 	}
-	return RunResult{}, fmt.Errorf("no workflow %q: %w", slug, wfiles.ErrNotFound)
+	if l.Workflow == nil {
+		return RunResult{}, errors.New(strings.Join(l.Invalid, "\n"))
+	}
+	meta, err := rerun.meta(secrets.WithStore(ctx, s.service.Secrets()), l.Workflow, payload)
+	if err != nil {
+		return RunResult{}, err
+	}
+	f, err := s.service.Runner().FireMeta(l.Workflow, meta, payload)
+	if err != nil {
+		return RunResult{}, err
+	}
+	return rerun.result(RunResult{RunID: f.ID, Workflow: slug, Status: f.Status}), nil
 }
 
 // Rerun is a rerun of Old: by default from the step that failed or was
@@ -172,17 +168,15 @@ func (s *ServedBackend) DryRun(ctx context.Context, slug string, payload any) (*
 	if err := wfiles.SafeSlug(slug); err != nil {
 		return nil, err
 	}
-	for _, l := range s.service.Loaded() {
-		if workflow.Slug(l.File) != slug {
-			continue
-		}
-		if l.Workflow == nil {
-			return nil, &wfiles.InvalidError{Errors: invalidErrors(l.File, l.Invalid)}
-		}
-		sec := s.service.Secrets()
-		return engine.DryRun(ctx, l.Workflow, payload, engine.DryRunOptions{Secrets: sec, Redactor: secrets.NewRedactor(sec)}), nil
+	l, ok := s.service.Lookup(slug)
+	if !ok {
+		return nil, fmt.Errorf("no workflow %q: %w", slug, wfiles.ErrNotFound)
 	}
-	return nil, fmt.Errorf("no workflow %q: %w", slug, wfiles.ErrNotFound)
+	if l.Workflow == nil {
+		return nil, &wfiles.InvalidError{Errors: invalidErrors(l.File, l.Invalid)}
+	}
+	sec := s.service.Secrets()
+	return engine.DryRun(ctx, l.Workflow, payload, engine.DryRunOptions{Secrets: sec, Redactor: secrets.NewRedactor(sec)}), nil
 }
 
 // invalidErrors turns serve's messages for an invalid file into errors.
@@ -208,7 +202,7 @@ func (s *ServedBackend) CancelRun(id int64, by string) (bool, error) {
 }
 
 func (s *ServedBackend) WaitRun(ctx context.Context, runID int64, timeoutMS int) (*store.Run, bool) {
-	return waitForRunDB(ctx, s.db, runID, timeoutMS)
+	return api.WaitForRun(ctx, s.db, nil, runID, timeoutMS)
 }
 
 func (s *ServedBackend) IdempotencyDB() (*store.DB, func(), error) {
@@ -494,7 +488,7 @@ func (f *FolderBackend) WaitRun(ctx context.Context, runID int64, timeoutMS int)
 		return nil, false
 	}
 	defer db.Close()
-	return waitForRunDB(ctx, db, runID, timeoutMS)
+	return api.WaitForRun(ctx, db, nil, runID, timeoutMS)
 }
 
 func (f *FolderBackend) IdempotencyDB() (*store.DB, func(), error) {
@@ -558,32 +552,4 @@ func (f *FolderBackend) Health(version string) HealthInfo {
 		}
 	}
 	return h
-}
-
-func waitForRunDB(ctx context.Context, db *store.DB, runID int64, timeoutMS int) (*store.Run, bool) {
-	timeout := 30 * time.Second
-	if timeoutMS > 0 {
-		timeout = min(time.Duration(timeoutMS)*time.Millisecond, 5*time.Minute)
-	}
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ch, unsub := db.SubscribeEvents()
-	defer unsub()
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		run, err := db.Get(runID)
-		if err == nil && run.Status != out.Running && run.Status != out.Queued {
-			return run, true
-		}
-		select {
-		case <-ctx.Done():
-			return run, false
-		case <-deadline.C:
-			return run, false
-		case <-ch:
-		case <-ticker.C:
-		}
-	}
 }
