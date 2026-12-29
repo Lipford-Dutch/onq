@@ -650,6 +650,65 @@ steps:
 	}
 }
 
+func TestPullValidatesBeforeWriting(t *testing.T) {
+	for _, tc := range []struct{ name, text, problem string }{
+		{"malformed", "name: [broken\n", "not valid YAML"},
+		{"unknown field", "unexpected: true\n" + string(sampleWorkflow), "unknown key"},
+		{"unknown agent", "name: W\non:\n  webhook:\n    path: /hooks/w\nsteps:\n  - name: ask\n    agent:\n      use: helper\n      prompt: hi\n", "is not in config.yaml"},
+		{"valid", string(sampleWorkflow), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(map[string]string{"slug": "hello", "text": tc.text})
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			env := map[string]string{"ONQ_DATA": dir, "ONQ_URL": srv.URL}
+			for _, dest := range []string{"default", "out", "force"} {
+				t.Run(dest, func(t *testing.T) {
+					path := filepath.Join(dir, "workflows", "hello.yaml")
+					args := []string{"pull", "hello"}
+					if dest != "default" {
+						path = filepath.Join(dir, dest+".yaml")
+						args = append(args, "--out", path)
+					}
+					if dest == "force" {
+						args = append(args, "--force")
+						for _, f := range []string{path, sidecarPath(path)} {
+							if err := os.WriteFile(f, []byte("original"), 0o600); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					code, _, stderr := runEnv(t, env, args...)
+					if tc.problem != "" {
+						if code != exit.Invalid || !strings.Contains(stderr, tc.problem) || !strings.Contains(stderr, filepath.Base(path)) {
+							t.Errorf("exit %d, stderr %q, want validation error %q", code, stderr, tc.problem)
+						}
+						for _, f := range []string{path, sidecarPath(path)} {
+							got, err := os.ReadFile(f)
+							if dest == "force" {
+								if err != nil || string(got) != "original" {
+									t.Errorf("changed %s", f)
+								}
+							} else if !os.IsNotExist(err) {
+								t.Errorf("want no %s, got %v", f, err)
+							}
+						}
+						return
+					}
+					got, err := os.ReadFile(path)
+					sc, ok := readSidecar(path)
+					if code != exit.OK || err != nil || string(got) != tc.text || !ok || sc.Slug != "hello" || sc.Hash != sha256Hex(got) {
+						t.Errorf("exit %d, stderr %q, file error %v, sidecar %+v", code, stderr, err, sc)
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestC3PushPullGuards verifies C3:
 // - pull writes atomically and records a sidecar ignored by validate/serve.
 // - pull refuses to overwrite local edits without --force, succeeds with --force.

@@ -24,6 +24,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
+	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
 func init() {
@@ -267,7 +268,11 @@ func runPull(c *Context) int {
 			return exit.Error
 		}
 	}
-	if err := writeFileAtomic(outPath, []byte(wf.Text), 0o644); err != nil {
+	src := []byte(wf.Text)
+	if code := c.validatePull(outPath, src); code != exit.OK {
+		return code
+	}
+	if err := writeFileAtomic(outPath, src, 0o644); err != nil {
 		c.writeCLIError(0, "IO_ERROR", err.Error())
 		return exit.Error
 	}
@@ -281,6 +286,31 @@ func runPull(c *Context) int {
 	}
 	fmt.Fprintf(c.Env.Stdout, "Pulled workflow %s to %s.\n", slug, outPath)
 	return exit.OK
+}
+
+// validatePull runs the same offline checks as validate before either file is written.
+func (c *Context) validatePull(path string, src []byte) int {
+	sec, code := c.Secrets()
+	if code != exit.OK {
+		return code
+	}
+	ctx, m, err := c.loadStepContext(context.Background(), sec)
+	if err != nil {
+		c.writeCLIError(0, "INVALID", err.Error())
+		return exit.Invalid
+	}
+	defer m.Close()
+	wf, errs := workflow.Parse(filepath.Base(path), src, sec)
+	errs = workflow.Merge(errs, workflow.Link(ctx, wf, false))
+	if len(errs) == 0 {
+		return exit.OK
+	}
+	messages := make([]string, len(errs))
+	for i, e := range errs {
+		messages[i] = e.String()
+	}
+	c.writeCLIError(0, "VALIDATION_FAILED", strings.Join(messages, "\n"))
+	return exit.Invalid
 }
 
 func runCancel(c *Context) int {
