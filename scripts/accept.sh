@@ -734,20 +734,30 @@ for doc in "${docs[@]}"; do
     /^<!-- (example|config|workflow)(: [^ ]+)? -->$/ { kind = $2; sub(/:$/, "", kind); path = ($3 == "-->") ? "-" : $3; marked = 1; next }
     /^```yaml$/ {
       if (!marked) { print doc " line " NR ": a yaml block without a marker"; bad = 1; exit 1 }
-      n++; out = dir "/" n ".yaml"; print kind " " path > (dir "/" n ".path"); inblock = 1; next
+      n++; out = dir "/" n ".yaml"; print kind " " path " " doc ":" NR > (dir "/" n ".path"); inblock = 1; next
     }
     /^```$/ && inblock { inblock = 0; close(out); marked = 0; next }
     inblock { print > out }
   ' "$doc"
 done
+validate_doc_example() {
+  "$bin" "$@" >"$scratch/out.txt" 2>&1 || {
+    code=$?
+    echo "$source_line: invalid YAML example" >&2
+    cat "$scratch/out.txt" >&2
+    exit "$code"
+  }
+}
 n=0
 for f in "$dd"/*/*.yaml; do
-  read -r kind path <"${f%.yaml}.path"
+  read -r kind path source_line <"${f%.yaml}.path"
   case "$kind" in
-    example) cmp "$f" "$path" || { echo "a yaml block differs from $path"; exit 1; }; "$bin" --data "$ex" validate "$f" >/dev/null ;;
-    config) cmp "$f" "$path" || { echo "a yaml block differs from $path"; exit 1; }
-            mkdir -p "$scratch/doc-cfg/workflows"; cp "$f" "$scratch/doc-cfg/config.yaml"; "$bin" --data "$scratch/doc-cfg" validate >/dev/null ;;
-    workflow) "$bin" --data "$ex" validate "$f" >/dev/null ;;
+    example) cmp "$f" "$path" || { echo "$source_line: a yaml block differs from $path"; exit 1; }
+             validate_doc_example --data "$ex" validate "$f" ;;
+    config) cmp "$f" "$path" || { echo "$source_line: a yaml block differs from $path"; exit 1; }
+            mkdir -p "$scratch/doc-cfg/workflows"; cp "$f" "$scratch/doc-cfg/config.yaml"
+            validate_doc_example --data "$scratch/doc-cfg" validate ;;
+    workflow) validate_doc_example --data "$ex" validate "$f" ;;
     *) echo "unknown marker $kind"; exit 1 ;;
   esac
   n=$((n + 1))
