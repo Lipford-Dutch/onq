@@ -8,11 +8,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +27,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
 	"github.com/Lipford-Dutch/onq/internal/wfiles"
+	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
 func init() {
@@ -186,6 +190,17 @@ func runPush(c *Context) int {
 	return exit.OK
 }
 
+// Windows device names also apply before an extension. Check them on every
+// platform so a pulled workflow can move between machines.
+var pullDeviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9¹²³]) *(\.|$)`)
+
+func safePullSlug(slug string) bool {
+	return wfiles.SafeSlug(slug) == nil && out.FirstRefusedInName(slug) == "" &&
+		!strings.Contains(slug, "..") && !strings.Contains(slug, ":") &&
+		!strings.HasSuffix(slug, ".") && !strings.HasSuffix(slug, " ") &&
+		!pullDeviceName.MatchString(slug)
+}
+
 func runPull(c *Context) int {
 	var outPath string
 	var force bool
@@ -196,6 +211,11 @@ func runPull(c *Context) int {
 	if err != nil || len(args) != 1 {
 		return usage(c, "pull <slug> [--out <file>] [--force]")
 	}
+	slug := args[0]
+	if !safePullSlug(slug) {
+		c.writeCLIError(0, "INVALID_SLUG", fmt.Sprintf("%q is not a safe workflow slug", slug))
+		return exit.Usage
+	}
 	rc, isRemote, code := c.remoteClient()
 	if code != exit.OK {
 		return code
@@ -204,7 +224,6 @@ func runPull(c *Context) int {
 		c.writeCLIError(0, "REMOTE_REQUIRED", "pull requires a remote server (--url, ONQ_URL, --profile, or default_profile)")
 		return exit.Usage
 	}
-	slug := args[0]
 	resp, data, err := rc.do(context.Background(), http.MethodGet, "/api/v1/workflows/"+url.PathEscape(slug), nil, nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return c.remoteErr(resp, data, err)
@@ -238,11 +257,11 @@ func runPull(c *Context) int {
 			return exit.Error
 		}
 	}
-	if err := writeFileAtomic(outPath, []byte(wf.Text), 0o644); err != nil {
-		c.writeCLIError(0, "IO_ERROR", err.Error())
-		return exit.Error
+	src := []byte(wf.Text)
+	if code := c.validatePull(outPath, src); code != exit.OK {
+		return code
 	}
-	if err := writeSidecar(outPath, slug, wf.Hash); err != nil {
+	if err := writePull(outPath, src, slug, wf.Hash); err != nil {
 		c.writeCLIError(0, "IO_ERROR", err.Error())
 		return exit.Error
 	}
@@ -252,6 +271,114 @@ func runPull(c *Context) int {
 	}
 	fmt.Fprintf(c.Env.Stdout, "Pulled workflow %s to %s.\n", slug, outPath)
 	return exit.OK
+}
+
+// Parsing a remote workflow records the secret names it references. Their
+// availability on the editing machine is checked separately.
+type pullSecretNames map[string]struct{}
+
+func (names pullSecretNames) Get(name string) (string, bool) {
+	names[name] = struct{}{}
+	return "", true
+}
+
+func (names pullSecretNames) Names() []string { return slices.Sorted(maps.Keys(names)) }
+
+func (c *Context) validatePull(path string, src []byte) int {
+	refs := pullSecretNames{}
+	wf, errs := workflow.Parse(filepath.Base(path), src, refs)
+	if len(errs) > 0 {
+		messages := make([]string, len(errs))
+		for i, e := range errs {
+			messages[i] = e.String()
+		}
+		c.writeCLIError(0, "VALIDATION_FAILED", strings.Join(messages, "\n"))
+		return exit.Invalid
+	}
+
+	sec, err := c.loadSecrets()
+	if err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: warning: cannot check local secrets: %s\n", out.Line(err.Error()))
+		sec = secrets.Map{}
+	} else {
+		for _, name := range refs.Names() {
+			if _, ok := sec.Get(name); !ok {
+				fmt.Fprintf(c.Env.Stderr, "onq: warning: secret %q is not defined locally\n", name)
+			}
+		}
+	}
+	ctx, m, err := c.loadStepContext(context.Background(), sec)
+	if err != nil {
+		fmt.Fprintf(c.Env.Stderr, "onq: warning: cannot check local configuration: %s\n", out.Line(err.Error()))
+		return exit.OK
+	}
+	defer m.Close()
+	for _, e := range workflow.Link(ctx, wf, false) {
+		fmt.Fprintf(c.Env.Stderr, "onq: warning: %s\n", out.Line(e.String()))
+	}
+	return exit.OK
+}
+
+// Stage both files beside their destination. Publish the workflow last so
+// serve never sees it if the sidecar cannot be installed.
+func writePull(path string, src []byte, slug, hash string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(dir, ".onq-pull-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(stage)
+	file := filepath.Join(stage, "workflow")
+	if err := writeFileAtomic(file, src, 0o644); err != nil {
+		return err
+	}
+	defer os.Remove(file)
+	if err := writeSidecar(file, slug, hash); err != nil {
+		return err
+	}
+	defer os.Remove(sidecarPath(file))
+
+	sidecar := sidecarPath(path)
+	backup := filepath.Join(stage, "previous")
+	info, err := os.Lstat(sidecar)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if info != nil {
+		if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return fmt.Errorf("cannot replace %s: not a file", sidecar)
+		}
+		if err := fsutil.Rename(sidecar, backup); err != nil {
+			return err
+		}
+	}
+	err = fsutil.Rename(sidecarPath(file), sidecar)
+	if err == nil {
+		err = fsutil.Rename(file, path)
+		if err == nil {
+			if info != nil {
+				os.Remove(backup)
+			}
+			return nil
+		}
+		if info == nil {
+			return errors.Join(err, os.Remove(sidecar))
+		}
+	}
+	if info != nil {
+		return errors.Join(err, restorePullSidecar(backup, sidecar))
+	}
+	return err
+}
+
+func restorePullSidecar(backup, sidecar string) error {
+	if err := fsutil.Rename(backup, sidecar); err != nil {
+		return fmt.Errorf("could not restore the sync sidecar. The original is at %s: %w", backup, err)
+	}
+	return nil
 }
 
 func runCancel(c *Context) int {

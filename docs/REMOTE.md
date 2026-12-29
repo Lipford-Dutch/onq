@@ -99,6 +99,9 @@ accepts; local-only commands omit the remote flags.
 the pulled hash beside it in a hidden sidecar (`.<file>.onq-sync`) that
 `onq serve` and `onq validate` ignore.
 
+- `pull` rejects malformed YAML and invalid workflow structure before writing
+  either file. Missing local secrets, agents or MCP servers produce warnings
+  so you can still edit a workflow that runs on the server.
 - `pull` refuses to overwrite a local file that differs from what was last
   pulled unless `--force` is given.
 - `push` uses the sidecar's slug as the default target when `--slug` is not

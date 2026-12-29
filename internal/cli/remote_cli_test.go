@@ -610,6 +610,204 @@ steps:
 	}
 }
 
+func pullServer(t *testing.T, text string) (string, map[string]string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"slug": "hello", "text": text})
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	return dir, map[string]string{"ONQ_DATA": dir, "ONQ_URL": srv.URL}
+}
+
+func TestPullValidatesBeforeWriting(t *testing.T) {
+	for _, tc := range []struct{ name, text, problem string }{
+		{"malformed", "name: [broken\n", "not valid YAML"},
+		{"unknown field", "unexpected: true\n" + string(sampleWorkflow), "unknown key"},
+		{"bad step with missing secret", "name: W\non:\n  webhook: {path: /hooks/w, secret: missing}\nsteps: []\n", "at least one step"},
+		{"valid", string(sampleWorkflow), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, env := pullServer(t, tc.text)
+			for _, dest := range []string{"default", "out", "force"} {
+				t.Run(dest, func(t *testing.T) {
+					path := filepath.Join(dir, "workflows", "hello.yaml")
+					args := []string{"pull", "hello"}
+					if dest != "default" {
+						path = filepath.Join(dir, dest+".yaml")
+						args = append(args, "--out", path)
+					}
+					if dest == "force" {
+						args = append(args, "--force")
+						for _, f := range []string{path, sidecarPath(path)} {
+							if err := os.WriteFile(f, []byte("original"), 0o600); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					code, _, stderr := runEnv(t, env, args...)
+					if tc.problem != "" {
+						if code != exit.Invalid || !strings.Contains(stderr, tc.problem) || !strings.Contains(stderr, filepath.Base(path)) {
+							t.Errorf("exit %d, stderr %q, want validation error %q", code, stderr, tc.problem)
+						}
+						for _, f := range []string{path, sidecarPath(path)} {
+							got, err := os.ReadFile(f)
+							if dest == "force" {
+								if err != nil || string(got) != "original" {
+									t.Errorf("changed %s", f)
+								}
+							} else if !os.IsNotExist(err) {
+								t.Errorf("want no %s, got %v", f, err)
+							}
+						}
+						return
+					}
+					got, err := os.ReadFile(path)
+					sc, ok := readSidecar(path)
+					if code != exit.OK || err != nil || string(got) != tc.text || !ok || sc.Slug != "hello" || sc.Hash != sha256Hex(got) {
+						t.Errorf("exit %d, stderr %q, file error %v, sidecar %+v", code, stderr, err, sc)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestPullWarnsAboutLocalReferences(t *testing.T) {
+	const src = `name: Remote
+on:
+  webhook:
+    path: /hooks/hello
+    secret: hook_key
+steps:
+  - name: ask
+    agent:
+      use: helper
+      prompt: "${secrets.message}"
+on_failure:
+  - name: alert
+    mcp:
+      server: alerts
+      tool: send
+`
+	dir, env := pullServer(t, src)
+	path := filepath.Join(dir, "copy.yaml")
+	code, stdout, stderr := runEnv(t, env, "pull", "hello", "--out", path, "--json")
+	if code != exit.OK || !json.Valid([]byte(stdout)) {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	for _, want := range []string{"warning", "hook_key", "message", "helper", "alerts"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("missing %q in %q", want, stderr)
+		}
+	}
+	got, err := os.ReadFile(path)
+	sc, ok := readSidecar(path)
+	if err != nil || string(got) != src || !ok || sc.Hash != sha256Hex(got) {
+		t.Errorf("workflow or sidecar missing or changed: %v, %+v", err, sc)
+	}
+	// Local validation still requires those references.
+	if code, _, _ := runEnv(t, nil, "--data", dir, "validate", path); code != exit.Invalid {
+		t.Errorf("validate exit %d, want 4", code)
+	}
+
+	env["ONQ_SECRET_HOOK_KEY"] = "local-hook-value"
+	env["ONQ_SECRET_MESSAGE"] = "local-message-value"
+	cfg := "agents:\n  helper:\n    command: [helper]\nmcp_servers:\n  alerts:\n    command: [alerts]\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runEnv(t, env, "pull", "hello"); code != exit.OK || stderr != "" {
+		t.Errorf("configured pull: exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestPullRejectsUnsafeSlugBeforeRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	env := map[string]string{"ONQ_DATA": t.TempDir(), "ONQ_URL": srv.URL}
+	for _, slug := range []string{
+		"", "/", "\\", "../outside", "dir/work", "dir\\work", "..", "a..b", ".hidden", "/absolute", strings.Repeat("a", 129),
+		"a\x1bb", "a\nb", "a\tb", "a\x7fb", "a\u0085b", "a\u202eb", "a\u200bb", "a\ufeffb", "a\u2066b",
+		"C:", "C:x", "file:part", "name ", "name.", "CON", "nul", "com1", "aux.txt", "PrN", "Nul .txt",
+		"com9.file", "Lpt1", "LPT9.log", "com¹", "lpt².txt", "COM³", "ConIn$", "conout$.txt",
+	} {
+		if code, _, stderr := runEnv(t, env, "pull", slug); code != exit.Usage || !strings.Contains(stderr, "slug") {
+			t.Errorf("pull %q: exit %d, stderr %q", slug, code, stderr)
+		}
+	}
+}
+
+func TestPullExistingNames(t *testing.T) {
+	dir, env := pullServer(t, string(sampleWorkflow))
+	for _, slug := range []string{"Old Name", "auxiliary", "com10", "lpt1a", "a.b", "café"} {
+		if code, _, stderr := runEnv(t, env, "pull", slug); code != exit.OK {
+			t.Errorf("pull %q: exit %d, stderr %q", slug, code, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "workflows", slug+".yaml")); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestPullRollbackNamesBackup(t *testing.T) {
+	dir := t.TempDir()
+	stage, err := os.MkdirTemp(dir, ".onq-pull-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(stage, "previous")
+	if err := os.WriteFile(backup, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restorePullSidecar(backup, dir); err == nil || !strings.Contains(err.Error(), "The original is at "+backup) {
+		t.Errorf("missing recovery path in %v", err)
+	}
+	if got, err := os.ReadFile(backup); err != nil || string(got) != "original" {
+		t.Errorf("backup %q, %v", got, err)
+	}
+}
+
+func TestPullWriteFailureLeavesBothFilesAlone(t *testing.T) {
+	for _, blocked := range []string{"workflow", "sidecar"} {
+		for _, exists := range []bool{false, true} {
+			t.Run(blocked+"/existing="+strconv.FormatBool(exists), func(t *testing.T) {
+				dir, env := pullServer(t, string(sampleWorkflow))
+				path := filepath.Join(dir, "hello.yaml")
+				bad, other := path, sidecarPath(path)
+				if blocked == "sidecar" {
+					bad, other = other, bad
+				}
+				if err := os.Mkdir(bad, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				wantFiles := 1
+				if exists {
+					wantFiles++
+					if err := os.WriteFile(other, []byte("original"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if code, _, stderr := runEnv(t, env, "pull", "hello", "--out", path, "--force"); code != exit.Error {
+					t.Errorf("exit %d, stderr %q", code, stderr)
+				}
+				got, err := os.ReadFile(other)
+				if exists && (err != nil || string(got) != "original") || !exists && !os.IsNotExist(err) {
+					t.Errorf("changed %s: %q, %v", other, got, err)
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil || len(entries) != wantFiles {
+					t.Errorf("unexpected files: %v, %v", entries, err)
+				}
+			})
+		}
+	}
+}
+
 // TestC3PushPullGuards verifies C3:
 // - pull writes atomically and records a sidecar ignored by validate/serve.
 // - pull refuses to overwrite local edits without --force, succeeds with --force.
