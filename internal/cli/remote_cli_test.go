@@ -667,7 +667,7 @@ func TestPullValidatesBeforeWriting(t *testing.T) {
 					}
 					got, err := os.ReadFile(path)
 					sc, ok := readSidecar(path)
-					if code != exit.OK || err != nil || string(got) != tc.text || !ok || sc.Slug != "hello" || sc.Hash != sha256Hex(got) {
+					if code != exit.OK || err != nil || string(got) != wfiles.SetEnabled(tc.text, false) || !ok || sc.Slug != "hello" || sc.Hash != sha256Hex([]byte(tc.text)) {
 						t.Errorf("exit %d, stderr %q, file error %v, sidecar %+v", code, stderr, err, sc)
 					}
 				})
@@ -706,7 +706,7 @@ on_failure:
 	}
 	got, err := os.ReadFile(path)
 	sc, ok := readSidecar(path)
-	if err != nil || string(got) != src || !ok || sc.Hash != sha256Hex(got) {
+	if err != nil || string(got) != wfiles.SetEnabled(src, false) || !ok || sc.Hash != sha256Hex([]byte(src)) {
 		t.Errorf("workflow or sidecar missing or changed: %v, %+v", err, sc)
 	}
 	// Local validation still requires those references.
@@ -858,7 +858,7 @@ func TestPullKeepsOtherWorkflowsFile(t *testing.T) {
 func TestPullOverStaleSyncFile(t *testing.T) {
 	dir, env := pullServer(t, string(sampleWorkflow))
 	path := filepath.Join(dir, "workflows", "hello.yaml")
-	if err := writeSidecar(path, "Hello", "x"); err != nil {
+	if err := writeSidecar(path, syncSidecar{Slug: "Hello", Hash: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, stderr := runEnv(t, env, "pull", "hello"); code != exit.OK {
@@ -1043,7 +1043,7 @@ steps:
 		t.Fatalf("pull --force: code=%d stderr=%s", code, stderr)
 	}
 	gotAfterForce, _ := os.ReadFile(localAlpha)
-	if string(gotAfterForce) != vRemote {
+	if string(gotAfterForce) != wfiles.SetEnabled(vRemote, false) {
 		t.Errorf("pull --force did not overwrite with remote content")
 	}
 }
@@ -1301,6 +1301,11 @@ steps:
 	}
 
 	workFile := filepath.Join(t.TempDir(), "hello.yaml")
+	dataDir := t.TempDir()
+	before, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
 	inText := false
 	ran := 0
 	for _, line := range strings.Split(string(docBytes), "\n") {
@@ -1337,6 +1342,8 @@ steps:
 				switch k {
 				case "ONQ_URL":
 					return baseURL
+				case "ONQ_DATA":
+					return dataDir
 				case "ONQ_TOKEN", "MY_ONQ_TOKEN", "ONQ_PROD_TOKEN":
 					return tok
 				case "XDG_CONFIG_HOME":
@@ -1350,6 +1357,12 @@ steps:
 			t.Errorf("docs/REMOTE.md command %q failed: exit %d (stdout=%q stderr=%q)", trim, code, o.String(), e.String())
 		}
 		ran++
+	}
+	if after, err := os.ReadDir("."); err != nil || len(after) != len(before) {
+		t.Errorf("the commands wrote into the source folder: %v, %v", after, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "workflows", "hello.yaml")); err != nil {
+		t.Errorf("pull without --out: %v", err)
 	}
 	if ran < 15 {
 		t.Fatalf("expected at least 15 command lines in docs/REMOTE.md, ran %d", ran)
