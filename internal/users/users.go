@@ -398,27 +398,7 @@ func (s *Set) save(path string) error {
 		return err
 	}
 	enc.Close()
-	tmp, err := os.CreateTemp(dir, ".users-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // a no-op once renamed
-	if err := secrets.PreparePrivate(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(b.Bytes()); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := fsutil.Rename(tmp.Name(), path); err != nil {
+	if err := fsutil.WriteAtomic(path, ".users-*", b.Bytes(), secrets.PreparePrivate, 0); err != nil {
 		return err
 	}
 	if len(s.accounts) > 0 {
@@ -442,30 +422,30 @@ var afterUpdate func()
 
 // update is Update, also returning the file's stat as written, taken while
 // the lock is still held so it belongs to this write and no later one.
-func update(path string, change func(*Set) error) (*Set, stat, error) {
-	s, st, err := func() (*Set, stat, error) {
+func update(path string, change func(*Set) error) (*Set, fsutil.FileStat, error) {
+	s, st, err := func() (*Set, fsutil.FileStat, error) {
 		unlock, err := filelock.Lock(path)
 		if errors.Is(err, filelock.ErrBusy) {
-			return nil, stat{}, errors.New("another onq is changing the accounts file; try again")
+			return nil, fsutil.FileStat{}, errors.New("another onq is changing the accounts file; try again")
 		}
 		if err != nil {
-			return nil, stat{}, err
+			return nil, fsutil.FileStat{}, err
 		}
 		defer unlock()
 		s, err := Load(path)
 		if err != nil {
-			return nil, stat{}, err
+			return nil, fsutil.FileStat{}, err
 		}
 		if err := change(s); err != nil {
-			return nil, stat{}, err
+			return nil, fsutil.FileStat{}, err
 		}
 		if len(s.accounts) > 0 && s.admins() == 0 {
-			return nil, stat{}, ErrLastAdmin
+			return nil, fsutil.FileStat{}, ErrLastAdmin
 		}
 		if err := s.save(path); err != nil {
-			return nil, stat{}, err
+			return nil, fsutil.FileStat{}, err
 		}
-		return s, statOf(path), nil
+		return s, fsutil.StatOf(path), nil
 	}()
 	if afterUpdate != nil {
 		afterUpdate()

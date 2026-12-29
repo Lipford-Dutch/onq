@@ -1,9 +1,9 @@
 package users
 
 import (
-	"os"
 	"sync"
-	"time"
+
+	"github.com/Lipford-Dutch/onq/internal/fsutil"
 )
 
 // Live is the accounts file as serve sees it: loaded again whenever the
@@ -15,30 +15,14 @@ type Live struct {
 	// file loaded. It is called without Live's lock held.
 	OnReload func(err error)
 
-	mu      sync.Mutex
-	set     *Set
-	stat    stat
-	retired bool
-}
-
-type stat struct {
-	size  int64
-	mtime time.Time
-	mode  os.FileMode // a chmod alone is a change: the file may now be refused
-	ino   any
-}
-
-func statOf(path string) stat {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return stat{size: -1}
-	}
-	return stat{size: fi.Size(), mtime: fi.ModTime(), mode: fi.Mode(), ino: fileID(path, fi)}
+	mu       sync.Mutex
+	snapshot fsutil.Snapshot[Set]
+	retired  bool
 }
 
 // OpenLive loads the file; an error means it cannot be used.
 func OpenLive(path string) (*Live, error) {
-	st := statOf(path)
+	st := fsutil.StatOf(path)
 	s, err := Load(path)
 	if err != nil {
 		return nil, err
@@ -47,7 +31,7 @@ func OpenLive(path string) (*Live, error) {
 	if s.Len() > 0 {
 		_ = markRetired(path)
 	}
-	return &Live{path: path, set: s, stat: st, retired: retired}, nil
+	return &Live{path: path, snapshot: fsutil.Snapshot[Set]{Set: s, Stat: st}, retired: retired}, nil
 }
 
 // Path is the accounts file.
@@ -58,7 +42,7 @@ func (l *Live) Path() string { return l.path }
 func (l *Live) Retired() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.retired || l.set.Len() > 0 {
+	if l.retired || l.snapshot.Set.Len() > 0 {
 		l.retired = true
 		return true
 	}
@@ -71,25 +55,16 @@ func (l *Live) Retired() bool {
 
 // Current returns the accounts, loading the file again if it changed.
 func (l *Live) Current() *Set {
-	st := statOf(l.path)
+	st := fsutil.StatOf(l.path)
 	l.mu.Lock()
-	if st == l.stat {
-		s := l.set
-		l.mu.Unlock()
-		return s
+	changed, err := l.snapshot.Refresh(l.path, st, Load)
+	cur := l.snapshot.Set
+	if changed && err == nil && cur.Len() > 0 {
+		l.retired = true
+		_ = markRetired(l.path)
 	}
-	s, err := Load(l.path)
-	l.stat = st
-	if err == nil {
-		l.set = s
-		if s.Len() > 0 {
-			l.retired = true
-			_ = markRetired(l.path)
-		}
-	}
-	cur := l.set
 	l.mu.Unlock()
-	if l.OnReload != nil {
+	if changed && l.OnReload != nil {
 		l.OnReload(err)
 	}
 	return cur
@@ -102,7 +77,7 @@ func (l *Live) Update(change func(*Set) error) (*Set, error) {
 		return nil, err
 	}
 	l.mu.Lock()
-	l.set, l.stat = s, st
+	l.snapshot = fsutil.Snapshot[Set]{Set: s, Stat: st}
 	if s.Len() > 0 {
 		l.retired = true
 	}

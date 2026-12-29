@@ -538,27 +538,7 @@ func (s *Set) save(path string) error {
 		return err
 	}
 	enc.Close()
-	tmp, err := os.CreateTemp(dir, ".tokens-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := secrets.PreparePrivate(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(b.Bytes()); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return fsutil.Rename(tmp.Name(), path)
+	return fsutil.WriteAtomic(path, ".tokens-*", b.Bytes(), secrets.PreparePrivate, 0)
 }
 
 // Update reads tokens.yaml under an exclusive lock, applies change, and writes atomically.
@@ -567,23 +547,23 @@ func Update(path string, change func(*Set) error) (*Set, error) {
 	return s, err
 }
 
-func update(path string, change func(*Set) error) (*Set, fileStat, error) {
+func update(path string, change func(*Set) error) (*Set, fsutil.FileStat, error) {
 	unlock, err := lock(path)
 	if err != nil {
-		return nil, fileStat{}, err
+		return nil, fsutil.FileStat{}, err
 	}
 	defer unlock()
 	s, err := Load(path)
 	if err != nil {
-		return nil, fileStat{}, err
+		return nil, fsutil.FileStat{}, err
 	}
 	if err := change(s); err != nil {
-		return nil, fileStat{}, err
+		return nil, fsutil.FileStat{}, err
 	}
 	if err := s.save(path); err != nil {
-		return nil, fileStat{}, err
+		return nil, fsutil.FileStat{}, err
 	}
-	return s, statOf(path), nil
+	return s, fsutil.StatOf(path), nil
 }
 
 // Authenticator resolves a bearer token against live scoped tokens and an

@@ -1,6 +1,6 @@
 //go:build unix
 
-package users
+package fsutil
 
 import (
 	"os"
