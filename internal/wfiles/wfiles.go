@@ -99,7 +99,9 @@ type Options struct {
 	// Nil means none.
 	MCPServers func() (map[string]config.MCPServer, error)
 	// LinkContext optionally enriches the context passed to workflow.Link.
-	LinkContext func(ctx context.Context, sec secrets.Store) (context.Context, error)
+	// The func it returns, when not nil, is called after the check and lets
+	// go of what the context holds, such as an MCP manager made for it.
+	LinkContext func(ctx context.Context, sec secrets.Store) (context.Context, func(), error)
 }
 
 // Store manages workflow files inside one workflows folder. It is safe for
@@ -109,7 +111,7 @@ type Store struct {
 	dir         string
 	secrets     func() (secrets.Store, error)
 	mcpServers  func() (map[string]config.MCPServer, error)
-	linkContext func(context.Context, secrets.Store) (context.Context, error)
+	linkContext func(context.Context, secrets.Store) (context.Context, func(), error)
 
 	// webhookConflict, when set, names a webhook path another workflow
 	// already listens on: serve's own check (SetWebhookConflict).
@@ -330,10 +332,14 @@ func (s *Store) ValidateOnline(ctx context.Context, name, text string, online bo
 		lctx = mcp.WithManager(lctx, m)
 	}
 	if s.linkContext != nil {
+		var release func()
 		var err error
-		lctx, err = s.linkContext(lctx, sec)
+		lctx, release, err = s.linkContext(lctx, sec)
 		if err != nil {
 			return Validation{}, err
+		}
+		if release != nil {
+			defer release()
 		}
 	}
 	wf, errs := workflow.Parse(fileName, []byte(text), sec)
