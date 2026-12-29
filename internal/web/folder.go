@@ -37,14 +37,6 @@ type Folder struct {
 // Dir is the folder that holds the workflow files.
 func (f *Folder) Dir() string { return filepath.Join(f.Data, "workflows") }
 
-// SecretNames returns the names of secrets this folder knows (never values).
-func (f *Folder) SecretNames() []string {
-	if f.Secrets == nil {
-		return nil
-	}
-	return f.Secrets.Names()
-}
-
 // Workflows loads and validates every workflow file, sorted by slug. A
 // missing folder holds no workflows.
 func (f *Folder) Workflows() ([]File, error) {
@@ -196,12 +188,6 @@ func (f *Folder) Create(ctx context.Context, slug, text string) (wfiles.File, er
 // Save validates and writes an existing workflow file.
 func (f *Folder) Save(ctx context.Context, slug, text, expectedHash string) (wfiles.File, error) {
 	return f.files().Save(ctx, slug, text, expectedHash)
-}
-
-// Delete removes a workflow file.
-func (f *Folder) Delete(ctx context.Context, slug string) error {
-	_, err := f.DeleteResult(ctx, slug)
-	return err
 }
 
 // DeleteResult removes a workflow file and returns the git_commit_on_save outcome.

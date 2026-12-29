@@ -45,7 +45,7 @@ type Editor interface {
 	WebhookConflict(file string, wf *workflow.Workflow) string
 	Create(ctx context.Context, slug, text string) (wfiles.File, error)
 	Save(ctx context.Context, slug, text, expectedHash string) (wfiles.File, error)
-	Delete(ctx context.Context, slug string) error
+	DeleteResult(ctx context.Context, slug string) (wfiles.GitResult, error)
 }
 
 // File is one workflow file and its validation state.
@@ -249,7 +249,7 @@ func (s *server) serverError(w http.ResponseWriter, r *http.Request, err error) 
 
 // base is what the layout needs on every page.
 type base struct {
-	Nav            string // workflows, runs, or settings: the current section
+	Nav            string // current section highlighted in the navigation
 	CSS            string // the stylesheet's URL, which changes with its content
 	CSRF           string // the token every form posts
 	Refresh        int    // seconds; 0 for none

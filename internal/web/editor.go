@@ -107,10 +107,6 @@ type deletePage struct {
 	Path string
 }
 
-type gitDeleter interface {
-	DeleteResult(ctx context.Context, slug string) (wfiles.GitResult, error)
-}
-
 // gitNotice is the Git outcome of a save or delete, shown once on the next
 // page: a skipped commit is a .notice, a failed one a .problem.
 type gitNotice struct {
@@ -124,9 +120,6 @@ func (s *server) putNotice(n gitNotice) string {
 	id := hex.EncodeToString(b[:])
 	s.noticesMu.Lock()
 	defer s.noticesMu.Unlock()
-	if s.notices == nil {
-		s.notices = map[string]gitNotice{}
-	}
 	if len(s.notices) >= 64 {
 		clear(s.notices)
 	}
@@ -342,7 +335,7 @@ func (s *server) workflowEdit(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	f, err := ed.Read(slug)
 	if errors.Is(err, wfiles.ErrNotFound) || errors.Is(err, wfiles.ErrInvalidSlug) {
-		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		s.workflowNotFound(w, r, slug)
 		return
 	}
 	if err != nil {
@@ -477,63 +470,24 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		// Explicit deliberate recreate after the removed-on-disk page.
 		p.Removed = true
 		p.Hash = ""
-		errs, err := s.validateEditorText(r.Context(), ed, slug, text)
-		if err != nil {
-			p.ProblemNote = s.clean("Could not validate workflow: " + err.Error())
-			s.renderEditor(w, http.StatusInternalServerError, p)
-			return
-		}
-		if len(errs) > 0 {
-			p.Errors = errs
-			s.renderEditor(w, http.StatusUnprocessableEntity, p)
-			return
-		}
-		saved, err := ed.Create(r.Context(), slug, text)
-		var inv *wfiles.InvalidError
-		switch {
-		case errors.Is(err, wfiles.ErrExists):
-			if disk, diskErr := ed.Read(slug); diskErr == nil {
-				p.Removed = false
-				p.Path = s.clean(disk.Path)
-				p.Hash = disk.Hash
-				p.DiskText = s.clean(disk.Text)
-				p.ProblemNote = "This file reappeared on disk before it could be written back. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
-			} else {
-				p.ProblemNote = "This file changed on disk before it could be written back. Nothing was written."
-			}
-			s.renderEditor(w, http.StatusConflict, p)
-		case errors.As(err, &inv):
-			p.Errors = s.cleanSlice(inv.Messages())
-			s.renderEditor(w, http.StatusUnprocessableEntity, p)
-		case err != nil:
-			p.ProblemNote = s.clean("Could not write workflow: " + err.Error())
-			s.renderEditor(w, http.StatusInternalServerError, p)
-		default:
-			s.redirectWithGit(w, r, "/workflows/"+url.PathEscape(slug), "Saved", saved.Git)
-		}
-		return
-	}
-	if readErr != nil {
+	} else if readErr != nil {
 		p.ProblemNote = s.clean("Could not read workflow on disk: " + readErr.Error())
 		s.renderEditor(w, http.StatusInternalServerError, p)
 		return
-	}
-
-	// File exists on disk: recreate is never honored, and a matching hash is required.
-	p.Removed = false
-	if hash == "" {
-		p.Hash = cur.Hash
-		p.DiskText = s.clean(cur.Text)
-		p.ProblemNote = "The form is missing the file's version hash, so nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
-		s.renderEditor(w, http.StatusConflict, p)
-		return
-	}
-	if hash != cur.Hash {
-		p.Hash = cur.Hash
-		p.DiskText = s.clean(cur.Text)
-		p.ProblemNote = "This file changed on disk since you opened it. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
-		s.renderEditor(w, http.StatusConflict, p)
-		return
+	} else {
+		// File exists on disk: recreate is never honored, and a matching hash is required.
+		p.Removed = false
+		if hash == "" || hash != cur.Hash {
+			p.Hash = cur.Hash
+			p.DiskText = s.clean(cur.Text)
+			if hash == "" {
+				p.ProblemNote = "The form is missing the file's version hash, so nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
+			} else {
+				p.ProblemNote = "This file changed on disk since you opened it. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
+			}
+			s.renderEditor(w, http.StatusConflict, p)
+			return
+		}
 	}
 
 	errs, err := s.validateEditorText(r.Context(), ed, slug, text)
@@ -548,10 +502,26 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	saved, err := ed.Save(r.Context(), slug, text, hash)
+	var saved wfiles.File
+	if p.Removed {
+		saved, err = ed.Create(r.Context(), slug, text)
+	} else {
+		saved, err = ed.Save(r.Context(), slug, text, hash)
+	}
 	var inv *wfiles.InvalidError
 	switch {
-	case errors.Is(err, wfiles.ErrConflict):
+	case p.Removed && errors.Is(err, wfiles.ErrExists):
+		if disk, diskErr := ed.Read(slug); diskErr == nil {
+			p.Removed = false
+			p.Path = s.clean(disk.Path)
+			p.Hash = disk.Hash
+			p.DiskText = s.clean(disk.Text)
+			p.ProblemNote = "This file reappeared on disk before it could be written back. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
+		} else {
+			p.ProblemNote = "This file changed on disk before it could be written back. Nothing was written."
+		}
+		s.renderEditor(w, http.StatusConflict, p)
+	case !p.Removed && errors.Is(err, wfiles.ErrConflict):
 		disk, diskErr := ed.Read(slug)
 		if errors.Is(diskErr, wfiles.ErrNotFound) {
 			p.Hash = ""
@@ -574,12 +544,15 @@ func (s *server) workflowSave(w http.ResponseWriter, r *http.Request) {
 		p.DiskText = s.clean(disk.Text)
 		p.ProblemNote = "This file changed on disk since you opened it. Nothing was written. Compare your text with the file on disk below; clicking Save again will overwrite it."
 		s.renderEditor(w, http.StatusConflict, p)
-	case errors.Is(err, wfiles.ErrSymlink):
+	case !p.Removed && errors.Is(err, wfiles.ErrSymlink):
 		p.ProblemNote = s.clean(fmt.Sprintf("%s.yaml is a symbolic link, so nothing was written. Edit the linked file on disk instead.", slug))
 		s.renderEditor(w, http.StatusConflict, p)
 	case errors.As(err, &inv):
 		p.Errors = s.cleanSlice(inv.Messages())
 		s.renderEditor(w, http.StatusUnprocessableEntity, p)
+	case err != nil && p.Removed:
+		p.ProblemNote = s.clean("Could not write workflow: " + err.Error())
+		s.renderEditor(w, http.StatusInternalServerError, p)
 	case err != nil:
 		p.ProblemNote = s.clean("Could not save workflow: " + err.Error())
 		s.renderEditor(w, http.StatusInternalServerError, p)
@@ -597,7 +570,7 @@ func (s *server) workflowDeleteAsk(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	f, err := ed.Read(slug)
 	if errors.Is(err, wfiles.ErrNotFound) || errors.Is(err, wfiles.ErrInvalidSlug) {
-		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		s.workflowNotFound(w, r, slug)
 		return
 	}
 	if err != nil {
@@ -624,16 +597,10 @@ func (s *server) workflowDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := r.PathValue("slug")
-	var gitRes wfiles.GitResult
-	var err error
-	if gd, ok := ed.(gitDeleter); ok {
-		gitRes, err = gd.DeleteResult(r.Context(), slug)
-	} else {
-		err = ed.Delete(r.Context(), slug)
-	}
+	gitRes, err := ed.DeleteResult(r.Context(), slug)
 	switch {
 	case errors.Is(err, wfiles.ErrNotFound), errors.Is(err, wfiles.ErrInvalidSlug):
-		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		s.workflowNotFound(w, r, slug)
 	case err != nil:
 		s.serverError(w, r, err)
 	default:
@@ -651,7 +618,7 @@ func (s *server) workflowToggle(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	f, err := ed.Read(slug)
 	if errors.Is(err, wfiles.ErrNotFound) || errors.Is(err, wfiles.ErrInvalidSlug) {
-		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		s.workflowNotFound(w, r, slug)
 		return
 	}
 	if err != nil {
