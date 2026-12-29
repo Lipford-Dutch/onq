@@ -770,10 +770,45 @@ func TestPullRejectsUnsafeSlugBeforeRequest(t *testing.T) {
 	}))
 	defer srv.Close()
 	env := map[string]string{"ONQ_DATA": t.TempDir(), "ONQ_URL": srv.URL}
-	for _, slug := range []string{"../outside", "dir/work", `dir\work`, "..", "a..b"} {
+	for _, slug := range []string{
+		"", "/", "\\", "../outside", "dir/work", "dir\\work", "..", "a..b", ".hidden", "/absolute", strings.Repeat("a", 129),
+		"a\x1bb", "a\nb", "a\tb", "a\x7fb", "a\u0085b", "a\u202eb", "a\u200bb", "a\ufeffb", "a\u2066b",
+		"C:", "C:x", "file:part", "name ", "name.", "CON", "nul", "com1", "aux.txt", "PrN", "Nul .txt",
+		"com9.file", "Lpt1", "LPT9.log", "com¹", "lpt².txt", "COM³", "ConIn$", "conout$.txt",
+	} {
 		if code, _, stderr := runEnv(t, env, "pull", slug); code != exit.Usage || !strings.Contains(stderr, "slug") {
 			t.Errorf("pull %q: exit %d, stderr %q", slug, code, stderr)
 		}
+	}
+}
+
+func TestPullExistingNames(t *testing.T) {
+	dir, env := pullServer(t, string(sampleWorkflow))
+	for _, slug := range []string{"Old Name", "auxiliary", "com10", "lpt1a", "a.b", "café"} {
+		if code, _, stderr := runEnv(t, env, "pull", slug); code != exit.OK {
+			t.Errorf("pull %q: exit %d, stderr %q", slug, code, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "workflows", slug+".yaml")); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestPullRollbackNamesBackup(t *testing.T) {
+	dir := t.TempDir()
+	stage, err := os.MkdirTemp(dir, ".onq-pull-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(stage, "previous")
+	if err := os.WriteFile(backup, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restorePullSidecar(backup, dir); err == nil || !strings.Contains(err.Error(), "The original is at "+backup) {
+		t.Errorf("missing recovery path in %v", err)
+	}
+	if got, err := os.ReadFile(backup); err != nil || string(got) != "original" {
+		t.Errorf("backup %q, %v", got, err)
 	}
 }
 

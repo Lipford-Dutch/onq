@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -218,6 +219,17 @@ func runPush(c *Context) int {
 	return exit.OK
 }
 
+// Windows device names also apply before an extension. Check them on every
+// platform so a pulled workflow can move between machines.
+var pullDeviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9¹²³]) *(\.|$)`)
+
+func safePullSlug(slug string) bool {
+	return wfiles.SafeSlug(slug) == nil && out.FirstRefusedInName(slug) == "" &&
+		!strings.Contains(slug, "..") && !strings.Contains(slug, ":") &&
+		!strings.HasSuffix(slug, ".") && !strings.HasSuffix(slug, " ") &&
+		!pullDeviceName.MatchString(slug)
+}
+
 func runPull(c *Context) int {
 	var outPath string
 	var force bool
@@ -229,7 +241,7 @@ func runPull(c *Context) int {
 		return usage(c, "pull <slug> [--out <file>] [--force]")
 	}
 	slug := args[0]
-	if err := wfiles.SafeSlug(slug); err != nil || strings.Contains(slug, "..") {
+	if !safePullSlug(slug) {
 		c.writeCLIError(0, "INVALID_SLUG", fmt.Sprintf("%q is not a safe workflow slug", slug))
 		return exit.Usage
 	}
@@ -386,10 +398,16 @@ func writePull(path string, src []byte, slug, hash string) error {
 		}
 	}
 	if info != nil {
-		// If rollback itself fails, leave the original in the staging folder.
-		return errors.Join(err, fsutil.Rename(backup, sidecar))
+		return errors.Join(err, restorePullSidecar(backup, sidecar))
 	}
 	return err
+}
+
+func restorePullSidecar(backup, sidecar string) error {
+	if err := fsutil.Rename(backup, sidecar); err != nil {
+		return fmt.Errorf("could not restore the sync sidecar. The original is at %s: %w", backup, err)
+	}
+	return nil
 }
 
 func runCancel(c *Context) int {
