@@ -5,11 +5,13 @@
 
 # OnQ
 
+<!-- --8<-- [start:intro] -->
 OnQ runs workflows on your own machine or server: when this happens, do that.
 A workflow is one plain file, a trigger (a schedule, a webhook or a poll) and
 steps (an HTTP request, a shell command or an MCP tool call), so a person or
 an agent can write one from a sentence. It is one binary with a run history,
 retries and secrets, and it needs no account, no database server and no model.
+<!-- --8<-- [end:intro] -->
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/run-dark.png">
@@ -51,6 +53,7 @@ That installs `onq`, makes a data folder with a sample workflow, runs it,
 adds a workflow that a webhook fires, starts `onq serve`, posts to it, and
 lists the runs. `onq show <run-id>` prints what each step got and gave.
 
+<!-- --8<-- [start:about] -->
 ## What is in it
 
 - **Triggers:** a cron schedule, a webhook (with an optional secret) and an
@@ -78,6 +81,7 @@ lists the runs. `onq show <run-id>` prints what each step got and gave.
   and the owner who writes the workflows is trusted.
 - Not an agent runner: OnQ needs no model and ships none. An `agent` step
   asks one you already have, and only a workflow with such a step calls it.
+<!-- --8<-- [end:about] -->
 
 ## Read on
 

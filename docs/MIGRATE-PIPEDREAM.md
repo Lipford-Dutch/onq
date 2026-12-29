@@ -6,9 +6,9 @@ self-hosted OnQ. OnQ runs as a single Go binary with plain YAML workflow files
 in Git, built-in SQLite run history, and no cloud account or runtime
 dependencies.
 
-This guide maps Pipedream concepts to OnQ, walks through three complete
-before-and-after migrations, and covers how to deploy OnQ on a server, in
-Docker, or with the desktop app.
+This guide maps Pipedream concepts to OnQ and walks through three migrations.
+To install OnQ on a server, in Docker or as the desktop app, see
+[Install](INSTALL.md) and [Desktop app](DESKTOP.md).
 
 ## Concept mapping
 
@@ -36,22 +36,6 @@ Every OnQ workflow below validates cleanly with `onq validate`.
 **Pipedream (before):** an HTTP trigger with custom signature verification,
 `$.respond()` for an immediate `200 OK`, a Data Store check to ignore duplicate
 deliveries, and two conditional notification steps that rejoin at the end.
-
-```javascript
-// Pipedream Node step (before)
-export default defineComponent({
-  async run({ steps, $ }) {
-    // Verify webhook signature manually, check Data Store for duplicate ID...
-    await $.respond({ status: 200, body: { received: true } });
-    const event = steps.trigger.event.body;
-    if (event.tier === "enterprise") {
-      // notify #enterprise
-    } else {
-      // notify #general
-    }
-  },
-});
-```
 
 **OnQ (after):** save as `workflows/billing-webhook.yaml`. Standard Webhooks
 signature verification, 24-hour delivery deduplication, synchronous `respond`,
@@ -228,25 +212,5 @@ on_failure:
    ```
 5. **Cut over webhook URLs** to `https://<your-onq-host>/hooks/<path>` once
    `onq serve` is running behind HTTPS.
-
-## Self-hosting, Docker, and Desktop deployment
-
-OnQ runs wherever you want to own your automation:
-
-- **Single binary & systemd (Linux VPS):** Download a release archive from
-  [GitHub Releases](https://github.com/Lipford-Dutch/onq/releases) and run
-  `onq serve` behind Caddy or Nginx for HTTPS. A ready-made unit file is in
-  [`deploy/onq.service`](https://github.com/Lipford-Dutch/onq/blob/main/deploy/onq.service).
-  See the [Install guide](INSTALL.md) for reverse-proxy, `trust_proxy`,
-  accounts (`onq users`), and backup instructions.
-- **Docker / Docker Compose:** Use the included
-  [`Dockerfile`](https://github.com/Lipford-Dutch/onq/blob/main/Dockerfile) and
-  [`deploy/compose.yaml`](https://github.com/Lipford-Dutch/onq/blob/main/deploy/compose.yaml)
-  with a mounted volume for `/data` and `onq healthcheck` for container
-  health probes.
-- **Desktop app (macOS, Windows, Linux):** The Tauri v2 desktop app runs a
-  bundled local `onq serve` workspace with zero setup and lets you switch to
-  any remote self-hosted OnQ server from the menu bar. See
-  [Desktop app](DESKTOP.md).
 
 For the complete workflow specification, see [The workflow format](FORMAT.md).
