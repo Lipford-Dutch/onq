@@ -260,26 +260,27 @@ func (r *Runner) Cancel(runID int64, by string) bool {
 	return false
 }
 
-// start runs f in its own goroutine. r.mu is held.
+// start runs f in its own goroutine. r.mu is held, and f can be cancelled
+// before it is released: a caller may cancel a run as soon as it has the id.
 func (r *Runner) start(f *firing) {
 	r.log.Log("fired", "workflow", f.wf.Slug, "trigger", f.kind, "run", f.id)
 	sec := r.sec
+	runCtx, runCancel := context.WithCancelCause(r.ctx)
+	r.cancels[f.id] = runCancel
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		r.execute(f, sec)
+		r.execute(runCtx, f, sec)
 		r.done(f.wf.Slug)
 	}()
 }
 
-// execute waits for a free slot, then runs f through the engine.
-func (r *Runner) execute(f *firing, sec secrets.Store) {
-	runCtx, runCancel := context.WithCancelCause(r.ctx)
-	r.mu.Lock()
-	r.cancels[f.id] = runCancel
-	r.mu.Unlock()
+// execute waits for a free slot, then runs f through the engine. A run
+// stopped before that runs no step.
+func (r *Runner) execute(runCtx context.Context, f *firing, sec secrets.Store) {
 	defer func() {
 		r.mu.Lock()
+		runCancel := r.cancels[f.id]
 		delete(r.cancels, f.id)
 		r.mu.Unlock()
 		runCancel(nil)
@@ -288,6 +289,8 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
 	case <-runCtx.Done():
+	}
+	if runCtx.Err() != nil {
 		if c, ok := engine.CancelCause(runCtx); ok && r.ctx.Err() == nil {
 			r.cancelQueued(f, sec, c.By)
 			return

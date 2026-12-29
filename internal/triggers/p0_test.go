@@ -269,7 +269,15 @@ on_failure:
 		t.Fatalf("cancelled queued run = %+v", got2)
 	}
 
-	// Cancel running run f1
+	// Cancel running run f1, once its step is in flight
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if got, err := db.Get(f1.ID); err == nil && len(got.Steps) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("f1 started no step")
+		}
+	}
 	if !r.Cancel(f1.ID, "keith") {
 		t.Fatalf("Cancel(f1) returned false")
 	}
