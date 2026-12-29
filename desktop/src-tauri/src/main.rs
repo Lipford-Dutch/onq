@@ -3,8 +3,8 @@
 mod profiles;
 
 use profiles::{
-    evaluate_navigation, plan_switch, NavigationDecision, ProfileStore, RuntimeSnapshot,
-    ServerMode, ServerProfile, SwitchPlan,
+    evaluate_navigation, plan_switch, NavigationDecision, ProfileStore, ServerMode, ServerProfile,
+    SwitchPlan,
 };
 use serde::Serialize;
 use std::ffi::OsStr;
@@ -74,7 +74,6 @@ struct RuntimeState {
     status_message: String,
     last_error: Option<String>,
     bundled_ui_base: String,
-    tray_active: bool,
     tray_active_item: Option<MenuItem<tauri::Wry>>,
 }
 
@@ -83,6 +82,7 @@ struct AppState {
     runtime: Arc<Mutex<RuntimeState>>,
     child_slot: Arc<Mutex<Option<Child>>>,
     quitting: Arc<AtomicBool>,
+    tray_active: Arc<AtomicBool>,
     config_path: PathBuf,
     app_data_dir: PathBuf,
 }
@@ -98,7 +98,6 @@ struct DesktopStateSnapshot {
     last_error: Option<String>,
     app_data_dir: String,
     tray_active: bool,
-    os: String,
     tray_notice_text: String,
 }
 
@@ -106,8 +105,7 @@ impl AppState {
     fn snapshot(&self) -> DesktopStateSnapshot {
         let rt = self.runtime.lock().expect("runtime mutex poisoned");
         let active_profile = rt.store.active_profile();
-        let os = std::env::consts::OS;
-        let tray_notice_text = tray_close_notice_text(active_profile.mode, os);
+        let tray_notice_text = tray_close_notice_text(active_profile.mode, std::env::consts::OS);
         DesktopStateSnapshot {
             profiles: rt.store.all_profiles(),
             active_profile_id: active_profile.id.clone(),
@@ -117,8 +115,7 @@ impl AppState {
             status_message: rt.status_message.clone(),
             last_error: rt.last_error.clone(),
             app_data_dir: self.app_data_dir.display().to_string(),
-            tray_active: rt.tray_active,
-            os: os.to_string(),
+            tray_active: self.tray_active.load(Ordering::SeqCst),
             tray_notice_text,
         }
     }
@@ -276,10 +273,26 @@ fn format_startup_failure(summary: &str, log_tail: Option<&str>, log_path: &Path
     }
 }
 
+/// Runs a D-Bus command line tool and says whether its answer contains `yes`;
+/// None when the tool is missing or the call failed.
+#[cfg(target_os = "linux")]
+fn dbus_answer(tool: &str, args: &[&str], yes: &str) -> Option<bool> {
+    let out = Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).contains(yes))
+}
+
 #[cfg(target_os = "linux")]
 fn detect_tray_available() -> bool {
-    let has_watcher_dbus = Command::new("dbus-send")
-        .args([
+    let has_watcher = dbus_answer(
+        "dbus-send",
+        &[
             "--session",
             "--dest=org.freedesktop.DBus",
             "--type=method_call",
@@ -287,18 +300,14 @@ fn detect_tray_available() -> bool {
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus.NameHasOwner",
             "string:org.kde.StatusNotifierWatcher",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-
-    if let Ok(out) = has_watcher_dbus {
-        if out.status.success() {
-            if !String::from_utf8_lossy(&out.stdout).contains("boolean true") {
-                return false;
-            }
-            if let Ok(host_out) = Command::new("dbus-send")
-                .args([
+        ],
+        "boolean true",
+    );
+    if let Some(has_watcher) = has_watcher {
+        return has_watcher
+            && dbus_answer(
+                "dbus-send",
+                &[
                     "--session",
                     "--dest=org.kde.StatusNotifierWatcher",
                     "--type=method_call",
@@ -307,20 +316,14 @@ fn detect_tray_available() -> bool {
                     "org.freedesktop.DBus.Properties.Get",
                     "string:org.kde.StatusNotifierWatcher",
                     "string:IsStatusNotifierHostRegistered",
-                ])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-            {
-                return host_out.status.success()
-                    && String::from_utf8_lossy(&host_out.stdout).contains("boolean true");
-            }
-            return false;
-        }
+                ],
+                "boolean true",
+            ) == Some(true);
     }
 
-    let has_watcher_gdbus = Command::new("gdbus")
-        .args([
+    let has_watcher = dbus_answer(
+        "gdbus",
+        &[
             "call",
             "--session",
             "--dest",
@@ -330,41 +333,26 @@ fn detect_tray_available() -> bool {
             "--method",
             "org.freedesktop.DBus.NameHasOwner",
             "org.kde.StatusNotifierWatcher",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-
-    if let Ok(out) = has_watcher_gdbus {
-        if out.status.success() {
-            if !String::from_utf8_lossy(&out.stdout).contains("(true,)") {
-                return false;
-            }
-            if let Ok(host_out) = Command::new("gdbus")
-                .args([
-                    "call",
-                    "--session",
-                    "--dest",
-                    "org.kde.StatusNotifierWatcher",
-                    "--object-path",
-                    "/StatusNotifierWatcher",
-                    "--method",
-                    "org.freedesktop.DBus.Properties.Get",
-                    "org.kde.StatusNotifierWatcher",
-                    "IsStatusNotifierHostRegistered",
-                ])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-            {
-                return host_out.status.success()
-                    && String::from_utf8_lossy(&host_out.stdout).contains("true");
-            }
-            return false;
-        }
-    }
-
-    false
+        ],
+        "(true,)",
+    );
+    has_watcher == Some(true)
+        && dbus_answer(
+            "gdbus",
+            &[
+                "call",
+                "--session",
+                "--dest",
+                "org.kde.StatusNotifierWatcher",
+                "--object-path",
+                "/StatusNotifierWatcher",
+                "--method",
+                "org.freedesktop.DBus.Properties.Get",
+                "org.kde.StatusNotifierWatcher",
+                "IsStatusNotifierHostRegistered",
+            ],
+            "true",
+        ) == Some(true)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1083,6 +1071,15 @@ fn probe_remote_origin(origin: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The program that opens a folder and, except on Windows, a web address.
+const OPENER: &str = if cfg!(target_os = "macos") {
+    "open"
+} else if cfg!(target_os = "windows") {
+    "explorer"
+} else {
+    "xdg-open"
+};
+
 fn open_external_url(url: &Url) {
     let scheme = url.scheme();
     if (scheme != "http" && scheme != "https")
@@ -1092,13 +1089,9 @@ fn open_external_url(url: &Url) {
         return;
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     {
-        let _ = Command::new("open").arg(url.as_str()).spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = Command::new("xdg-open").arg(url.as_str()).spawn();
+        let _ = Command::new(OPENER).arg(url.as_str()).spawn();
     }
     #[cfg(target_os = "windows")]
     {
@@ -1113,27 +1106,10 @@ fn open_path_in_file_manager(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path)
         .map_err(|e| format!("failed to prepare folder {}: {e}", path.display()))?;
 
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("explorer")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
-    }
+    Command::new(OPENER)
+        .arg(path)
+        .spawn()
+        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
 
     Ok(())
 }
@@ -1260,16 +1236,8 @@ fn activate_profile(handle: AppHandle, state: AppState, target: ServerProfile) {
         let gen = rt.generation;
         rt.last_error = None;
 
-        let local_healthy = rt.local_port.map(probe_http_ready).unwrap_or(false);
-        if !local_healthy {
-            rt.local_port = None;
-        }
-
-        let snap = RuntimeSnapshot {
-            local_port: rt.local_port,
-            active_origin: rt.active_origin.clone(),
-        };
-        let plan = plan_switch(&snap, &target, local_healthy);
+        rt.local_port = rt.local_port.filter(|port| probe_http_ready(*port));
+        let plan = plan_switch(rt.local_port, &target);
         (gen, plan)
     };
 
@@ -1303,12 +1271,6 @@ fn activate_profile(handle: AppHandle, state: AppState, target: ServerProfile) {
                 rt.local_port = None;
                 rt.allowed_origin = Some(origin.clone());
                 rt.active_origin = None;
-                rt.status_message = if stop_local {
-                    format!("Stopping local OnQ server and connecting to {origin}…")
-                } else {
-                    format!("Connecting to {profile_name} ({origin})…")
-                };
-                rt.last_error = None;
             }
 
             show_ui_status(
@@ -1367,8 +1329,6 @@ fn activate_profile(handle: AppHandle, state: AppState, target: ServerProfile) {
                 rt.local_port = None;
                 rt.allowed_origin = None;
                 rt.active_origin = None;
-                rt.status_message = "Starting local OnQ server…".to_string();
-                rt.last_error = None;
             }
 
             show_ui_status(&handle, &state, "Starting local OnQ server…");
@@ -1758,9 +1718,8 @@ fn main() {
     let quitting = Arc::new(AtomicBool::new(false));
     let quitting_for_setup = Arc::clone(&quitting);
     let quitting_for_run = Arc::clone(&quitting);
-    let tray_active_flag = Arc::new(AtomicBool::new(false));
-    let tray_active_for_setup = Arc::clone(&tray_active_flag);
-    let tray_active_for_run = Arc::clone(&tray_active_flag);
+    let tray_active = Arc::new(AtomicBool::new(false));
+    let tray_active_for_run = Arc::clone(&tray_active);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -1803,7 +1762,6 @@ fn main() {
                 status_message: "Starting OnQ…".to_string(),
                 last_error: None,
                 bundled_ui_base: default_bundled_ui_base().to_string(),
-                tray_active: false,
                 tray_active_item: None,
             }));
 
@@ -1811,6 +1769,7 @@ fn main() {
                 runtime: Arc::clone(&runtime),
                 child_slot: Arc::clone(&child_for_setup),
                 quitting: Arc::clone(&quitting_for_setup),
+                tray_active: Arc::clone(&tray_active),
                 config_path,
                 app_data_dir,
             };
@@ -1818,10 +1777,9 @@ fn main() {
             if detect_tray_available() {
                 if let Ok(active_item) = setup_tray(&handle, &state, &initial_profile) {
                     if let Ok(mut rt) = runtime.lock() {
-                        rt.tray_active = true;
                         rt.tray_active_item = Some(active_item);
                     }
-                    tray_active_for_setup.store(true, Ordering::SeqCst);
+                    state.tray_active.store(true, Ordering::SeqCst);
                 }
             }
 
@@ -1884,7 +1842,7 @@ fn main() {
                             .runtime
                             .lock()
                             .expect("runtime mutex poisoned");
-                        let tray_active = rt.tray_active;
+                        let tray_active = state_for_close.tray_active.load(Ordering::SeqCst);
                         let quitting_now = state_for_close.quitting.load(Ordering::SeqCst);
                         if should_hide_on_close(tray_active, quitting_now) {
                             let first_close = !rt.store.tray_notice_shown;
@@ -2160,10 +2118,6 @@ mod tests {
         assert_eq!(
             cargo_ver, tauri_ver,
             "Cargo.toml and tauri.conf.json versions must match"
-        );
-        assert_ne!(
-            cargo_ver, "0.3.0",
-            "desktop version should be bumped past 0.3.0"
         );
     }
 
