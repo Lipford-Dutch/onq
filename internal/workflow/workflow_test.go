@@ -544,6 +544,9 @@ func TestParseJSONKeepsIntegers(t *testing.T) {
 		`${string(parse_json(trigger.body.raw).id)}`: "1234567890123456789",
 		`${parse_json(trigger.body.raw).id}`:         int64(1234567890123456789),
 		`${parse_json(trigger.body.raw).f}`:          1.5,
+		`${parse_json("9007199254740993")}`:          int64(9007199254740993),
+		`${parse_json("9007199254740993.0")}`:        int64(9007199254740993),
+		`${parse_json("9.007199254740993e15")}`:      int64(9007199254740993),
 		`${parse_json(trigger.body.raw).big}`:        1.2345678901234568e+29,
 	} {
 		tmpl, _, msgs := compileString(src, sc)

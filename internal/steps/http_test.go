@@ -353,3 +353,23 @@ func TestHTTPQueryKeepsOtherParameters(t *testing.T) {
 		}
 	}
 }
+
+// A JSON response keeps the digits of a large id, however it is written.
+func TestHTTPOutputNumbers(t *testing.T) {
+	for _, in := range []string{"9007199254740993", "9007199254740993.0", "9.007199254740993e15"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"list":[{"id":`+in+`}]}`)
+		}))
+		step := HTTP{MaxBody: 1024}
+		got, err := step.Run(t.Context(), map[string]any{"url": srv.URL, "method": "GET"})
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"list": []any{map[string]any{"id": int64(9007199254740993)}}}
+		if body := got.(map[string]any)["body"]; !reflect.DeepEqual(body, want) {
+			t.Errorf("%s: body %#v, want %#v", in, body, want)
+		}
+	}
+}
