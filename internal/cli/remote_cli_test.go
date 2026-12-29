@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -751,6 +753,116 @@ func TestPullExistingNames(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "workflows", slug+".yaml")); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// The names Windows refuses in a file are refused for the default
+// destination before any request, and still work with --out.
+func TestPullRefusesWindowsCharacters(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"text": string(sampleWorkflow)})
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	env := map[string]string{"ONQ_DATA": dir, "ONQ_URL": srv.URL}
+	for i, c := range []string{"?", "*", "<", ">", "|", `"`} {
+		slug := "a" + c + "b"
+		requests = 0
+		if code, _, stderr := runEnv(t, env, "pull", slug, "--force"); code != exit.Usage || !strings.Contains(stderr, "--out") || requests != 0 {
+			t.Errorf("pull %q: exit %d, %d requests, stderr %q", slug, code, requests, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "workflows")); !os.IsNotExist(err) {
+			t.Errorf("pull %q made the workflows folder: %v", slug, err)
+		}
+		path := filepath.Join(dir, strconv.Itoa(i)+".yaml")
+		code, _, stderr := runEnv(t, env, "pull", slug, "--out", path)
+		if sc, _ := readSidecar(path); code != exit.OK || sc.Slug != slug {
+			t.Errorf("pull %q --out: exit %d, stderr %q, sidecar %+v", slug, code, stderr, sc)
+		}
+		// Windows itself agrees that no file can have the name.
+		if runtime.GOOS == "windows" {
+			if err := os.WriteFile(filepath.Join(dir, slug+".yaml"), nil, 0o600); err == nil {
+				t.Errorf("Windows wrote a file named %q", slug+".yaml")
+			}
+		}
+	}
+}
+
+// Two slugs whose files are one file on this disk: the second pull changes
+// nothing. Links stand in for a disk that ignores case or Unicode form, and
+// on such a disk (macOS, Windows) the names themselves do.
+func TestPullKeepsOtherWorkflowsFile(t *testing.T) {
+	names := [][2]string{{"hello", "Hello"}, {"caf\u00e9", "cafe\u0301"}}
+	for _, linked := range []bool{true, false} {
+		for _, n := range names {
+			t.Run(fmt.Sprintf("linked=%v/%+q", linked, n[0]), func(t *testing.T) {
+				first, second := n[0], n[1]
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					text := string(sampleWorkflow)
+					if strings.HasSuffix(r.URL.Path, "/"+second) {
+						text += "# another workflow\n"
+					}
+					json.NewEncoder(w).Encode(map[string]string{"text": text})
+				}))
+				defer srv.Close()
+				dir := t.TempDir()
+				env := map[string]string{"ONQ_DATA": dir, "ONQ_URL": srv.URL}
+				path := func(slug string) string { return filepath.Join(dir, "workflows", slug+".yaml") }
+				if code, _, stderr := runEnv(t, env, "pull", first); code != exit.OK {
+					t.Fatalf("first pull: exit %d, %s", code, stderr)
+				}
+				_, err := os.Stat(path(second))
+				if same := err == nil; linked == same {
+					t.Skipf("this disk takes %+q and %+q for one name: %v", first, second, same)
+				}
+				if linked {
+					for _, l := range [][2]string{{path(first), path(second)}, {sidecarPath(path(first)), sidecarPath(path(second))}} {
+						if err := os.Link(l[0], l[1]); err != nil {
+							t.Skip(err)
+						}
+					}
+				}
+				before, _ := os.ReadFile(path(second))
+				side, _ := os.ReadFile(sidecarPath(path(second)))
+				code, _, stderr := runEnv(t, env, "pull", second)
+				if code != exit.Error || !strings.Contains(stderr, "--out") || !strings.Contains(stderr, first) {
+					t.Errorf("second pull: exit %d, stderr %q", code, stderr)
+				}
+				after, _ := os.ReadFile(path(second))
+				sideAfter, _ := os.ReadFile(sidecarPath(path(second)))
+				if string(before) != string(after) || string(side) != string(sideAfter) || len(side) == 0 {
+					t.Errorf("the second pull changed the first workflow or its sync file: %s", sideAfter)
+				}
+				if code, _, stderr := runEnv(t, env, "pull", first); code != exit.OK {
+					t.Errorf("pulling %+q again: exit %d, %s", first, code, stderr)
+				}
+				if code, _, stderr := runEnv(t, env, "pull", second, "--out", filepath.Join(dir, "other.yaml")); code != exit.OK {
+					t.Errorf("--out: exit %d, %s", code, stderr)
+				}
+				if code, _, stderr := runEnv(t, env, "pull", second, "--force"); code != exit.OK {
+					t.Errorf("--force: exit %d, %s", code, stderr)
+				}
+				if sc, _ := readSidecar(path(second)); sc.Slug != second {
+					t.Errorf("after --force the sync file names %+q", sc.Slug)
+				}
+			})
+		}
+	}
+}
+
+// A sync file whose workflow is gone holds nothing to protect.
+func TestPullOverStaleSyncFile(t *testing.T) {
+	dir, env := pullServer(t, string(sampleWorkflow))
+	path := filepath.Join(dir, "workflows", "hello.yaml")
+	if err := writeSidecar(path, "Hello", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runEnv(t, env, "pull", "hello"); code != exit.OK {
+		t.Errorf("exit %d, %s", code, stderr)
 	}
 }
 
