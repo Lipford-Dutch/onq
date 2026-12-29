@@ -243,9 +243,9 @@ func runPush(c *Context) int {
 	}
 	switch {
 	case kept && serverOn:
-		fmt.Fprintln(c.Env.Stdout, "It stays on on the server; only your copy is paused.")
+		fmt.Fprintln(c.Env.Stdout, "On the server it is now on; only your copy is paused.")
 	case kept:
-		fmt.Fprintln(c.Env.Stdout, "It stays paused on the server; only your copy is on.")
+		fmt.Fprintln(c.Env.Stdout, "On the server it is now paused; only your copy is on.")
 	case hasSidecar && sc.Slug != slug && ok:
 		fmt.Fprintf(c.Env.Stdout, "It is %s there, as your copy is.\n", onOff(on))
 	}

@@ -170,7 +170,7 @@ func TestPushLeavesServerOn(t *testing.T) {
 					t.Fatal(err)
 				}
 				out := s.run("push", "hello")
-				if want := strings.Replace(text, "one", word, 1); s.text != want || !strings.Contains(out, "stays on") {
+				if want := strings.Replace(text, "one", word, 1); s.text != want || !strings.Contains(out, "it is now on") {
 					t.Errorf("the server has %q, want %q; push prints %q", s.text, want, out)
 				}
 				if _, on := s.local(); on {
@@ -220,10 +220,10 @@ func TestPushKeepsServerState(t *testing.T) {
 		enable   bool
 		says     string
 	}{
-		{"on, pulled paused", true, false, "stays on on the server"},
+		{"on, pulled paused", true, false, "On the server it is now on"},
 		{"on, pulled on", true, true, ""},
 		{"paused, pulled paused", false, false, ""},
-		{"paused, pulled on", false, true, "stays paused on the server"},
+		{"paused, pulled on", false, true, "On the server it is now paused"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srvDir, dir := t.TempDir(), t.TempDir()
@@ -258,7 +258,7 @@ func TestPushKeepsServerState(t *testing.T) {
 				if want := strings.Replace(text, "one", word, 1); err != nil || string(got) != want {
 					t.Errorf("the server has %q (%v), want %q", got, err, want)
 				}
-				if !strings.Contains(out, c.says) || c.says == "" && strings.Contains(out, "stays") {
+				if !strings.Contains(out, c.says) || c.says == "" && strings.Contains(out, "On the server") {
 					t.Errorf("push prints %q", out)
 				}
 			}
@@ -267,7 +267,7 @@ func TestPushKeepsServerState(t *testing.T) {
 			if on, ok := workflowOn(string(got)); err != nil || !ok || on != c.enable {
 				t.Errorf("the copy is on=%v (%v), want %v: %q", on, err, c.enable, got)
 			}
-			if strings.Contains(out, "stays") || c.says != "" && !strings.Contains(out, "as your copy is") {
+			if strings.Contains(out, "On the server") || c.says != "" && !strings.Contains(out, "as your copy is") {
 				t.Errorf("push --slug copy prints %q", out)
 			}
 			// The copy did not make push forget the first workflow.
@@ -350,6 +350,33 @@ func TestPushIgnoresALocalSwitch(t *testing.T) {
 	s.run("push", "hello")
 	if got, err := os.ReadFile(filepath.Join(srvDir, "workflows", "hello.yaml")); err != nil || string(got) != hookOn {
 		t.Errorf("the server has %q (%v)", got, err)
+	}
+}
+
+// A sync record from v0.6.0 or older does not say whether the server's
+// workflow is on: the first push sends the copy's state, and records it for
+// the next.
+func TestPushFromAnOlderSyncRecord(t *testing.T) {
+	off := strings.Replace(hookOn, "\n", "\nenabled: false\n", 1)
+	s := newOneWorkflowServer(t, off)
+	s.run("pull", "hello")
+	s.run("--data", s.dir, "resume", "hello")
+	sc, ok := readSidecar(s.path())
+	if !ok || sc.Server != "false" || sc.Local == "" {
+		t.Fatalf("the record is %+v", sc)
+	}
+	sc.Server, sc.Local = "", ""
+	if err := writeSidecar(s.path(), sc); err != nil {
+		t.Fatal(err)
+	}
+	s.run("push", "hello")
+	if on, ok := workflowOn(s.text); !ok || !on {
+		t.Errorf("the first push sent %q, want the copy's state, on", s.text)
+	}
+	s.run("--data", s.dir, "pause", "hello")
+	s.run("push", "hello")
+	if on, ok := workflowOn(s.text); !ok || !on {
+		t.Errorf("the second push did not keep the server's state: %q", s.text)
 	}
 }
 

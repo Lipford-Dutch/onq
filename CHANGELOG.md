@@ -18,7 +18,8 @@ Changed:
   change it there, use `onq pause` or `onq resume` against the server. Pushed
   to another `--slug`, the new workflow is on or paused as your copy is.
 - Update OnQ everywhere you push from: an older version sends your copy's own
-  state, and so can switch the workflow off or on on the server.
+  state, and so can switch the workflow off or on on the server. So does the
+  first push from a sync file it wrote: pull again after updating.
 - `onq pull` without `--out` refuses a workflow name that holds `?`, `*`, `<`,
   `>`, `|` or `"`, on every platform and before it contacts the server: Windows
   allows none of them in a file name. Such a pull used to work on Linux and
