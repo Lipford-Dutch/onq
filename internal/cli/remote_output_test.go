@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,9 @@ func TestRemoteTextIsEscaped(t *testing.T) {
 			t.Errorf("%s: exit %d, stderr %q", line, code, stderr)
 		}
 		checkSafe(t, line, stdout+stderr)
+		if strings.Contains(stderr, "\nFORGED") {
+			t.Errorf("%s lets a server's error start a line:\n%s", line, stderr)
+		}
 	}
 }
 
@@ -153,6 +157,71 @@ func TestRemoteLogStreamIsEscaped(t *testing.T) {
 		t.Errorf("exit %d\n%q\n%q", code, stdout, stderr)
 	}
 	checkSafe(t, "logs --follow", stdout+stderr)
+	if strings.Contains(stdout+stderr, "\nFORGED") {
+		t.Errorf("logs --follow lets a server's text start a line:\n%s%s", stdout, stderr)
+	}
+}
+
+// A name longer than the widest column fmt can pad prints without breaking
+// its row, and does not widen every short row under it.
+func TestRemoteOversizedFields(t *testing.T) {
+	huge := strings.Repeat("a", 1_000_001)
+	list := func(long map[string]any, short map[string]any) []any {
+		rows := []any{long}
+		for range 50 {
+			rows = append(rows, short)
+		}
+		return rows
+	}
+	steps := list(map[string]any{"name": huge, "status": huge, "kind": "stop"}, map[string]any{"name": "s", "status": "ok", "kind": "stop"})
+	run := map[string]any{"id": 7, "workflow": "w", "status": "ok", "steps": steps}
+	started := map[string]any{"run_id": 7, "completed": true, "run": run}
+	answers := map[string]any{
+		"/api/v1/workflows":           map[string]any{"workflows": list(map[string]any{"slug": huge, "trigger": huge, "valid": true}, map[string]any{"slug": "w", "valid": true})},
+		"/api/v1/runs":                map[string]any{"runs": list(map[string]any{"id": 2, "workflow": huge, "status": huge}, map[string]any{"id": 1, "workflow": "w", "status": "ok"})},
+		"/api/v1/runs/7":              run,
+		"/api/v1/runs/7/rerun":        started,
+		"/api/v1/workflows/w/run":     started,
+		"/api/v1/workflows/w/dry-run": map[string]any{"workflow": "w", "steps": steps},
+		"/api/v1/mcp-servers":         map[string]any{"servers": list(map[string]any{"name": huge, "transport": huge}, map[string]any{"name": "m", "transport": "http"})},
+		"/api/v1/mcp-servers/m/tools": map[string]any{"tools": []any{map[string]any{"name": "t", "input_schema": map[string]any{"properties": map[string]any{huge: map[string]any{"type": huge}, "b": map[string]any{}}}}}},
+		"/api/v1/agents":              map[string]any{"agents": list(map[string]any{"name": huge, "kind": huge, "url": huge}, map[string]any{"name": "a", "kind": "url"})},
+		"/api/v1/tokens":              map[string]any{"tokens": list(map[string]any{"id": huge, "name": huge, "scopes": []string{huge}, "workflows": []string{huge}}, map[string]any{"id": "t", "name": "t"})},
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(answers[r.URL.Path])
+	}))
+	defer ts.Close()
+	for _, line := range []string{"list", "runs", "show 7", "run w", "run w --dry-run", "rerun 7", "mcp list", "mcp list m", "agents list", "tokens list"} {
+		_, stdout, stderr := runEnv(t, nil, append([]string{"--url", ts.URL}, strings.Fields(line)...)...)
+		if !strings.Contains(stdout, "aaa") || strings.Contains(stdout, "%!") {
+			t.Errorf("%s does not print the long name: %.80q %.200s", line, stdout, stderr)
+		}
+		if len(stdout) > 4*len(huge) {
+			t.Errorf("%s prints %d bytes for a few short rows and one long one", line, len(stdout))
+		}
+	}
+}
+
+// An event with anything after its JSON is not an event.
+func TestRemoteLogStreamDropsMalformedEvents(t *testing.T) {
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls++; calls == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, `data: {"seq":4,"type":"good"}`+"\n\n"+`data: {"seq":5,"type":"stray"}]`+"\n\n"+`data: {"seq":6,"type":"twice"} {}`+"\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"detail":"done"}`)
+	}))
+	defer ts.Close()
+	_, stdout, _ := runEnv(t, nil, "--url", ts.URL, "logs", "--follow", "--after", "3")
+	if !strings.Contains(stdout, "good") || strings.Contains(stdout, "stray") || strings.Contains(stdout, "twice") {
+		t.Errorf("stream prints:\n%s", stdout)
+	}
 }
 
 // A whole number past 2^53 in a payload, an input, an output or an event
@@ -197,8 +266,9 @@ func TestRemoteKeepsWholeNumbersExact(t *testing.T) {
 	}
 }
 
-// show of a for_each step that failed prints the same lines against a
-// server as on the machine itself, items included.
+// show of a for_each step that failed lists the same items against a server
+// as on the machine itself. Only the item rows are compared: the server's
+// times are in whole milliseconds, so a duration may round differently.
 func TestRemoteShowPrintsForEachItems(t *testing.T) {
 	skipWithoutShell(t)
 	dir := t.TempDir()
@@ -223,7 +293,15 @@ steps:
 		t.Fatalf("local show has no items:\n%s", local)
 	}
 	_, remote, stderr := runEnv(t, map[string]string{"ONQ_TOKEN": tok}, "--url", base, "show", "1")
-	if remote != local {
+	items := func(s string) (rows []string) {
+		for _, line := range strings.Split(s, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "item ") {
+				rows = append(rows, line)
+			}
+		}
+		return rows
+	}
+	if got, want := items(remote), items(local); len(want) != 3 || !slices.Equal(got, want) {
 		t.Errorf("remote show differs from local.\nremote:\n%s%s\nlocal:\n%s", remote, stderr, local)
 	}
 }

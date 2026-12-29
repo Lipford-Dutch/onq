@@ -149,7 +149,7 @@ func runMCP(c *Context) int {
 			if a.Required {
 				req = "required"
 			}
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", out.Line(a.Name), out.Line(a.Type), req, oneLine(a.Description))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", column(a.Name), column(a.Type), req, oneLine(a.Description))
 		}
 		tw.Flush()
 		for _, line := range strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n") {

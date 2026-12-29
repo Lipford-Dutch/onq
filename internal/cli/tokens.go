@@ -148,7 +148,7 @@ func (c *Context) printTokensList(list []tokens.Token) int {
 		if t.ExpiresAt != nil {
 			exp = t.ExpiresAt.UTC().Format(time.RFC3339)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", out.Line(t.ID), out.Line(t.Name), out.Line(strings.Join(sc, ",")), out.Line(wfs), exp)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", column(t.ID), column(t.Name), column(strings.Join(sc, ",")), column(wfs), exp)
 	}
 	tw.Flush()
 	return exit.OK

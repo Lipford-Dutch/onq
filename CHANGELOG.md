@@ -13,7 +13,9 @@ Security:
   to a new, owner-only file each time.
 - Text that comes from a server, or from an MCP server's tool list, prints
   with its control and bidirectional characters escaped in every command, so
-  it cannot recolor, retitle or rewrite the terminal.
+  it cannot recolor, retitle or rewrite the terminal. An error of several
+  lines is indented after the first, so no line of it looks like a message of
+  its own, and one very long value no longer widens a whole table.
 
 Fixed:
 

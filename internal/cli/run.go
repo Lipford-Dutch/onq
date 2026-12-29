@@ -220,14 +220,29 @@ func statusWidth(lines []stepLine) int {
 	for _, s := range lines {
 		n = max(n, len(s.status))
 	}
-	return n
+	return min(n, maxColumn)
+}
+
+// maxColumn is the widest a column is made for one long value. fmt refuses
+// to pad past a million, and a server chooses what it sends.
+const maxColumn = 500
+
+// column is s as one cell of a table laid out by tabwriter, which pads every
+// other row to the longest cell: escaped, and cut at maxColumn.
+func column(s string) string {
+	s = out.Line(s)
+	if r := []rune(s); len(r) > maxColumn {
+		s = string(r[:maxColumn]) + "…"
+	}
+	return s
 }
 
 // printSteps prints one line per attempt: status, step, duration, the
 // attempt when the step may have more than one, and the error or the
 // reason a stop step gave.
-// The name column is width wide and the status column sw.
+// The name column is width wide, at most maxColumn, and the status column sw.
 func printSteps(p *out.Printer, lines []stepLine, r *secrets.Redactor, width, sw int) {
+	width = min(width, maxColumn)
 	for _, s := range lines {
 		dur, notes := "", []string{}
 		if s.status != out.Skipped {
@@ -266,6 +281,7 @@ func printDryRun(c *Context, res *engine.DryRunResult) {
 	for _, s := range res.Steps {
 		width = max(width, len(s.Name))
 	}
+	width = min(width, maxColumn)
 	for _, s := range res.Steps {
 		label := "run"
 		switch {

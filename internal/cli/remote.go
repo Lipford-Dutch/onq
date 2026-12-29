@@ -158,9 +158,10 @@ type cliErrorJSON struct {
 }
 
 // errorText is an error's detail for the terminal: it may run over several
-// lines, as validation errors do, and may hold what a server sent.
+// lines, as validation errors do, and may hold what a server sent. The lines
+// after the first are indented, so none can pass for a message of its own.
 func errorText(s string) string {
-	return strings.ReplaceAll(out.Text(s), "\r", `\u000d`)
+	return strings.NewReplacer("\r", `\u000d`, "\n", "\n  ").Replace(out.Text(s))
 }
 
 func (c *Context) writeCLIError(httpStatus int, code, detail string) {
@@ -402,7 +403,13 @@ func (rc *remoteClient) doWithClient(ctx context.Context, client *http.Client, m
 func decodeRemote(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	return dec.Decode(v)
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("more follows the JSON value")
+	}
+	return nil
 }
 
 func parseMediaType(raw string) string {
@@ -515,7 +522,7 @@ func (c *Context) remoteList(rc *remoteClient) int {
 		if !e.Valid {
 			trigger = "invalid: onq validate " + e.Slug
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", out.Line(e.Slug), out.Line(trigger), e.Steps, out.Line(e.Name))
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", column(e.Slug), column(trigger), e.Steps, out.Line(e.Name))
 	}
 	tw.Flush()
 	return exit.OK
@@ -903,6 +910,7 @@ func (c *Context) remoteRuns(rc *remoteClient, wf string, limit int, query, from
 		wfw = max(wfw, len(out.Line(r.Workflow)))
 		sw = max(sw, len(r.Status))
 	}
+	wfw, sw = min(wfw, maxColumn), min(sw, maxColumn)
 	head := fmt.Sprintf("%-*s  %*s  %-*s  %-19s  %6s  %s", sw, "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
 	fmt.Fprintln(p.Writer(), head)
 	for _, r := range parsed.Runs {
@@ -1109,7 +1117,7 @@ func (c *Context) remoteMCPList(rc *remoteClient, server string) int {
 			if s.Transport == "stdio" {
 				target = strings.Join(s.Command, " ")
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", out.Line(s.Name), out.Line(s.Transport), out.Line(target))
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", column(s.Name), column(s.Transport), out.Line(target))
 		}
 		tw.Flush()
 		return exit.OK
@@ -1162,7 +1170,7 @@ func (c *Context) remoteMCPList(rc *remoteClient, server string) int {
 			if a.Required {
 				req = "required"
 			}
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", out.Line(a.Name), out.Line(a.Type), req, oneLine(a.Description))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", column(a.Name), column(a.Type), req, oneLine(a.Description))
 		}
 		tw.Flush()
 		for _, line := range strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n") {
@@ -1207,7 +1215,7 @@ func (c *Context) remoteAgentsList(rc *remoteClient) int {
 		if a.Kind == "command" {
 			target, model = strings.Join(a.Command, " "), "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", out.Line(a.Name), out.Line(a.Kind), out.Line(target), out.Line(model))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", column(a.Name), column(a.Kind), column(target), out.Line(model))
 	}
 	tw.Flush()
 	return exit.OK
