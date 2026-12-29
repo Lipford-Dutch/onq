@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -317,12 +318,20 @@ func (h *Handler) decodeBody(r *http.Request, dst any) error {
 }
 
 // parseLimit reads ?limit=: def without one, and at most maxVal. It answers
-// 400 and returns false when limit is not a positive number.
+// 400 and returns false when limit is given but is not one positive number,
+// or when the query cannot be read: Query() drops such a part, which would
+// look like a filter that was never sent.
 func parseLimit(w http.ResponseWriter, r *http.Request, def, maxVal int) (int, bool) {
-	raw := r.URL.Query().Get("limit")
-	if raw == "" {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid query", err.Error(), nil)
+		return 0, false
+	}
+	given, ok := q["limit"]
+	if !ok {
 		return def, true
 	}
+	raw := strings.Join(given, ",")
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 1 {
 		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid limit", fmt.Sprintf("limit %q must be a number from 1 to %d", raw, maxVal), nil)

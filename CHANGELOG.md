@@ -5,6 +5,24 @@ a person running OnQ can now do.
 
 ## Unreleased
 
+Changed:
+
+- JSON must end where its value ends. `{"a":1}}` used to be read as
+  `{"a":1}` and is now refused, so a workflow that relied on it can stop
+  working: a webhook whose sender adds a stray `}` or `]` to a JSON body is
+  answered 400 and does not fire, and an HTTP step fails when the response
+  says it is JSON (`application/json` or `+json`) and ends that way. The same
+  holds for a payload and for an agent's JSON answer. A body sent as plain
+  text is not affected.
+- A token's expiry is read whole: `1.5d` or `7xd` is refused instead of
+  taken as 1 or 7 days. The most is `36500d` (100 years), so a larger number
+  of days that used to work is refused too; the largest ones made a token
+  that had already expired. This holds for `onq tokens create` and for the
+  Tokens page. For a later date give the date itself.
+- `GET /api/v1/runs` and `/api/v1/events` answer 400 to a `limit` that is
+  empty, repeated or not a positive number, and to a query they cannot
+  decode, instead of leaving that part out.
+
 Security:
 
 - The desktop app accepts a server address only as it will be saved: one that
@@ -36,14 +54,6 @@ Fixed:
 - `cancel --json` with no server answers with an error object.
 - `logs --follow` stops with the reason when the run history cannot be read
   any more.
-- A token's expiry is read whole: `1.5d` or `7xd` is refused instead of
-  taken as 1 or 7 days, and so is a number of days too large to count, which
-  made a token that had already expired. This holds for `onq tokens create`
-  and for the Tokens page.
-- `GET /api/v1/runs` and `/api/v1/events` answer 400 to a `limit` that is not
-  a positive number, not the default page.
-- JSON with a stray closing brace or bracket after it is refused, in a
-  payload, a webhook's body, an HTTP response and an agent's answer.
 
 ## 0.4.1 (2026-12-24)
 
