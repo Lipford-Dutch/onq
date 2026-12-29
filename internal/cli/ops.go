@@ -645,9 +645,12 @@ func (c *Context) runRemoteLogs(rc *remoteClient, wf string, after int64, limit 
 
 func fetchNewestLocalEvents(db *store.DB, wf string, limit int) ([]store.Event, bool, error) {
 	const pageSize = 500
-	var cursor int64
+	cursor, err := db.TailCursor(store.EventFilter{Workflow: wf}, limit)
+	if err != nil {
+		return nil, false, err
+	}
 	var tail []store.Event
-	hasOlder := false
+	hasOlder := cursor != 0
 	for {
 		batch, err := db.ListEvents(store.EventFilter{After: cursor, Workflow: wf, Limit: pageSize})
 		if err != nil {

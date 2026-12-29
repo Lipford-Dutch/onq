@@ -121,6 +121,10 @@ func runMCP(c *Context) int {
 	for _, t := range tools {
 		list = append(list, mcpToolJSON{Name: t.Name, Description: t.Description, Arguments: arguments(t.InputSchema)})
 	}
+	return c.printMCPTools(name, list)
+}
+
+func (c *Context) printMCPTools(name string, list []mcpToolJSON) int {
 	if c.JSON {
 		c.writeJSON(map[string]any{"server": name, "tools": list})
 		return exit.OK
@@ -169,6 +173,10 @@ func mcpListServers(c *Context, m *mcp.Manager) int {
 		}
 		list = append(list, mcpServerJSON{Name: n, Transport: s.Transport(), Command: cmd, URL: s.URL})
 	}
+	return c.printMCPServers(list, false)
+}
+
+func (c *Context) printMCPServers(list []mcpServerJSON, remote bool) int {
 	if c.JSON {
 		c.writeJSON(map[string]any{"servers": list})
 		return exit.OK
@@ -183,6 +191,9 @@ func mcpListServers(c *Context, m *mcp.Manager) int {
 		target := s.URL
 		if s.Transport == "stdio" {
 			target = strings.Join(s.Command, " ")
+		}
+		if remote {
+			s.Name, s.Transport = column(s.Name), column(s.Transport)
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, s.Transport, out.Line(target))
 	}

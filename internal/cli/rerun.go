@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/api"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
-	"github.com/Lipford-Dutch/onq/internal/steps"
 	"github.com/Lipford-Dutch/onq/internal/workflow"
 )
 
@@ -36,17 +34,15 @@ func runRerun(c *Context) int {
 	}
 	body := map[string]any{"from_step": from, "all": all}
 	if file != "" {
-		f, err := os.Open(file)
+		payload, code, err := readPayload(file)
 		if err != nil {
-			c.writeCLIError(0, "IO_ERROR", err.Error())
+			c.writeCLIError(0, code, err.Error())
+			if code == "INVALID_JSON" {
+				return exit.Invalid
+			}
 			return exit.Error
 		}
-		defer f.Close()
-		body["payload"], err = steps.DecodeJSON(f)
-		if err != nil {
-			c.writeCLIError(0, "INVALID_JSON", err.Error())
-			return exit.Invalid
-		}
+		body["payload"] = payload
 	}
 	if check {
 		if code, refused := c.refuseRemote("rerun --check"); refused {

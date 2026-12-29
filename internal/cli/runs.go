@@ -144,8 +144,33 @@ func runRuns(c *Context) int {
 		c.writeJSON(map[string]any{"runs": list})
 		return exit.OK
 	}
+	rows := make([]runRow, 0, len(runs))
+	for _, r := range runs {
+		trigger := triggerText(r)
+		if r.RerunOf != 0 {
+			trigger += fmt.Sprintf(", rerun of %d", r.RerunOf)
+		}
+		rows = append(rows, runRow{r.ID, r.Workflow, r.Status, out.Time(r.Started), runDuration(r), trigger})
+	}
+	filtered := query != "" || fromRaw != "" || toRaw != "" || status != "" || before > 0
+	return c.printRuns(rows, slug, filtered, false)
+}
+
+type runRow struct {
+	ID                                       int64
+	Workflow, Status, started, took, trigger string
+}
+
+func runDuration(r store.Run) string {
+	if r.Finished.IsZero() {
+		return ""
+	}
+	return out.Duration(r.Finished.Sub(r.Started))
+}
+
+func (c *Context) printRuns(runs []runRow, slug string, filtered, remote bool) int {
 	if len(runs) == 0 {
-		if query != "" || fromRaw != "" || toRaw != "" || status != "" || before > 0 {
+		if filtered {
 			fmt.Fprintln(c.Env.Stdout, "No matching runs.")
 		} else if slug != "" {
 			fmt.Fprintf(c.Env.Stdout, "No runs of %s yet. Start one with: onq run %s\n", slug, slug)
@@ -161,19 +186,14 @@ func runRuns(c *Context) int {
 		wfw = max(wfw, len(out.Line(r.Workflow)))
 		sw = max(sw, len(r.Status))
 	}
+	if remote {
+		wfw, sw = min(wfw, maxColumn), min(sw, maxColumn)
+	}
 	head := fmt.Sprintf("%-*s  %*s  %-*s  %-19s  %6s  %s", sw, "STATUS", idw, "RUN", wfw, "WORKFLOW", "STARTED", "TOOK", "TRIGGER")
 	fmt.Fprintln(p.Writer(), head)
 	for _, r := range runs {
-		took := ""
-		if !r.Finished.IsZero() {
-			took = out.Duration(r.Finished.Sub(r.Started))
-		}
-		trigger := triggerText(r)
-		if r.RerunOf != 0 {
-			trigger += fmt.Sprintf(", rerun of %d", r.RerunOf)
-		}
-		pad := strings.Repeat(" ", sw-len(r.Status))
-		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, out.Line(r.Workflow), out.Time(r.Started), took, trigger)
+		pad := strings.Repeat(" ", max(sw-len(r.Status), 0))
+		fmt.Fprintf(p.Writer(), "%s%s  %*d  %-*s  %s  %6s  %s\n", p.Status(r.Status), pad, idw, r.ID, wfw, out.Line(r.Workflow), r.started, r.took, r.trigger)
 	}
 	return exit.OK
 }
@@ -261,6 +281,10 @@ func runShow(c *Context) int {
 		c.writeJSON(j)
 		return exit.OK
 	}
+	return c.printShow(run, out.Time(run.Started), runDuration(*run), false)
+}
+
+func (c *Context) printShow(run *store.Run, started, took string, remote bool) int {
 	p := c.Out()
 	w := p.Writer()
 	by := ""
@@ -278,11 +302,14 @@ func runShow(c *Context) int {
 		if len(short) > 12 {
 			short = short[:12]
 		}
+		if remote {
+			short = out.Line(short)
+		}
 		fmt.Fprintf(w, "hash     %s\n", short)
 	}
-	fmt.Fprintf(w, "started  %s\n", out.Time(run.Started))
-	if !run.Finished.IsZero() {
-		fmt.Fprintf(w, "took     %s\n", out.Duration(run.Finished.Sub(run.Started)))
+	fmt.Fprintf(w, "started  %s\n", started)
+	if took != "" {
+		fmt.Fprintf(w, "took     %s\n", took)
 	}
 	if run.Error != "" && run.Status != out.Cancelled {
 		fmt.Fprintf(w, "error    %s\n", oneLine(run.Error))

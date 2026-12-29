@@ -12,6 +12,7 @@ import (
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/mcp"
 	"github.com/Lipford-Dutch/onq/internal/notify"
+	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/steps"
 )
@@ -83,6 +84,10 @@ func runAgents(c *Context) int {
 		}
 		list = append(list, agentJSON{Name: n, Kind: a.Kind(), Command: cmd, URL: a.URL, Model: a.Model})
 	}
+	return c.printAgents(list, false)
+}
+
+func (c *Context) printAgents(list []agentJSON, remote bool) int {
 	if c.JSON {
 		c.writeJSON(map[string]any{"agents": list})
 		return exit.OK
@@ -97,6 +102,9 @@ func runAgents(c *Context) int {
 		target, model := a.URL, a.Model
 		if a.Kind == "command" {
 			target, model = strings.Join(a.Command, " "), "-"
+		}
+		if remote {
+			a.Name, a.Kind, target, model = column(a.Name), column(a.Kind), column(target), out.Line(model)
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", a.Name, a.Kind, target, model)
 	}
