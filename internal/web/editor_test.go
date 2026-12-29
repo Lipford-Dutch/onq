@@ -615,8 +615,8 @@ func TestServedEditorReloadsValidatesAgentsAndWebhookConflicts(t *testing.T) {
 	wfStore := wfiles.New(wfiles.Options{
 		Dir:     wfDir,
 		Secrets: func() (secrets.Store, error) { return svc.Secrets(), nil },
-		LinkContext: func(ctx context.Context, _ secrets.Store) (context.Context, error) {
-			return steps.WithAgents(ctx, agents), nil
+		LinkContext: func(ctx context.Context, _ secrets.Store) (context.Context, func(), error) {
+			return steps.WithAgents(ctx, agents), nil, nil
 		},
 	})
 	fromServe := &Served{DB: db, Service: svc, Files: wfStore}

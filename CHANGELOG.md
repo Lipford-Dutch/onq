@@ -3,6 +3,14 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
+## Unreleased
+
+Fixed:
+
+- `onq mcp serve` stops the MCP servers that an online `validate_workflow`
+  started once the check is done. They used to stay running, a new set for
+  each check, until `mcp serve` itself ended.
+
 ## 0.4.1 (2026-12-24)
 
 Fixed:

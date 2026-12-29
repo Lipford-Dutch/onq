@@ -153,8 +153,8 @@ func (c *Context) serve(sigs <-chan os.Signal) int {
 	if accounts.Retired() && accounts.Current().Len() == 0 {
 		log.Log("users-empty", "note", "users.yaml has no accounts and web_password is retired; add an account with: onq users add <name>")
 	}
-	servedBackend := mcpserver.NewServedBackend(db, svc, cfg.MCPServers, func(ctx context.Context, _ secrets.Store) (context.Context, error) {
-		return steps.WithAgents(cfg.WithNetwork(ctx), cfg.Agents), nil
+	servedBackend := mcpserver.NewServedBackend(db, svc, cfg.MCPServers, func(ctx context.Context, _ secrets.Store) (context.Context, func(), error) {
+		return steps.WithAgents(cfg.WithNetwork(ctx), cfg.Agents), nil, nil
 	})
 	servedBackend.SetMCP(m)
 	servedBackend.SetAgents(cfg.Agents)

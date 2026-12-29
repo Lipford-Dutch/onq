@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -152,6 +153,60 @@ func TestMCPServeStdioWaitsForInFlightRun(t *testing.T) {
 	}
 	if !strings.Contains(out, `"workflow":"slow"`) || !strings.Contains(out, `"status":"ok"`) || !strings.Contains(out, `"trigger":"mcp"`) {
 		t.Fatalf("expected slow run to finish ok in history, got: %s", out)
+	}
+}
+
+// An online validate_workflow over stdio stops the MCP servers it started:
+// they are gone while mcp serve still runs.
+func TestMCPServeOnlineValidateStopsServers(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "fake.log")
+	data := mcpData(t, stdioConfig(log), nil)
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	var stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() {
+		env := testEnv(nil, &stderr)
+		env.Stdin = inR
+		env.Stdout = outW
+		done <- Run([]string{"--data", data, "mcp", "serve"}, env)
+		outW.Close()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client := sdk.NewClient(&sdk.Implementation{Name: "stdio-test", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, &sdk.IOTransport{Reader: outR, Writer: inW}, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v (stderr: %s)", err, stderr.String())
+	}
+	for range 2 {
+		res, err := cs.CallTool(ctx, &sdk.CallToolParams{
+			Name:      "validate_workflow",
+			Arguments: map[string]any{"slug": "w", "online": true, "text": "name: W\non: {webhook: {path: /hooks/w}}\nsteps:\n  - name: s\n    mcp: {server: fake, tool: echo, arguments: {text: a}}\n"},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("validate_workflow: err=%v res=%+v", err, res)
+		}
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		var pid int
+		if _, err := fmt.Sscanf(line, "start %d", &pid); err == nil {
+			started++
+			waitGone(t, pid)
+		}
+	}
+	if started != 2 {
+		t.Errorf("%d servers started for 2 online checks:\n%s", started, b)
+	}
+	cs.Close()
+	inW.Close()
+	if code := <-done; code != exit.OK {
+		t.Fatalf("mcp serve exited %d: %s", code, stderr.String())
 	}
 }
 
