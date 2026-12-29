@@ -112,15 +112,6 @@ func sameStore(a, b secrets.Store) bool {
 func (s *Served) String(text string) string { return s.redactor().String(text) }
 func (s *Served) Value(v any) any           { return s.redactor().Value(v) }
 
-// SecretNames returns the names of secrets serve currently knows (never values).
-func (s *Served) SecretNames() []string {
-	sec := s.Service.Secrets()
-	if sec == nil {
-		return nil
-	}
-	return sec.Names()
-}
-
 func (s *Served) files() *wfiles.Store {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,12 +157,6 @@ func (s *Served) Save(ctx context.Context, slug, text, expectedHash string) (wfi
 		s.Service.Scan()
 	}
 	return f, err
-}
-
-// Delete removes a workflow file, then synchronously reloads serve.
-func (s *Served) Delete(ctx context.Context, slug string) error {
-	_, err := s.DeleteResult(ctx, slug)
-	return err
 }
 
 // DeleteResult removes a workflow file, synchronously reloads serve, and

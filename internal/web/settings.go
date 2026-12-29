@@ -368,18 +368,13 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 			secretNames[i] = s.clean(n)
 			definedSet[n] = true
 		}
-		sort.Strings(secretNames)
 	}
-	for n := range fileSet {
-		if !definedSet[n] {
-			definedSet[n] = true
-			secretNames = append(secretNames, s.clean(n))
-		}
-	}
-	for n := range envSet {
-		if !definedSet[n] {
-			definedSet[n] = true
-			secretNames = append(secretNames, s.clean(n))
+	for _, source := range []map[string]bool{fileSet, envSet} {
+		for n := range source {
+			if !definedSet[n] {
+				definedSet[n] = true
+				secretNames = append(secretNames, s.clean(n))
+			}
 		}
 	}
 	sort.Strings(secretNames)

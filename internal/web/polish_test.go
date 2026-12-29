@@ -560,6 +560,7 @@ func TestTokenFormScopeWording(t *testing.T) {
 		`<fieldset class="scopes">`,
 		"<code>run</code>: start, re-run and cancel runs, list MCP server tools, validate online (includes <code>read</code>)",
 		"<code>edit</code>: create, edit, pause, resume and delete workflows (includes <code>read</code>)",
+		"Limits what <code>read</code> and <code>run</code> can see and start.",
 		"so the list is not a secrecy boundary for it. Not allowed with <code>admin</code>.",
 		`<button class="button button--primary" type="submit">`,
 		`<p class="empty">No tokens yet.`,

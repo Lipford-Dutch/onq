@@ -88,7 +88,7 @@ func newSite(t *testing.T, sec secrets.Map, extra map[string]string) *site {
 		t.Fatal(err)
 	}
 	folder := &Folder{DB: db, Data: dir, Secrets: sec, Clock: &testClock{t: time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)}}
-	srv := httptest.NewServer(New(Options{History: folder, Workflows: folder, Runner: folder, Redactor: secrets.NewRedactor(sec)}))
+	srv := httptest.NewServer(New(Options{History: folder, Workflows: folder, Runner: folder, Redactor: secrets.NewRedactor(sec), Settings: Settings{SecretNames: sec.Names}}))
 	t.Cleanup(func() {
 		srv.Close()
 		folder.Wait()

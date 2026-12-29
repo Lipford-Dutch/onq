@@ -211,7 +211,7 @@ func (s *server) wfRow(f File) wfRow {
 		Slug: s.clean(f.Workflow.Slug), Name: s.line(f.Workflow.Name),
 		Path: s.clean(f.Path), File: s.clean(filepath.Base(f.Path)),
 		Valid: len(f.Errors) == 0, Active: f.Active,
-		Paused: f.Workflow != nil && !f.Workflow.Enabled(),
+		Paused: !f.Workflow.Enabled(),
 	}
 	if row.Active {
 		row.Kind = f.Workflow.Trigger.Kind
@@ -572,18 +572,15 @@ type dryRunView struct {
 	Errors []string
 }
 
-type secretNamer interface {
-	SecretNames() []string
-}
-
 func (s *server) secretNames() []string {
-	if sn, ok := s.Workflows.(secretNamer); ok {
-		return sn.SecretNames()
-	}
 	if s.Settings.SecretNames != nil {
 		return s.Settings.SecretNames()
 	}
 	return nil
+}
+
+func (s *server) workflowNotFound(w http.ResponseWriter, r *http.Request, slug string) {
+	s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
 }
 
 type workflowPage struct {
@@ -650,7 +647,7 @@ func (s *server) previewDryRun(w http.ResponseWriter, r *http.Request, slug, tex
 		return
 	}
 	if !ok {
-		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		s.workflowNotFound(w, r, slug)
 		return
 	}
 	if !f.Active || f.Workflow == nil {
@@ -662,20 +659,6 @@ func (s *server) previewDryRun(w http.ResponseWriter, r *http.Request, slug, tex
 		return
 	}
 	s.workflowPage(w, r, http.StatusOK, text, "", s.buildDryRun(r, f.Workflow, payload))
-}
-
-// webhookURL builds the full external URL for a webhook path, respecting
-// Host and X-Forwarded-Proto when trust_proxy is enabled.
-func (s *server) webhookURL(r *http.Request, path string) string {
-	scheme := "http"
-	if s.secure(r) {
-		scheme = "https"
-	}
-	host := r.Host
-	if host == "" {
-		host = "127.0.0.1:8377"
-	}
-	return scheme + "://" + host + path
 }
 
 func (s *server) webhookCurl(fullURL string, t workflow.Trigger) string {
@@ -709,7 +692,7 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 		return
 	}
 	if !ok {
-		s.fail(w, r, http.StatusNotFound, "Not found", fmt.Sprintf("There is no workflow %q. Each workflow is a .yaml file in %s.", slug, s.Workflows.Dir()), nil)
+		s.workflowNotFound(w, r, slug)
 		return
 	}
 	runs, err := s.History.List(store.Filter{Workflow: slug, Limit: recentRuns})
@@ -735,7 +718,7 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 		}
 	}
 	if f.Active && f.Workflow.Trigger.Kind == workflow.Webhook && f.Workflow.Trigger.Path != "" {
-		p.WebhookURL = s.clean(s.webhookURL(r, f.Workflow.Trigger.Path))
+		p.WebhookURL = s.clean(s.requestBaseURL(r) + f.Workflow.Trigger.Path)
 		p.WebhookCurl = s.clean(s.webhookCurl(p.WebhookURL, f.Workflow.Trigger))
 	}
 	for _, st := range f.Workflow.Steps {
@@ -900,7 +883,6 @@ type filterLink struct {
 
 type runsPage struct {
 	base
-	Statuses             []string
 	StatusLinks          []filterLink
 	Slugs                []string
 	Status, Workflow     string
@@ -980,7 +962,6 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 	}
 	p := runsPage{
 		base:     s.base(w, r, "runs"),
-		Statuses: statuses,
 		Status:   f.Status,
 		Workflow: s.clean(f.Workflow),
 		Query:    s.clean(query),
@@ -991,7 +972,7 @@ func (s *server) runs(w http.ResponseWriter, r *http.Request) {
 	wfBySlug := make(map[string]*workflow.Workflow, len(files))
 	for _, file := range files {
 		p.Slugs = append(p.Slugs, s.clean(file.Workflow.Slug))
-		if file.Active && file.Workflow != nil {
+		if file.Active {
 			wfBySlug[file.Workflow.Slug] = file.Workflow
 		}
 		known = known || file.Workflow.Slug == f.Workflow
