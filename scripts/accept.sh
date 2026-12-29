@@ -763,9 +763,10 @@ done
 if [ "$n" -lt 10 ]; then echo "want at least 10 yaml blocks in the docs, have $n"; exit 1; fi
 # The guide stays short; its MCP tables list every tool, resource and prompt.
 test "$(wc -l <docs/AGENTS-GUIDE.md | tr -d ' ')" -lt 300
-# AGENTS.md says what is true now; history belongs in CHANGELOG.md.
-n="$(wc -l <AGENTS.md | tr -d ' ')"
-if [ "$n" -gt 120 ]; then echo "AGENTS.md has $n lines, want at most 120: replace status, do not append"; exit 1; fi
+# The Status section says what is true now; history belongs in CHANGELOG.md.
+n="$(awk '/^## /{ on = ($0 == "## Status") } on' AGENTS.md | wc -l | tr -d ' ')"
+if [ "$n" -eq 0 ]; then echo "AGENTS.md has no Status section"; exit 1; fi
+if [ "$n" -gt 25 ]; then echo "AGENTS.md: Status has $n lines, want at most 25: replace a line, do not append"; exit 1; fi
 
 echo "== links"
 # A relative link or image in a doc must name a file or folder that exists.

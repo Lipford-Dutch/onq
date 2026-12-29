@@ -11,7 +11,7 @@ workflow file from a sentence. "Done" for v1 is every row marked v1 in
 The current release is v0.5.0 (2026-12-29). What each version added is in
 `CHANGELOG.md`, and why is in the pull requests. This section says what is true
 now: replace a line here when it stops being true, never append to it.
-`scripts/accept.sh` holds this file to 120 lines.
+`scripts/accept.sh` holds this section to 25 lines.
 
 `main` requires the `accept` check before a merge. A release is a tag by the
 maintainers from a clean `main` whose CI is green, with the version's entry in
@@ -24,7 +24,9 @@ that publishes nothing.
 - `internal/engine` runs workflows (`dryrun.go`, `resume.go`), `internal/steps`
   holds the step kinds, `internal/triggers` the schedule, webhook and poll.
 - `internal/store` is the run history in SQLite, with its migrations.
-- `internal/wfiles` is the one place that writes workflow files.
+- `internal/wfiles` writes every workflow change made through the web UI, REST,
+  MCP and `onq pause`/`resume`: validated and atomic. Only `onq init` (the sample
+  `hello.yaml`) and `onq pull` write workflow files themselves.
 - `internal/web` is the UI; `routes.go` is the ONE permission table, and a route
   added without a least role panics. To look at the UI without serve:
   `go run ./internal/web/devserver -data <dir>`.

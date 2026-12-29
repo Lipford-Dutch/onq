@@ -572,8 +572,9 @@ Who can open it follows one rule:
   least 8 characters): every page asks for it, on any address. It is one
   shared login that may do everything. `web_password` is read at start, so
   setting or changing it takes effect after restarting `onq serve`.
-- **No account, no password and `onq serve` on `127.0.0.1`** (the default):
-  no login; only this machine can reach it. A request that came through a
+- **No account, no password and `onq serve` on a loopback address**
+  (`127.0.0.1`, the default, or `::1` or `localhost`) **without
+  `trust_proxy`**: no login; only this machine can reach it. A request that came through a
   proxy or a tunnel (it has a `Forwarded` or `X-Forwarded-*` header, or a
   `Host` other than `localhost`, `127.0.0.1` or `[::1]`) is refused with
   403: give OnQ a login first. `/hooks/` and `/healthz` still answer it.
