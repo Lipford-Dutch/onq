@@ -968,6 +968,9 @@ fn start_local_server(
     }
 }
 
+/// Reports whether the local server answers. It asks /healthz, which needs no
+/// sign-in: with an account or a web password, / answers with a redirect to
+/// the login page.
 fn probe_http_ready(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
@@ -976,7 +979,8 @@ fn probe_http_ready(port: u16) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
 
-    let request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let request =
+        format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
@@ -997,7 +1001,7 @@ fn probe_http_ready(port: u16) -> bool {
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok());
-    matches!(code, Some(200 | 302))
+    code == Some(200)
 }
 
 /// Probes whether a remote origin is reachable over the network before navigating
@@ -2001,6 +2005,49 @@ mod tests {
         assert!(probe_remote_origin(&closed_origin).is_err());
     }
 
+    /// Serves HTTP on loopback the way `onq serve` answers: `answer` picks
+    /// the status line and headers for a request path.
+    fn http_server(answer: fn(&str) -> &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 512];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = request.split_whitespace().nth(1).unwrap_or("");
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        answer(path)
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_local_workspace_that_asks_for_a_login_is_ready() {
+        // With an account, or a web password, serve sends / to its login page.
+        let with_login = http_server(|path| match path {
+            "/healthz" => "200 OK",
+            _ => "303 See Other\r\nLocation: /login",
+        });
+        assert!(probe_http_ready(with_login));
+
+        let broken = http_server(|_| "500 Internal Server Error");
+        assert!(!probe_http_ready(broken));
+
+        let not_onq = http_server(|path| match path {
+            "/" => "200 OK",
+            _ => "404 Not Found",
+        });
+        assert!(!probe_http_ready(not_onq));
+    }
+
     #[test]
     fn port_in_use_error_detection() {
         assert!(is_port_in_use_error(
@@ -2171,6 +2218,28 @@ mod tests {
         assert!(html.contains("data-folder-error"));
         assert!(html.contains("tray_notice_text"));
         assert!(html.contains("only while the local workspace is active"));
+    }
+
+    /// The body of one function in the launcher's script.
+    fn launcher_function(name: &str) -> String {
+        let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/index.html");
+        let html = fs::read_to_string(ui).unwrap().replace("\r\n", "\n");
+        let start = html.find(&format!("function {name}(")).unwrap();
+        let end = html[start..].find("\n      }\n").unwrap();
+        html[start..start + end].to_string()
+    }
+
+    #[test]
+    fn launcher_reports_a_failed_remove_and_a_failed_copy() {
+        // The add and edit form is hidden while a server is being removed,
+        // so its error line cannot carry the reason.
+        let remove = launcher_function("removeProfile");
+        assert!(remove.contains("showProfileListError(err)"), "{remove}");
+        assert!(!remove.contains("showFormError(err)"), "{remove}");
+
+        // execCommand says by its answer, not an exception, that it failed.
+        let copy = launcher_function("copyDataFolderPath");
+        assert!(copy.contains("if (!copied) throw"), "{copy}");
     }
 
     #[test]
