@@ -5,6 +5,16 @@ a person running OnQ can now do.
 
 ## Unreleased
 
+Security:
+
+- The desktop app accepts a server address only as it will be saved: one that
+  hides a path, a sign-in or a numeric address behind URL shorthand is
+  refused, and so is the app's own reserved name. The server list is written
+  to a new, owner-only file each time.
+- `onq mcp serve` stops the MCP servers that an online `validate_workflow`
+  started once the check is done. They used to stay running, a new set for
+  each check, until `mcp serve` itself ended.
+
 Fixed:
 
 - The desktop app opens the local workspace when it has an account or a web
@@ -12,13 +22,6 @@ Fixed:
   had not started, and gave up.
 - In the desktop app, a server that could not be removed says why, and `Copy
   path` says `Copied` only when the path was copied.
-
-Security:
-
-- The desktop app accepts a server address only as it will be saved: one that
-  hides a path, a sign-in or a numeric address behind URL shorthand is
-  refused, and so is the app's own reserved name. The server list is written
-  to a new, owner-only file each time.
 
 ## 0.4.1 (2026-12-24)
 

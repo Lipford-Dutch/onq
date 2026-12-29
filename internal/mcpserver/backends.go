@@ -54,7 +54,7 @@ type ServedBackend struct {
 
 // NewServedBackend constructs a ServedBackend with its workflow file store
 // initialized upfront so concurrent tool calls share one store and mutex.
-func NewServedBackend(db *store.DB, svc *triggers.Service, mcpServers map[string]config.MCPServer, linkCtx func(context.Context, secrets.Store) (context.Context, error)) *ServedBackend {
+func NewServedBackend(db *store.DB, svc *triggers.Service, mcpServers map[string]config.MCPServer, linkCtx func(context.Context, secrets.Store) (context.Context, func(), error)) *ServedBackend {
 	return &ServedBackend{
 		db:         db,
 		service:    svc,
@@ -317,10 +317,7 @@ func NewFolderBackend(opts FolderOptions) *FolderBackend {
 		Secrets: b.secrets,
 	}
 	if opts.StepContext != nil {
-		wopts.LinkContext = func(ctx context.Context, sec secrets.Store) (context.Context, error) {
-			sctx, _, err := opts.StepContext(ctx, sec)
-			return sctx, err
-		}
+		wopts.LinkContext = opts.StepContext
 	} else {
 		wopts.MCPServers = b.mcpServers
 	}

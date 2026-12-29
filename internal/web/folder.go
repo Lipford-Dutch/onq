@@ -163,12 +163,12 @@ func (f *Folder) files() *wfiles.Store {
 				}
 				return cfg.MCPServers, nil
 			},
-			LinkContext: func(ctx context.Context, _ secrets.Store) (context.Context, error) {
+			LinkContext: func(ctx context.Context, _ secrets.Store) (context.Context, func(), error) {
 				cfg, err := config.Load(f.Data)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
-				return steps.WithAgents(cfg.WithNetwork(ctx), cfg.Agents), nil
+				return steps.WithAgents(cfg.WithNetwork(ctx), cfg.Agents), nil, nil
 			},
 		})
 	}
