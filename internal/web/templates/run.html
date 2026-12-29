@@ -108,7 +108,7 @@
   <li class="chain__step"><a class="chain__node" href="#step-{{.Name}}" aria-label="{{.Name}}: {{if $.Waiting}}waiting{{else}}not reached{{end}}"><span class="chain__marker">{{icon (kindIcon .Kind)}}</span><span class="chain__label">{{.Name}}</span></a></li>
   {{- end}}
   {{- range .OnFailure}}
-  <li class="chain__step chain__step--{{if .Stopped}}skipped{{else}}{{.Status}}{{end}} chain__step--on-failure"><a class="chain__node" href="#step-{{.Name}}" aria-label="{{.Name}} (on_failure): {{.Status}}"><span class="chain__marker">{{icon (kindIcon .Kind)}}</span><span class="chain__label">{{.Name}}</span></a></li>
+  <li class="chain__step chain__step--{{if .Stopped}}skipped{{else}}{{.Status}}{{end}}"><a class="chain__node" href="#step-{{.Name}}" aria-label="{{.Name}} (on_failure): {{.Status}}"><span class="chain__marker">{{icon (kindIcon .Kind)}}</span><span class="chain__label">{{.Name}}</span></a></li>
   {{- end}}
 </ol>
 </div>
@@ -147,7 +147,7 @@
 {{- end}}
 
 {{- if .EmptyPayload}}
-<details class="payload-disclosure">
+<details>
   <summary>{{icon "chevron-right"}}Trigger payload (empty)</summary>
   <div class="payload"><div class="payload__label"><span>{{icon (triggerIcon .Run.Trigger)}} {{.Run.Trigger}} payload</span></div>{{template "payload" .Payload}}</div>
 </details>
@@ -159,7 +159,7 @@
 {{- end}}
 
 {{- if .HasSnapshot}}
-<details class="payload-disclosure" id="workflow-snapshot">
+<details id="workflow-snapshot">
   <summary>{{icon "chevron-right"}}Workflow YAML at run time{{if .ShortHash}} ({{.ShortHash}}){{end}}</summary>
   <div class="payload"><div class="payload__label"><span>{{icon "file-text"}} {{.Run.Workflow}}.yaml{{if .ShortHash}} — {{.ShortHash}}{{end}}</span></div>{{template "payload" .Snapshot}}</div>
 </details>
