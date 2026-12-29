@@ -93,7 +93,10 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request, p token
 		writeProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid to date", err.Error(), nil)
 		return
 	}
-	limit := parseLimit(r, 20, 100)
+	limit, ok := parseLimit(w, r, 20, 100)
+	if !ok {
+		return
+	}
 	runs, err := h.opts.DB.List(store.Filter{
 		Workflow:    wf,
 		Status:      status,

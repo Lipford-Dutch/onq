@@ -6,8 +6,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lipford-Dutch/onq/internal/secrets"
 	"github.com/Lipford-Dutch/onq/internal/store"
@@ -78,6 +80,18 @@ func TestTokensPageCreateRevealAndRevoke(t *testing.T) {
 	list := tokLive.Current().List()
 	if len(list) != 1 || list[0].Name != "claude-bot" {
 		t.Fatalf("expected 1 token, got %+v", list)
+	}
+	// The stored token is limited as the form asked.
+	got := list[0]
+	if !slices.Equal(got.Scopes, []tokens.Scope{tokens.ScopeRead, tokens.ScopeRun}) {
+		t.Errorf("stored scopes %v, want read and run", got.Scopes)
+	}
+	if !slices.Equal(got.Workflows, []string{"hello"}) {
+		t.Errorf("stored workflows %v, want [hello]", got.Workflows)
+	}
+	// The page reads the clock once for the expiry and again for the token.
+	if got.ExpiresAt == nil || got.ExpiresAt.Sub(got.CreatedAt.Add(30*24*time.Hour)).Abs() > time.Minute {
+		t.Errorf("stored expiry %v, want 30 days after %v", got.ExpiresAt, got.CreatedAt)
 	}
 
 	// POST /tokens/{id}/revoke removes it
@@ -176,4 +190,16 @@ func extractCSRF(t *testing.T, html string) string {
 		t.Fatalf("unterminated csrf value")
 	}
 	return rest[:j]
+}
+
+func TestTokenExpiryInput(t *testing.T) {
+	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	if got, err := parseExpiryInput("30d", now); err != nil || !got.Equal(now.AddDate(0, 0, 30)) {
+		t.Errorf("30d: %v, %v", got, err)
+	}
+	for _, raw := range []string{"1.5d", "7xd", "1h30d", "200000d", "0d", "-1d", "d", "soon"} {
+		if got, err := parseExpiryInput(raw, now); err == nil {
+			t.Errorf("%s is taken as %v", raw, got)
+		}
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
 	"github.com/Lipford-Dutch/onq/internal/out"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
@@ -89,13 +90,7 @@ func runTokens(c *Context) int {
 }
 
 func parseTokenExpiry(raw string, now time.Time) (time.Time, error) {
-	if strings.HasSuffix(raw, "d") {
-		var days int
-		if _, err := fmt.Sscanf(strings.TrimSuffix(raw, "d"), "%d", &days); err == nil && days > 0 {
-			return now.Add(time.Duration(days) * 24 * time.Hour), nil
-		}
-	}
-	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+	if d, err := config.ParseAge(raw); err == nil {
 		return now.Add(d), nil
 	}
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {

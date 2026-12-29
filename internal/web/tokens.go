@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/tokens"
 )
 
@@ -191,14 +192,7 @@ func (s *server) revokeToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseExpiryInput(raw string, now time.Time) (time.Time, error) {
-	if strings.HasSuffix(raw, "d") {
-		daysStr := strings.TrimSuffix(raw, "d")
-		var days int
-		if _, err := fmt.Sscanf(daysStr, "%d", &days); err == nil && days > 0 {
-			return now.UTC().Add(time.Duration(days) * 24 * time.Hour), nil
-		}
-	}
-	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+	if d, err := config.ParseAge(raw); err == nil {
 		return now.UTC().Add(d), nil
 	}
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {

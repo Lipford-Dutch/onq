@@ -32,7 +32,10 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, p tokens.
 	// tail=N is the newest N events: the page after the cursor that they
 	// follow, in the usual ascending order. has_more then says whether
 	// older events exist.
-	limit := parseLimit(r, 100, store.MaxEventsPage)
+	limit, ok := parseLimit(w, r, 100, store.MaxEventsPage)
+	if !ok {
+		return
+	}
 	tail := false
 	if raw := q.Get("tail"); raw != "" {
 		n, err := strconv.Atoi(raw)
