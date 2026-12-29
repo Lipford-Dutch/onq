@@ -1301,6 +1301,11 @@ steps:
 	}
 
 	workFile := filepath.Join(t.TempDir(), "hello.yaml")
+	dataDir := t.TempDir()
+	before, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
 	inText := false
 	ran := 0
 	for _, line := range strings.Split(string(docBytes), "\n") {
@@ -1337,6 +1342,8 @@ steps:
 				switch k {
 				case "ONQ_URL":
 					return baseURL
+				case "ONQ_DATA":
+					return dataDir
 				case "ONQ_TOKEN", "MY_ONQ_TOKEN", "ONQ_PROD_TOKEN":
 					return tok
 				case "XDG_CONFIG_HOME":
@@ -1350,6 +1357,12 @@ steps:
 			t.Errorf("docs/REMOTE.md command %q failed: exit %d (stdout=%q stderr=%q)", trim, code, o.String(), e.String())
 		}
 		ran++
+	}
+	if after, err := os.ReadDir("."); err != nil || len(after) != len(before) {
+		t.Errorf("the commands wrote into the source folder: %v, %v", after, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "workflows", "hello.yaml")); err != nil {
+		t.Errorf("pull without --out: %v", err)
 	}
 	if ran < 15 {
 		t.Fatalf("expected at least 15 command lines in docs/REMOTE.md, ran %d", ran)

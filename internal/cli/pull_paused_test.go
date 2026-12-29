@@ -6,11 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Lipford-Dutch/onq/internal/exit"
+	"github.com/Lipford-Dutch/onq/internal/secrets"
 )
 
 const (
@@ -204,4 +208,165 @@ func TestPullRefusesWhatItCannotPause(t *testing.T) {
 		t.Errorf("exit %d, file %v, stderr %q", code, err, stderr)
 	}
 	s.run("pull", "hello", "--enable")
+}
+
+// Against a real server: pull, edit and push keep the workflow on or paused
+// as it was there, both ways, and a push to another slug makes a workflow
+// that is on or paused as the copy is.
+func TestPushKeepsServerState(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		serverOn bool
+		enable   bool
+		says     string
+	}{
+		{"on, pulled paused", true, false, "stays on on the server"},
+		{"on, pulled on", true, true, ""},
+		{"paused, pulled paused", false, false, ""},
+		{"paused, pulled on", false, true, "stays paused on the server"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srvDir, dir := t.TempDir(), t.TempDir()
+			text := hookOn
+			if !c.serverOn {
+				text = strings.Replace(hookOn, "\n", "\nenabled: false\n", 1)
+			}
+			baseURL, tok, stop := startTestAPIServer(t, srvDir, secrets.Map{}, nil, nil)
+			defer stop()
+			remote := func(slug string) string { return filepath.Join(srvDir, "workflows", slug+".yaml") }
+			if err := os.WriteFile(remote("hello"), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s := &oneWorkflowServer{t: t, dir: dir, env: map[string]string{"ONQ_DATA": dir, "ONQ_URL": baseURL, "ONQ_TOKEN": tok}}
+			args := []string{"pull", "hello"}
+			if c.enable {
+				args = append(args, "--enable")
+			}
+			s.run(args...)
+			if _, on := s.local(); on != c.enable {
+				t.Fatalf("pulled: on=%v", on)
+			}
+			old := "one"
+			for _, word := range []string{"two", "three"} { // the second push has only what the first recorded
+				local, _ := s.local()
+				if err := os.WriteFile(s.path(), []byte(strings.Replace(local, old, word, 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				old = word
+				out := s.run("push", "hello")
+				got, err := os.ReadFile(remote("hello"))
+				if want := strings.Replace(text, "one", word, 1); err != nil || string(got) != want {
+					t.Errorf("the server has %q (%v), want %q", got, err, want)
+				}
+				if !strings.Contains(out, c.says) || c.says == "" && strings.Contains(out, "stays") {
+					t.Errorf("push prints %q", out)
+				}
+			}
+			out := s.run("push", "hello", "--slug", "copy")
+			got, err := os.ReadFile(remote("copy"))
+			if on, ok := workflowOn(string(got)); err != nil || !ok || on != c.enable {
+				t.Errorf("the copy is on=%v (%v), want %v: %q", on, err, c.enable, got)
+			}
+			if strings.Contains(out, "stays") || c.says != "" && !strings.Contains(out, "as your copy is") {
+				t.Errorf("push --slug copy prints %q", out)
+			}
+			// The copy did not make push forget the first workflow.
+			s.run("push", "hello")
+			got, _ = os.ReadFile(remote("hello"))
+			if on, _ := workflowOn(string(got)); on != c.serverOn {
+				t.Errorf("after the copy, the server's workflow is on=%v", on)
+			}
+		})
+	}
+}
+
+// push refuses rather than send a state it did not mean to.
+func TestPushRefusesWhatItCannotKeep(t *testing.T) {
+	s := newOneWorkflowServer(t, hookOn)
+	s.run("pull", "hello")
+	flow := strings.Replace(hookFlow, "{name: Hello,", "{name: Hello, enabled: false,", 1)
+	if err := os.WriteFile(s.path(), []byte(flow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runEnv(t, s.env, "push", "hello")
+	if code != exit.Error || !strings.Contains(stderr, "is on on the server and paused here") || s.text != hookOn {
+		t.Errorf("exit %d, %q, server has %q", code, stderr, s.text)
+	}
+}
+
+// A pull that brings nothing does not touch the file. A new comment is a
+// change.
+func TestPullComparesText(t *testing.T) {
+	s := newOneWorkflowServer(t, hookOn)
+	s.run("pull", "hello", "--enable")
+	before, err := os.Stat(s.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.run("pull", "hello")
+	s.text = strings.Replace(hookOn, "\n", "\nenabled: false\n", 1) // only its state
+	s.run("pull", "hello")
+	after, err := os.Stat(s.path())
+	if err != nil || !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("the file was replaced (%v)", err)
+	}
+	if _, on := s.local(); !on {
+		t.Error("a change of state alone paused it")
+	}
+	s.run("push", "hello") // and the server's new state is the one push keeps
+	if on, _ := workflowOn(s.text); on {
+		t.Error("push switched the server's workflow on")
+	}
+	s.text = "# a note\n" + hookOn
+	s.run("pull", "hello")
+	if _, on := s.local(); on {
+		t.Error("a new comment left it on")
+	}
+}
+
+// The command pull prints names the folder and the workflow whatever
+// characters they hold, and a shell expands nothing in it.
+func TestPullPrintsALiteralCommand(t *testing.T) {
+	for in, want := range map[string][2]string{ // Unix, then Windows; "" is no command
+		"hello":            {"hello", "hello"},
+		"/home/a/onq-data": {"/home/a/onq-data", "/home/a/onq-data"},
+		`C:\Users\A~1\onq`: {`'C:\Users\A~1\onq'`, `C:\Users\A~1\onq`},
+		"my data":          {"'my data'", `"my data"`},
+		"caf\u00e9":        {"caf\u00e9", "caf\u00e9"},
+		"~root":            {"'~root'", ""},
+		"$HOME":            {"'$HOME'", ""},
+		"a `id` b":         {"'a `id` b'", ""},
+		"it's":             {`'it'\''s'`, ""},
+		"100%":             {"'100%'", ""},
+		"-x":               {"", ""},
+		"a\nb":             {"", ""},
+		"":                 {"", ""},
+	} {
+		for i, windows := range []bool{false, true} {
+			if got, ok := shellWord(in, windows); got != want[i] || ok != (want[i] != "") {
+				t.Errorf("shellWord(%q, %v) = %q, %v; want %q", in, windows, got, ok, want[i])
+			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	skipWithoutShell(t)
+	const slug = "it's $HOME $(id)"
+	s := newOneWorkflowServer(t, hookOn)
+	s.dir = filepath.Join(s.dir, "my $HOME data")
+	s.env["ONQ_DATA"] = s.dir
+	lines := strings.Split(strings.TrimSpace(s.run("pull", slug)), "\n")
+	command := strings.TrimSpace(lines[len(lines)-1])
+	b, err := exec.Command("/bin/sh", "-c", `onq() { printf '%s\n' "$@"; }; `+command).Output()
+	want := []string{"--data", s.dir, "resume", slug}
+	args := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if err != nil || !slices.Equal(args, want) {
+		t.Fatalf("%s\nreaches onq as %q (%v), want %q", command, args, err, want)
+	}
+	s.run(args...)
+	got, err := os.ReadFile(filepath.Join(s.dir, "workflows", slug+".yaml"))
+	if on, _ := workflowOn(string(got)); err != nil || !on {
+		t.Errorf("the command did not turn it on: %v, %q", err, got)
+	}
 }

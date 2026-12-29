@@ -29,7 +29,7 @@ var specs = []spec{
 	{"cancel", "cancel <run-id>", "cancel a running or queued run (remote)", modeRemote},
 	{"pause", "pause <workflow>", "pause a workflow (enabled: false)", modeRemote},
 	{"resume", "resume <workflow>", "resume a paused workflow (enabled: true)", modeRemote},
-	{"push", "push <file-or-slug> [--slug <slug>] [--force]", "upload a workflow to a remote OnQ server (guards with If-Match)", modeRemote},
+	{"push", "push <file-or-slug> [--slug <slug>] [--force]", "upload a workflow to a remote OnQ server, which keeps it on or paused as it was there (guards with If-Match)", modeRemote},
 	{"pull", "pull <slug> [--out <file>] [--force] [--enable]", "download a workflow from a remote OnQ server, paused (guards local edits)", modeRemote},
 	{"logs", "logs [--workflow <slug>] [--follow]", "list or stream run events", modeRemote},
 	{"tokens", "tokens create|list|revoke", "manage scoped API and agent tokens", modeRemote},

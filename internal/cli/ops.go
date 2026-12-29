@@ -15,10 +15,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/Lipford-Dutch/onq/internal/config"
 	"github.com/Lipford-Dutch/onq/internal/exit"
@@ -45,10 +47,10 @@ type syncSidecar struct {
 	// Local is pausedHash of the file as pull or push left it, so switching
 	// the workflow on or off here does not count as an edit.
 	Local string `json:"local,omitempty"`
-	// Paused says pull switched off a workflow that is on on the server, and
-	// how the server's file says it is on: "default" (it does not say) or
-	// "true". push sends it back that way.
-	Paused string `json:"paused,omitempty"`
+	// Server is set when the workflow is on in one place and off in the
+	// other: how the server's file says it, "default" (it does not say, so it
+	// is on), "true" or "false". push to the same slug sends it back that way.
+	Server string `json:"server,omitempty"`
 }
 
 // pausedHash identifies what a workflow does, whether it is on or off.
@@ -105,7 +107,7 @@ func runPush(c *Context) int {
 	var slug string
 	var force bool
 	args, err := c.Parse("push", func(fs *flag.FlagSet) {
-		fs.StringVar(&slug, "slug", "", "target workflow slug on remote (default: file basename without .yaml)")
+		fs.StringVar(&slug, "slug", "", "target workflow slug on remote (default: the slug it was pulled from, or the file basename without .yaml); another slug gets the on/off state of your copy")
 		fs.BoolVar(&force, "force", false, "overwrite remote workflow even if it changed since pull or already exists without a pull record")
 	})
 	if err != nil || len(args) != 1 {
@@ -147,17 +149,25 @@ func runPush(c *Context) int {
 			slug = src
 		}
 	}
-	// A workflow that pull switched off here stays on on the server.
+	// Where pull left the workflow on in one place and off in the other, the
+	// server keeps its state. Another slug is another workflow: it gets this
+	// copy as it is.
 	local := string(data)
 	on, ok := workflowOn(local)
-	keptOn := sc.Paused != "" && ok && !on
-	switch {
-	case !keptOn:
-		sc.Paused = ""
-	case sc.Paused == "default":
-		data = []byte(withoutEnabled(local))
-	default:
-		data = []byte(wfiles.SetEnabled(local, true))
+	serverOn := sc.Server != "false"
+	kept := sc.Server != "" && sc.Slug == slug && ok && on != serverOn
+	if kept {
+		text := wfiles.SetEnabled(local, serverOn)
+		if sc.Server == "default" {
+			text = withoutEnabled(local)
+		}
+		if now, ok := workflowOn(text); !ok || now != serverOn {
+			c.writeCLIError(0, "CANNOT_KEEP_STATE", fmt.Sprintf("workflow %q is %s on the server and %s here, and its text does not let push keep that; put \"enabled: %t\" on a line of its own below its name to choose what the server gets", slug, onOff(serverOn), onOff(on), serverOn))
+			return exit.Error
+		}
+		data = []byte(text)
+	} else if sc.Slug == slug {
+		sc.Server = ""
 	}
 	useIfMatch := !force && hasSidecar && sc.Slug == slug && sc.Hash != ""
 
@@ -208,7 +218,7 @@ func runPush(c *Context) int {
 	// Do not move a sidecar off the slug the file was originally pulled from when
 	// pushing to a different --slug.
 	if !hasSidecar || sc.Slug == slug {
-		_ = writeSidecar(srcPath, syncSidecar{Slug: slug, Hash: newHash, Local: pausedHash(local), Paused: sc.Paused})
+		_ = writeSidecar(srcPath, syncSidecar{Slug: slug, Hash: newHash, Local: pausedHash(local), Server: sc.Server})
 	}
 	if c.JSON {
 		c.writeJSON(wf)
@@ -219,10 +229,22 @@ func runPush(c *Context) int {
 	} else {
 		fmt.Fprintf(c.Env.Stdout, "Updated workflow %s.\n", slug)
 	}
-	if keptOn {
+	switch {
+	case kept && serverOn:
 		fmt.Fprintln(c.Env.Stdout, "It stays on on the server; only your copy is paused.")
+	case kept:
+		fmt.Fprintln(c.Env.Stdout, "It stays paused on the server; only your copy is on.")
+	case sc.Server != "" && ok:
+		fmt.Fprintf(c.Env.Stdout, "It is %s there, as your copy is.\n", onOff(on))
 	}
 	return exit.OK
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "paused"
 }
 
 // Windows device names also apply before an extension. Check them on every
@@ -330,13 +352,21 @@ func runPull(c *Context) int {
 		return exit.Error
 	}
 	sc := syncSidecar{Slug: slug, Hash: wf.Hash, Local: pausedHash(text)}
-	if serverOn && !on {
-		sc.Paused = "true"
-		if withoutEnabled(wfiles.SetEnabled(wf.Text, false)) == strings.ReplaceAll(wf.Text, "\r\n", "\n") {
-			sc.Paused = "default"
-		}
+	switch {
+	case serverOn == on:
+	case !serverOn:
+		sc.Server = "false"
+	case withoutEnabled(wfiles.SetEnabled(wf.Text, false)) == strings.ReplaceAll(wf.Text, "\r\n", "\n"):
+		sc.Server = "default"
+	default:
+		sc.Server = "true"
 	}
-	if err := writePull(outPath, []byte(text), sc); err != nil {
+	if readErr == nil && text == string(existing) {
+		err = writeSidecar(outPath, sc) // the workflow file is right as it is
+	} else {
+		err = writePull(outPath, []byte(text), sc)
+	}
+	if err != nil {
 		c.writeCLIError(0, "IO_ERROR", err.Error())
 		return exit.Error
 	}
@@ -378,13 +408,42 @@ func resumeCommand(path string) string {
 	if err != nil || !yaml || filepath.Base(dir) != workflowsDir {
 		return "set enabled: true in " + path
 	}
-	quote := func(s string) string {
-		if strings.ContainsAny(s, " \t'&;()$`*?<>|") {
-			return `"` + s + `"`
-		}
-		return s
+	data, ok := shellWord(filepath.Dir(dir), runtime.GOOS == "windows")
+	name, ok2 := shellWord(slug, runtime.GOOS == "windows")
+	if !ok || !ok2 {
+		return "set enabled: true in " + path
 	}
-	return "onq --data " + quote(filepath.Dir(dir)) + " resume " + quote(slug)
+	return "onq --data " + data + " resume " + name
+}
+
+// shellWord writes s so that a shell reads it as this one argument, and
+// reports whether it can. On Windows cmd and PowerShell agree on little more
+// than double quotes around a space.
+func shellWord(s string, windows bool) (string, bool) {
+	plain, spaced := true, false
+	for i, r := range s {
+		switch {
+		case unicode.IsControl(r) || r == unicode.ReplacementChar:
+			return "", false
+		case r == ' ':
+			spaced = true
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_./:", r) ||
+			i > 0 && strings.ContainsRune("-+@=~", r) || windows && r == '\\':
+		default:
+			plain = false
+		}
+	}
+	switch {
+	case s == "" || s[0] == '-': // it would read as a flag
+		return "", false
+	case plain && !spaced:
+		return s, true
+	case !windows:
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'", true
+	case plain && !strings.HasSuffix(s, `\`):
+		return `"` + s + `"`, true
+	}
+	return "", false
 }
 
 // Parsing a remote workflow records the secret names it references. Their
