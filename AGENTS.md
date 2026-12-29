@@ -102,7 +102,12 @@ workflow stamps and checks the version, signs and notarizes; a dispatch from
 **v0.4.1** (tagged 2026-12-24) fails the runs a hard-stopped server left
 behind even when its process id has been given to another program, and says
 a queued one had not started.
-Last touched 2026-12-24.
+**v0.5.0** (tagged 2026-12-29) refuses JSON with a stray bracket after its
+value, a malformed token expiry and a malformed `limit` (#106); escapes a
+server's text in every command (#108); opens the desktop app on a workspace
+that asks for a login (#107); and builds the desktop app with `--locked`,
+stamping `Cargo.lock` from the tag (#104).
+Last touched 2026-12-29.
 `docs/PLAN.md` is a draft: the decisions in its §9 are the maintainers' and are
 all made. Issues #1 to #7 are M0 to M6.
 
