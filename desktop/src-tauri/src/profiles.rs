@@ -87,7 +87,8 @@ impl Default for ProfileStore {
 /// Validates and normalizes a remote OnQ server origin.
 ///
 /// Rules:
-/// - Must be an `https://` origin, OR `http://localhost` / `http://127.0.0.1` for local dev.
+/// - Must be an `https://` origin, OR `http://localhost` / `http://127.0.0.1` / `http://[::1]`
+///   for local dev.
 /// - Origin-only: no credentials (`user:pass@`), no non-root path, no query, no fragment.
 /// - Normalized to canonical `scheme://host[:port]` without a trailing slash.
 pub fn validate_and_normalize_origin(raw: &str) -> Result<String, String> {
@@ -104,7 +105,7 @@ pub fn validate_and_normalize_origin(raw: &str) -> Result<String, String> {
     let scheme = parsed.scheme();
     if scheme != "https" && scheme != "http" {
         return Err(
-            "Only https:// URLs (or http://localhost / http://127.0.0.1 for local dev) are allowed."
+            "Only https:// URLs (or http://localhost / http://127.0.0.1 / http://[::1] for local dev) are allowed."
                 .to_string(),
         );
     }
@@ -120,11 +121,13 @@ pub fn validate_and_normalize_origin(raw: &str) -> Result<String, String> {
         .host_str()
         .ok_or_else(|| "Server URL must include a hostname.".to_string())?;
 
+    // ::1 alone: is_loopback is false for IPv4-mapped forms such as ::ffff:127.0.0.1.
+    let ipv6_loopback = matches!(parsed.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback());
     if scheme == "http" {
         let lower_host = host.to_ascii_lowercase();
-        if lower_host != "localhost" && lower_host != "127.0.0.1" {
+        if lower_host != "localhost" && lower_host != "127.0.0.1" && !ipv6_loopback {
             return Err(
-                "Remote servers must use https:// (http:// is only allowed for localhost or 127.0.0.1)."
+                "Remote servers must use https:// (http:// is only allowed for localhost, 127.0.0.1 or [::1])."
                     .to_string(),
             );
         }
@@ -162,8 +165,8 @@ pub fn validate_and_normalize_origin(raw: &str) -> Result<String, String> {
         );
     }
     // An IPv6 host keeps its brackets and an international name is converted,
-    // so only these two are compared with what was typed.
-    if scheme == "http" || matches!(parsed.host(), Some(url::Host::Ipv4(_))) {
+    // so only the others are compared with what was typed.
+    if (scheme == "http" && !ipv6_loopback) || matches!(parsed.host(), Some(url::Host::Ipv4(_))) {
         let typed_host = authority.split(':').next().unwrap_or_default();
         if !typed_host.eq_ignore_ascii_case(host) {
             return Err(format!(
@@ -645,6 +648,43 @@ mod tests {
             ),
         ] {
             assert_eq!(validate_and_normalize_origin(input).unwrap(), want);
+        }
+    }
+
+    #[test]
+    fn plain_http_takes_the_ipv6_loopback_address_and_no_other() {
+        for (input, want) in [
+            ("http://[::1]", "http://[::1]"),
+            ("http://[::1]:8377/", "http://[::1]:8377"),
+            ("http://[0:0:0:0:0:0:0:1]:8377", "http://[::1]:8377"),
+            (
+                "http://[0000:0000:0000:0000:0000:0000:0000:0001]",
+                "http://[::1]",
+            ),
+        ] {
+            assert_eq!(validate_and_normalize_origin(input).as_deref(), Ok(want));
+        }
+        for input in [
+            "http://[::ffff:127.0.0.1]:8377", // IPv4-mapped
+            "http://[::ffff:7f00:1]",         // the same, in hex
+            "http://[::127.0.0.1]",           // IPv4-compatible
+            "http://[::]:8377",               // unspecified
+            "http://[::2]",
+            "http://[fe80::1]:8377", // link-local
+            "http://[fc00::1]",      // unique-local
+            "http://[fd12:3456:789a::1]:8377",
+            "http://[2001:db8::1]:8377",
+        ] {
+            let err = validate_and_normalize_origin(input).unwrap_err();
+            assert!(err.contains("must use https://"), "{input}: {err}");
+        }
+        // The rest of the origin rules still hold.
+        for input in [
+            "http://[::1]:8377/workflows",
+            "http://user@[::1]:8377",
+            "http://[::1%25lo]",
+        ] {
+            assert!(validate_and_normalize_origin(input).is_err(), "{input}");
         }
     }
 

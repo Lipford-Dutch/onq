@@ -1030,7 +1030,7 @@ fn probe_remote_origin(origin: &str) -> Result<(), String> {
         return Err(format!("Could not reach {origin} ({detail})."));
     };
 
-    // For plain HTTP (localhost / 127.0.0.1 dev servers), confirm an HTTP server responds.
+    // For plain HTTP (localhost / 127.0.0.1 / [::1] dev servers), confirm an HTTP server responds.
     if parsed.scheme() == "http" {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
@@ -1989,7 +1989,10 @@ mod tests {
             stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
             String::from_utf8_lossy(&request[..n]).into_owned()
         });
-        assert_eq!(probe_remote_origin(&format!("http://[::1]:{port}")), Ok(()));
+        let saved = store
+            .add_remote("v6 http", &format!("http://[::1]:{port}"))
+            .unwrap();
+        assert_eq!(probe_remote_origin(saved.url.as_deref().unwrap()), Ok(()));
         let request = server.join().unwrap();
         assert!(request.contains(&format!("\r\nHost: [::1]:{port}\r\n")));
     }

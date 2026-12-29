@@ -21,6 +21,8 @@ Fixed:
   file of a workflow named `hello`.
 - The desktop app connects to a server saved by its IPv6 address, such as
   `https://[2001:db8::1]:8443`. It used to say it could not resolve the address.
+  It also takes `http://[::1]` for a server on this computer, as it takes
+  `http://127.0.0.1` and `http://localhost`.
 
 ## 0.6.0 (2026-12-29)
 

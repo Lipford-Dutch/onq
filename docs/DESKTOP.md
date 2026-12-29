@@ -151,8 +151,8 @@ app bundle carries OnQ's `LICENSE` and the font and icon licences in
 - **Origin-only URL validation:** Remote profiles must be `https://` origins
   without embedded credentials, paths, query strings, or fragments (for
   example, `https://onq.example.org` or `https://onq.example.org:8443`). Plain
-  `http://` is permitted only for `http://localhost` and `http://127.0.0.1`
-  during local development. Non-HTTP schemes (`javascript:`, `file:`, `data:`,
+  `http://` is permitted only for `http://localhost`, `http://127.0.0.1` and
+  `http://[::1]` during local development. Non-HTTP schemes (`javascript:`, `file:`, `data:`,
   `ftp:`) are rejected.
 - **Strict webview navigation:** The main window is created programmatically
   with a navigation guard before first load. It only navigates within the
