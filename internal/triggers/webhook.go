@@ -369,20 +369,8 @@ func (s *Service) webhookDedupeKey(ctx context.Context, wf *workflow.Workflow, p
 		s.log.Log("dedupe-skipped", "workflow", wf.Slug, "error", err)
 		return "", false
 	}
-	var key string
-	switch t := v.(type) {
-	case string:
-		key = t
-	case int64:
-		key = strconv.FormatInt(t, 10)
-	case float64:
-		key = strconv.FormatFloat(t, 'f', -1, 64)
-	case bool:
-		key = strconv.FormatBool(t)
-	default:
-		return "", false
-	}
-	if key == "" {
+	key, ok := scalarString(v)
+	if !ok || key == "" {
 		return "", false
 	}
 	sum := sha256.Sum256([]byte(key))

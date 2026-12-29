@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -279,11 +281,11 @@ func (a *Agent) start(ctx context.Context, name string, cfg config.Agent, system
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.WaitDelay = 2 * time.Second // then close its output even if a grandchild holds it
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, secretEnvPrefix) {
+		if !strings.HasPrefix(kv, secrets.EnvPrefix) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	for _, k := range sortedText(cfg.Env) {
+	for _, k := range slices.Sorted(maps.Keys(cfg.Env)) {
 		v, err := config.Expand(cfg.Env[k], store.Get)
 		if err != nil {
 			return "", fmt.Errorf("agent %q: env.%s: %v", name, k, err)
@@ -439,7 +441,7 @@ func (a *Agent) ask(ctx context.Context, name string, cfg config.Agent, opts ask
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	for _, k := range sortedText(headers) {
+	for _, k := range slices.Sorted(maps.Keys(headers)) {
 		req.Header.Set(k, headers[k])
 	}
 	client := a.Client
@@ -447,7 +449,7 @@ func (a *Agent) ask(ctx context.Context, name string, cfg config.Agent, opts ask
 		client = config.HTTPClient(ctx)
 	}
 	c := *client
-	c.CheckRedirect = redirectPolicy(sortedText(headers))
+	c.CheckRedirect = redirectPolicy(slices.Sorted(maps.Keys(headers)))
 	resp, err := c.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -712,13 +714,4 @@ func clip(s string, n int, tail bool) string {
 		return "…" + string(r[len(r)-n:])
 	}
 	return string(r[:n]) + "…"
-}
-
-func sortedText(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

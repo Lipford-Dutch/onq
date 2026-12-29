@@ -185,6 +185,10 @@ func (r *Recorder) snapshotYAML(raw string) string {
 
 // insert adds one run row; a zero finished leaves it null.
 func (r *Recorder) insert(workflow, status string, started, finished time.Time, payload any, reason string) (int64, error) {
+	return r.insertRun(workflow, status, started, finished, payload, reason, r.meta.WorkflowHash, r.meta.WorkflowYAML)
+}
+
+func (r *Recorder) insertRun(workflow, status string, started, finished time.Time, payload any, reason, hash, yaml string) (int64, error) {
 	var end any
 	if !finished.IsZero() {
 		end = formatTime(finished)
@@ -196,7 +200,7 @@ func (r *Recorder) insert(workflow, status string, started, finished time.Time, 
 	res, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, rerun_of, pid, pid_start, fired_by, workflow_hash, workflow_yaml)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		workflow, r.meta.Trigger, status, formatTime(started), end, r.encode(payload), r.text(reason), rerun, os.Getpid(), ownStart(), r.meta.FiredBy,
-		r.meta.WorkflowHash, r.snapshotYAML(r.meta.WorkflowYAML))
+		hash, r.snapshotYAML(yaml))
 	if err != nil {
 		return 0, fmt.Errorf("history: %v", err)
 	}
@@ -230,31 +234,18 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 				return
 			}
 		}
-		_, _ = r.db.AppendEvent("run.started", res.Workflow, res.ID, map[string]any{
-			"trigger":  r.meta.Trigger,
-			"fired_by": r.meta.FiredBy,
-		}, r.red)
-		return
+	} else {
+		id, err := r.insertRun(res.Workflow, out.Running, res.Started, time.Time{}, res.Payload, "", wfHash, wfYAML)
+		if err != nil {
+			r.err = err
+			return
+		}
+		res.ID = id
 	}
-	var rerun any
-	if r.meta.RerunOf != 0 {
-		rerun = r.meta.RerunOf
-	}
-	resID, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, payload, rerun_of, pid, pid_start, fired_by, workflow_hash, workflow_yaml)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		res.Workflow, r.meta.Trigger, out.Running, formatTime(res.Started), r.encode(res.Payload), rerun, os.Getpid(), ownStart(), r.meta.FiredBy,
-		wfHash, r.snapshotYAML(wfYAML))
-	if err != nil {
-		r.err = fmt.Errorf("history: %v", err)
-		return
-	}
-	res.ID, r.err = resID.LastInsertId()
-	if r.err == nil {
-		_, _ = r.db.AppendEvent("run.started", res.Workflow, res.ID, map[string]any{
-			"trigger":  r.meta.Trigger,
-			"fired_by": r.meta.FiredBy,
-		}, r.red)
-	}
+	_, _ = r.db.AppendEvent("run.started", res.Workflow, res.ID, map[string]any{
+		"trigger":  r.meta.Trigger,
+		"fired_by": r.meta.FiredBy,
+	}, r.red)
 }
 
 // StepStarted records that a step attempt has begun, so live views can
@@ -560,7 +551,7 @@ func (d *DB) List(f Filter) ([]Run, error) {
 	defer rows.Close()
 	runs := []Run{}
 	for rows.Next() {
-		r, err := scanRun(rows)
+		r, err := scanRun(rows, false)
 		if err != nil {
 			return nil, err
 		}
@@ -581,7 +572,7 @@ func placeholders(n int) string {
 // Get returns one run with every attempt of its steps, or ErrNotFound.
 func (d *DB) Get(id int64) (*Run, error) {
 	row := d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by, workflow_hash, workflow_yaml, cancelled_by FROM runs WHERE id = ?`, id)
-	r, err := scanRunWithYAML(row)
+	r, err := scanRun(row, true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -593,7 +584,7 @@ func (d *DB) Get(id int64) (*Run, error) {
 			return nil, err
 		}
 		row = d.db.QueryRow(`SELECT id, workflow, trigger, status, started, finished, payload, error, rerun_of, fired_by, workflow_hash, workflow_yaml, cancelled_by FROM runs WHERE id = ?`, id)
-		if r, err = scanRunWithYAML(row); err != nil {
+		if r, err = scanRun(row, true); err != nil {
 			return nil, err
 		}
 	}
@@ -650,28 +641,17 @@ func (d *DB) Chain(id int64) ([]StepStatus, error) {
 
 type scanner interface{ Scan(...any) error }
 
-func scanRun(s scanner) (Run, error) {
-	var r Run
-	var started, payload string
-	var finished sql.NullString
-	var rerun sql.NullInt64
-	if err := s.Scan(&r.ID, &r.Workflow, &r.Trigger, &r.Status, &started, &finished, &payload, &r.Error, &rerun, &r.FiredBy, &r.WorkflowHash); err != nil {
-		return r, err
-	}
-	r.Started, r.RerunOf, r.Payload = parseTime(started), rerun.Int64, decode(payload)
-	if finished.Valid {
-		r.Finished = parseTime(finished.String)
-	}
-	return r, nil
-}
-
-func scanRunWithYAML(s scanner) (Run, error) {
+func scanRun(s scanner, withYAML bool) (Run, error) {
 	var r Run
 	var started, payload string
 	var finished sql.NullString
 	var rerun sql.NullInt64
 	var by sql.NullString
-	if err := s.Scan(&r.ID, &r.Workflow, &r.Trigger, &r.Status, &started, &finished, &payload, &r.Error, &rerun, &r.FiredBy, &r.WorkflowHash, &r.WorkflowYAML, &by); err != nil {
+	fields := []any{&r.ID, &r.Workflow, &r.Trigger, &r.Status, &started, &finished, &payload, &r.Error, &rerun, &r.FiredBy, &r.WorkflowHash}
+	if withYAML {
+		fields = append(fields, &r.WorkflowYAML, &by)
+	}
+	if err := s.Scan(fields...); err != nil {
 		return r, err
 	}
 	r.Started, r.RerunOf, r.Payload, r.CancelledBy = parseTime(started), rerun.Int64, decode(payload), by.String

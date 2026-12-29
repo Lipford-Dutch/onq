@@ -3,8 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -75,7 +76,7 @@ func runAgents(c *Context) int {
 		return exit.Invalid
 	}
 	list := []agentJSON{}
-	for _, n := range sortedNames(cfg.Agents) {
+	for _, n := range slices.Sorted(maps.Keys(cfg.Agents)) {
 		a := cfg.Agents[n]
 		cmd := a.Command
 		if cmd == nil {
@@ -102,13 +103,4 @@ func runAgents(c *Context) int {
 	}
 	tw.Flush()
 	return exit.OK
-}
-
-func sortedNames[V any](m map[string]V) []string {
-	names := make([]string, 0, len(m))
-	for n := range m {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
 }

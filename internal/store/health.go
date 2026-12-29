@@ -5,9 +5,9 @@ import "time"
 // TriggerHealth records the last poll outcome and next scheduled/poll fire
 // for a workflow, written by serve and read by `onq list --json`.
 type TriggerHealth struct {
-	LastPoll    time.Time
-	LastPollErr string
-	NextFire    time.Time
+	LastPoll    time.Time `json:"last_poll,omitempty"`
+	LastPollErr string    `json:"last_poll_error,omitempty"`
+	NextFire    time.Time `json:"next_fire,omitempty"`
 }
 
 // SetTriggerHealth upserts the trigger health row for workflow.

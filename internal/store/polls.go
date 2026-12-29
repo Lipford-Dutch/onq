@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -49,7 +50,7 @@ func (d *DB) PollSeen(workflow, key string, hashes []string, now time.Time) ([]s
 			continue
 		}
 		if primed {
-			if !contains(fresh, h) {
+			if !slices.Contains(fresh, h) {
 				fresh = append(fresh, h)
 			}
 			continue
@@ -197,15 +198,6 @@ func (d *DB) PollItemSeen(workflow, keyExpr, hash string, now time.Time) (bool, 
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, tx.Commit()
-}
-
-func contains(list []string, s string) bool {
-	for _, e := range list {
-		if e == s {
-			return true
-		}
-	}
-	return false
 }
 
 // LastStarted is when the newest run of a workflow fired by trigger

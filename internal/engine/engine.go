@@ -124,12 +124,7 @@ type StepResult struct {
 	Duration time.Duration
 }
 
-// Run runs wf with payload as trigger and returns the result. A run is
-// cancelled when ctx was cancelled with a Cancelled cause, failed when a
-// step fails, skipped when no step did any work (every step was skipped by
-// its if, or a stop step ended the run before any other step ran), and ok
-// otherwise.
-func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) *Result {
+func (opts Options) defaults() (Clock, Recorder, secrets.Store) {
 	clock := opts.Clock
 	if clock == nil {
 		clock = realClock{}
@@ -142,6 +137,16 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	if store == nil {
 		store = secrets.FromEnv(nil)
 	}
+	return clock, rec, store
+}
+
+// Run runs wf with payload as trigger and returns the result. A run is
+// cancelled when ctx was cancelled with a Cancelled cause, failed when a
+// step fails, skipped when no step did any work (every step was skipped by
+// its if, or a stop step ended the run before any other step ran), and ok
+// otherwise.
+func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) *Result {
+	clock, rec, store := opts.defaults()
 	if payload == nil {
 		payload = map[string]any{}
 	}
@@ -254,24 +259,7 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		// context so cleanup/notification runs even after cancellation or timeout.
 		vars.RunError = res.Error
 		vars.RunFailedStep = failedStep
-		fctx := context.WithoutCancel(ctx)
-		for _, st := range wf.OnFailure {
-			sr := runStep(fctx, st, vars, clock, onStart, nil, func(sr StepResult) {
-				res.Steps = append(res.Steps, sr)
-				rec.StepFinished(res, sr)
-			})
-			if sr.Status == out.OK {
-				vars.StepRan[st.Name] = true
-				if sr.Output != nil {
-					vars.Steps[st.Name] = sr.Output
-				}
-			} else {
-				vars.StepRan[st.Name] = false
-			}
-			if sr.Status == out.Failed || sr.Stopped {
-				break
-			}
-		}
+		runFailureSteps(context.WithoutCancel(ctx), wf, res, vars, clock, rec, onStart)
 	}
 	switch {
 	case cancelled:
@@ -295,18 +283,7 @@ func RunOnFailure(ctx context.Context, wf *workflow.Workflow, res *Result, opts 
 	if len(wf.OnFailure) == 0 {
 		return
 	}
-	clock := opts.Clock
-	if clock == nil {
-		clock = realClock{}
-	}
-	rec := opts.Recorder
-	if rec == nil {
-		rec = nopRecorder{}
-	}
-	store := opts.Secrets
-	if store == nil {
-		store = secrets.FromEnv(nil)
-	}
+	clock, rec, store := opts.defaults()
 	payload := res.Payload
 	if payload == nil {
 		payload = map[string]any{}
@@ -315,7 +292,6 @@ func RunOnFailure(ctx context.Context, wf *workflow.Workflow, res *Result, opts 
 	vars := workflow.Vars{
 		Trigger:     payload,
 		Steps:       map[string]any{},
-		StepRan:     map[string]bool{},
 		Secrets:     store,
 		RunID:       res.ID,
 		RunWorkflow: wf.Slug,
@@ -326,17 +302,49 @@ func RunOnFailure(ctx context.Context, wf *workflow.Workflow, res *Result, opts 
 			starter.StepStarted(res, sr)
 		}
 	}
+	// Runs that never started have no step-ran flags, even during cleanup.
+	runFailureSteps(fctx, wf, res, vars, clock, rec, onStart)
+}
+
+func runFailureSteps(fctx context.Context, wf *workflow.Workflow, res *Result, vars workflow.Vars, clock Clock, rec Recorder, onStart func(StepResult)) {
 	for _, st := range wf.OnFailure {
 		sr := runStep(fctx, st, vars, clock, onStart, nil, func(sr StepResult) {
 			res.Steps = append(res.Steps, sr)
 			rec.StepFinished(res, sr)
 		})
+		if vars.StepRan != nil {
+			vars.StepRan[st.Name] = sr.Status == out.OK
+		}
 		if sr.Status == out.OK && sr.Output != nil {
 			vars.Steps[st.Name] = sr.Output
 		}
 		if sr.Status == out.Failed || sr.Stopped {
 			break
 		}
+	}
+}
+
+func stepTimeout(st *workflow.Step, kind steps.Kind) time.Duration {
+	timeout := st.Timeout
+	if d, ok := kind.(steps.DefaultTimeouter); ok && timeout <= 0 {
+		timeout = d.DefaultTimeout()
+	}
+	if timeout <= 0 {
+		timeout = workflow.DefaultTimeout
+	}
+	return timeout
+}
+
+func stepFinisher(ctx context.Context, clock Clock, sr *StepResult, emit func(StepResult)) func(string, error) StepResult {
+	return func(status string, err error) StepResult {
+		status, err = asCancel(ctx, status, err)
+		sr.Status = status
+		if err != nil {
+			sr.Error = err.Error()
+		}
+		sr.Duration = clock.Now().Sub(sr.Started)
+		emit(*sr)
+		return *sr
 	}
 }
 
@@ -351,16 +359,7 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 		attempts = st.Retry.Attempts
 	}
 	sr := StepResult{Name: st.Name, Kind: st.Kind, Started: clock.Now()}
-	finish := func(status string, err error) StepResult {
-		status, err = asCancel(ctx, status, err)
-		sr.Status = status
-		if err != nil {
-			sr.Error = err.Error()
-		}
-		sr.Duration = clock.Now().Sub(sr.Started)
-		emit(sr)
-		return sr
-	}
+	finish := stepFinisher(ctx, clock, &sr, emit)
 	if st.If != nil {
 		if err := checkMasked(ctx, st, "if", st.If, vars); err != nil {
 			sr.Attempt, sr.Attempts = 1, attempts
@@ -399,13 +398,7 @@ func runStep(ctx context.Context, st *workflow.Step, vars workflow.Vars, clock C
 	if err != nil {
 		return finish(out.Failed, err)
 	}
-	timeout := st.Timeout
-	if d, ok := kind.(steps.DefaultTimeouter); ok && timeout <= 0 {
-		timeout = d.DefaultTimeout()
-	}
-	if timeout <= 0 {
-		timeout = workflow.DefaultTimeout
-	}
+	timeout := stepTimeout(st, kind)
 	started := sr.Started
 	for n := 1; ; n++ {
 		if n > 1 {
@@ -498,16 +491,7 @@ func runForEachStep(
 	prev *forEachPrior,
 	emit func(StepResult),
 ) StepResult {
-	finish := func(status string, err error) StepResult {
-		status, err = asCancel(ctx, status, err)
-		sr.Status = status
-		if err != nil {
-			sr.Error = err.Error()
-		}
-		sr.Duration = clock.Now().Sub(sr.Started)
-		emit(sr)
-		return sr
-	}
+	finish := stepFinisher(ctx, clock, &sr, emit)
 	sr.Attempt, sr.Attempts = 1, 1
 	if err := checkMasked(ctx, st, "for_each list", st.ForEach, vars); err != nil {
 		return finish(out.Failed, err)
@@ -527,13 +511,7 @@ func runForEachStep(
 	if maxParallel <= 0 {
 		maxParallel = workflow.DefaultMaxParallel
 	}
-	timeout := st.Timeout
-	if d, ok := kind.(steps.DefaultTimeouter); ok && timeout <= 0 {
-		timeout = d.DefaultTimeout()
-	}
-	if timeout <= 0 {
-		timeout = workflow.DefaultTimeout
-	}
+	timeout := stepTimeout(st, kind)
 	sr.Status = out.Running
 	sr.Input = map[string]any{
 		"for_each":     items,

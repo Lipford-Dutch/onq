@@ -2,7 +2,8 @@ package steps
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -79,12 +80,12 @@ func CheckMap(cfg *Node, fields map[string]Field) []FieldError {
 		v := cfg.Map[k]
 		f, ok := fields[k]
 		if !ok {
-			errs = append(errs, errorf(k, v.Line, "unknown key %q%s; the keys are %s", k, Suggest(k, sortedKeys(fields)), keyList(fields)))
+			errs = append(errs, errorf(k, v.Line, "unknown key %q%s; the keys are %s", k, Suggest(k, slices.Sorted(maps.Keys(fields))), keyList(fields)))
 			continue
 		}
 		errs = append(errs, CheckType(k, v, f.Type)...)
 	}
-	for _, k := range sortedKeys(fields) {
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
 		if _, ok := cfg.Map[k]; fields[k].Required && !ok {
 			errs = append(errs, errorf(k, cfg.Line, "is required"))
 		}
@@ -140,17 +141,8 @@ func CheckType(field string, n *Node, t Type) []FieldError {
 	return []FieldError{errorf(field, n.Line, "must be %s, not %s%s", t.Word(), got.Word(), hint)}
 }
 
-func sortedKeys(fields map[string]Field) []string {
-	keys := make([]string, 0, len(fields))
-	for k := range fields {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
 func keyList(fields map[string]Field) string {
-	return JoinWords(sortedKeys(fields), "and")
+	return JoinWords(slices.Sorted(maps.Keys(fields)), "and")
 }
 
 // JoinWords joins words as "a, b and c".

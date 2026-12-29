@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,10 +32,6 @@ const (
 	DefaultStartTimeout = 30 * time.Second
 	stopGrace           = 2 * time.Second // a stdio server gets this long to exit after its input closes
 )
-
-// secretEnvPrefix marks the variables secrets come from; a server started
-// over stdio does not inherit them, it gets a secret only through env.
-const secretEnvPrefix = "ONQ_SECRET_"
 
 // Tool is one tool a server offers.
 type Tool struct {
@@ -127,11 +125,11 @@ func expanded(s config.MCPServer, get func(string) (string, bool)) string {
 	for _, v := range s.Command {
 		add(v)
 	}
-	for _, k := range sortedKeys(s.Env) {
+	for _, k := range slices.Sorted(maps.Keys(s.Env)) {
 		add(k)
 		add(s.Env[k])
 	}
-	for _, k := range sortedKeys(s.Headers) {
+	for _, k := range slices.Sorted(maps.Keys(s.Headers)) {
 		add(k)
 		add(s.Headers[k])
 	}
@@ -140,12 +138,7 @@ func expanded(s config.MCPServer, get func(string) (string, bool)) string {
 
 // Names returns the configured server names, sorted.
 func (m *Manager) Names() []string {
-	names := make([]string, 0, len(m.servers))
-	for n := range m.servers {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(m.servers))
 }
 
 // Server returns a server's config as written, secrets unexpanded.
@@ -161,7 +154,7 @@ func (m *Manager) MissingSecrets(name string) []string {
 	for _, v := range serverValues(m.servers[name]) {
 		names, _ := config.SecretNames(v)
 		for _, n := range names {
-			if _, ok := store.Get(n); !ok && !contains(missing, n) {
+			if _, ok := store.Get(n); !ok && !slices.Contains(missing, n) {
 				missing = append(missing, n)
 			}
 		}
@@ -576,11 +569,11 @@ func (c *conn) start(get func(string) (string, bool)) (*process, sdk.Transport, 
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, secretEnvPrefix) {
+		if !strings.HasPrefix(kv, secrets.EnvPrefix) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	for _, k := range sortedKeys(c.cfg.Env) {
+	for _, k := range slices.Sorted(maps.Keys(c.cfg.Env)) {
 		v, err := config.Expand(c.cfg.Env[k], get)
 		if err != nil {
 			return fail(err)
@@ -629,7 +622,7 @@ func (c *conn) httpTransport(get func(string) (string, bool)) (sdk.Transport, er
 		at = &url.URL{} // connecting says what is wrong with it
 	}
 	headers := http.Header{}
-	for _, k := range sortedKeys(c.cfg.Headers) {
+	for _, k := range slices.Sorted(maps.Keys(c.cfg.Headers)) {
 		v, err := config.Expand(c.cfg.Headers[k], get)
 		if err != nil {
 			return fail(err)
@@ -771,22 +764,4 @@ func asMap(v any) (map[string]any, bool) {
 		return nil, false
 	}
 	return m, true
-}
-
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-func contains(list []string, s string) bool {
-	for _, e := range list {
-		if e == s {
-			return true
-		}
-	}
-	return false
 }
