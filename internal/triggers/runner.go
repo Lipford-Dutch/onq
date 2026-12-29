@@ -291,7 +291,8 @@ func (r *Runner) execute(runCtx context.Context, f *firing, sec secrets.Store) {
 	case <-runCtx.Done():
 	}
 	if runCtx.Err() != nil {
-		if c, ok := engine.CancelCause(runCtx); ok && r.ctx.Err() == nil {
+		// The first cause stands: a shutdown after a cancel does not undo it.
+		if c, ok := engine.CancelCause(runCtx); ok {
 			r.cancelQueued(f, sec, c.By)
 			return
 		}

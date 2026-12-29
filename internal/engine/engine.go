@@ -199,6 +199,12 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 			starter.StepStarted(res, sr)
 		}
 	}
+	// A run cancelled by now records no step, not even one its if would skip.
+	if c, ok := CancelCause(ctx); ok {
+		res.Status, res.Error, res.CancelledBy, res.Finished = out.Cancelled, c.Error(), c.By, clock.Now()
+		rec.RunFinished(res)
+		return res
+	}
 	worked, failed := false, false
 	failedStep := ""
 	resuming := opts.FromStep != ""
