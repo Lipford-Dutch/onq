@@ -38,6 +38,22 @@ func TestListWorkflowsAllowList(t *testing.T) {
 	if wf, ok := workflows[0].(map[string]any); !ok || wf["slug"] != "a" {
 		t.Fatalf("list_workflows for a-only token: %v", got)
 	}
+
+	const uri = "onq://workflows"
+	raw := e.rpc(reader, "resources/read", map[string]any{"uri": uri})
+	var reply struct {
+		Result sdk.ReadResourceResult `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(raw), &reply); err != nil || len(reply.Result.Contents) != 1 {
+		t.Fatalf("read %s: %v: %s", uri, err, raw)
+	}
+	var list listWorkflowsOutput
+	if err := json.Unmarshal([]byte(reply.Result.Contents[0].Text), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Workflows) != 1 || list.Workflows[0].Slug != "a" {
+		t.Fatalf("%s for a-only token: %+v", uri, list.Workflows)
+	}
 }
 
 // TestAllowListOverHTTP checks that a token limited to workflow a gets its
