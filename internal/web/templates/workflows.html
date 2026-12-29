@@ -28,7 +28,7 @@
   <tbody>
   {{- range .Workflows}}
     <tr>
-      <td class="table__wrap wf-cell-name">
+      <td class="table__wrap">
         <a class="table__name" href="/workflows/{{.Slug}}">{{if .Name}}{{.Name}}{{else}}{{.Slug}}{{end}}</a>
         {{- if .Paused}} <span class="status status--paused">Paused</span>{{end}}
         <span class="table__slug data">{{.Slug}}</span>
@@ -39,7 +39,7 @@
         {{- if .NextFire}}<span class="table__slug muted">next {{.NextFire}}</span>{{end}}
         {{- if not .Valid}}{{template "problem" .}}{{end}}
       </td>
-      <td class="wf-cell-run">
+      <td>
         {{- if .LastPollErr}}
         <div class="cell-run">
           <span class="status status--failed">{{icon "circle-x"}}poll error</span>
@@ -58,7 +58,7 @@
         {{- end}}
       </td>
       {{- else}}
-      <td colspan="2" class="table__wrap wf-cell-invalid">{{template "problem" .}}</td>
+      <td colspan="2" class="table__wrap">{{template "problem" .}}</td>
       {{- end}}
     </tr>
   {{- end}}

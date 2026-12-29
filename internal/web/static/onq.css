@@ -345,15 +345,6 @@ code { font-size: 12px; line-height: 16px; }
 .problem code { color: var(--ink); }
 .problem .icon { margin-top: 2px; }
 
-/* A terminal sample, for docs and the README. */
-.terminal { padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--surface-300); overflow-x: auto; }
-.terminal pre { margin: 0; font-size: 12px; line-height: 18px; }
-.terminal .prompt { color: var(--ink-muted); user-select: none; }
-.terminal .t-running { color: var(--running); }
-.terminal .t-ok { color: var(--ok); }
-.terminal .t-failed { color: var(--failed); }
-.terminal .t-dim { color: var(--ink-muted); }
-
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
 /*
