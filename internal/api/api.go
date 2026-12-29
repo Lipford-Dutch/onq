@@ -45,15 +45,13 @@ type Options struct {
 	OpenLoopback bool // true when serve runs in open-loopback mode (no login, loopback, no trust_proxy)
 	TrustProxy   bool
 	Now          func() time.Time
-	MaxBody      int64
 }
 
 // Handler serves /api/v1/* and provides public discovery handlers.
 type Handler struct {
-	opts    Options
-	mux     *http.ServeMux
-	lim     *lockout.Limiter
-	maxBody int64
+	opts Options
+	mux  *http.ServeMux
+	lim  *lockout.Limiter
 
 	stopping chan struct{} // closed by Stop
 	stopOnce sync.Once
@@ -74,15 +72,10 @@ func New(opts Options) *Handler {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	maxBody := opts.MaxBody
-	if maxBody <= 0 {
-		maxBody = DefaultMaxBody
-	}
 	h := &Handler{
 		opts:     opts,
 		mux:      http.NewServeMux(),
 		lim:      lockout.New(),
-		maxBody:  maxBody,
 		stopping: make(chan struct{}),
 	}
 	h.registerRoutes()
@@ -264,9 +257,6 @@ func localHost(hostport string) bool {
 }
 
 func (h *Handler) redactor() *secrets.Redactor {
-	if h.opts.Service == nil {
-		return secrets.NewRedactor(nil)
-	}
 	return secrets.NewRedactor(h.opts.Service.Secrets())
 }
 
@@ -303,13 +293,13 @@ func (h *Handler) decodeBody(r *http.Request, dst any) error {
 	if r.Body == nil {
 		return nil
 	}
-	lr := io.LimitReader(r.Body, h.maxBody+1)
+	lr := io.LimitReader(r.Body, DefaultMaxBody+1)
 	b, err := io.ReadAll(lr)
 	if err != nil {
 		return err
 	}
-	if int64(len(b)) > h.maxBody {
-		return fmt.Errorf("request body exceeds %d bytes", h.maxBody)
+	if int64(len(b)) > DefaultMaxBody {
+		return fmt.Errorf("request body exceeds %d bytes", DefaultMaxBody)
 	}
 	if len(strings.TrimSpace(string(b))) == 0 {
 		return nil
