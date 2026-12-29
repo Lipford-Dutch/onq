@@ -661,20 +661,6 @@ func (s *server) previewDryRun(w http.ResponseWriter, r *http.Request, slug, tex
 	s.workflowPage(w, r, http.StatusOK, text, "", s.buildDryRun(r, f.Workflow, payload))
 }
 
-// webhookURL builds the full external URL for a webhook path, respecting
-// Host and X-Forwarded-Proto when trust_proxy is enabled.
-func (s *server) webhookURL(r *http.Request, path string) string {
-	scheme := "http"
-	if s.secure(r) {
-		scheme = "https"
-	}
-	host := r.Host
-	if host == "" {
-		host = "127.0.0.1:8377"
-	}
-	return scheme + "://" + host + path
-}
-
 func (s *server) webhookCurl(fullURL string, t workflow.Trigger) string {
 	var b strings.Builder
 	b.WriteString("curl -X POST ")
@@ -732,7 +718,7 @@ func (s *server) workflowPage(w http.ResponseWriter, r *http.Request, code int, 
 		}
 	}
 	if f.Active && f.Workflow.Trigger.Kind == workflow.Webhook && f.Workflow.Trigger.Path != "" {
-		p.WebhookURL = s.clean(s.webhookURL(r, f.Workflow.Trigger.Path))
+		p.WebhookURL = s.clean(s.requestBaseURL(r) + f.Workflow.Trigger.Path)
 		p.WebhookCurl = s.clean(s.webhookCurl(p.WebhookURL, f.Workflow.Trigger))
 	}
 	for _, st := range f.Workflow.Steps {

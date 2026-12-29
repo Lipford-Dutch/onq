@@ -90,16 +90,14 @@ func runTokens(c *Context) int {
 }
 
 func parseTokenExpiry(raw string, now time.Time) (time.Time, error) {
-	if d, err := config.ParseAge(raw); err == nil {
-		return now.Add(d), nil
+	t, err := config.ParseExpiry(raw, now)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid --expires %q; use e.g. 30d, 24h, or RFC3339", raw)
 	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		if !t.After(now) {
-			return time.Time{}, fmt.Errorf("--expires %q is in the past; give a future time or duration", raw)
-		}
-		return t.UTC(), nil
+	if !t.After(now) {
+		return time.Time{}, fmt.Errorf("--expires %q is in the past; give a future time or duration", raw)
 	}
-	return time.Time{}, fmt.Errorf("invalid --expires %q; use e.g. 30d, 24h, or RFC3339", raw)
+	return t, nil
 }
 
 func (c *Context) tokensPath() string {

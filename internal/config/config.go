@@ -80,6 +80,15 @@ func ParseAge(s string) (time.Duration, error) {
 	return d, nil
 }
 
+// ParseExpiry accepts a positive duration or an absolute token expiry.
+func ParseExpiry(raw string, now time.Time) (time.Time, error) {
+	if d, err := ParseAge(raw); err == nil {
+		return now.Add(d), nil
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	return t.UTC(), err
+}
+
 // Load reads dir/config.yaml. A missing file is the default config.
 func Load(dir string) (Config, error) {
 	var c Config

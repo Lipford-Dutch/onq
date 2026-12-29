@@ -192,11 +192,8 @@ func (s *server) revokeToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseExpiryInput(raw string, now time.Time) (time.Time, error) {
-	if d, err := config.ParseAge(raw); err == nil {
-		return now.UTC().Add(d), nil
-	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		return t.UTC(), nil
+	if t, err := config.ParseExpiry(raw, now.UTC()); err == nil {
+		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("invalid expiry %q; use e.g. 30d, 24h, or RFC3339", raw)
 }
