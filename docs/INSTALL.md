@@ -19,6 +19,35 @@ and `licenses/` with the texts for the fonts (`OFL-Geist.txt`) and icons
 (`ISC-Lucide.txt`) the web UI embeds. `checksums.txt` lists their SHA-256
 hashes.
 
+### Windows PowerShell
+
+Download the Windows CLI zip for your processor and `checksums.txt`
+from the same release. Put just those two downloads in a new folder
+and open PowerShell there. The commands use a new data folder under
+your home directory. Stop if any command fails.
+
+```powershell
+$zip = Get-Item .\onq_*_windows_*.zip
+$hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash
+$pattern = '^' + $hash + '\s+\*?' + [regex]::Escape($zip.Name) + '$'
+if (-not (Select-String -Path .\checksums.txt -Pattern $pattern)) { throw "Checksum mismatch" }
+Expand-Archive -LiteralPath $zip.FullName -DestinationPath .
+$onq = Join-Path $zip.DirectoryName ($zip.BaseName + '\onq.exe')
+& $onq version
+$env:ONQ_DATA = Join-Path $HOME 'onq-data'
+& $onq init $env:ONQ_DATA
+& $onq run hello
+& $onq serve
+```
+
+Look for `run hello: ok`, then open <http://127.0.0.1:8377/> and check
+**Runs**. Keep PowerShell open while you [try a workflow](first-workflow.md).
+Press Ctrl-C to stop the server. In a fresh PowerShell window, open the
+same folder and repeat the lines that set `$zip`, `$onq` and `$env:ONQ_DATA`.
+Run `& $onq serve` to start again. Skip `init` for an existing folder.
+
+### Linux and macOS
+
 The first line asks GitHub for the latest release. Check that it prints a
 tag before continuing. Stop if a command fails or the checksum is wrong.
 
