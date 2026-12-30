@@ -726,8 +726,14 @@ func TestCompleteAnswerIsNotCalledBroken(t *testing.T) {
 			}
 			ts.CloseClientConnections()
 			ts.Close()
-			if _, err = m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"}); err == nil || strings.Contains(err.Error(), "not sent again") {
-				t.Errorf("old=%v stream=%v, server gone: %v", old, stream, err)
+			// Until the client sees that its connection was closed, a call may
+			// go out on it, and that one does say it is not sent again.
+			waitFor(t, func() bool {
+				_, err = m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
+				return err == nil || !strings.Contains(err.Error(), "not sent again")
+			})
+			if err == nil {
+				t.Errorf("old=%v stream=%v, server gone: the call worked", old, stream)
 			}
 			m.Close()
 		}
@@ -788,14 +794,21 @@ func TestBrokenHandshakeConnectsAgain(t *testing.T) {
 				if _, err := m.Tools(context.Background(), "s"); err != nil { // the session is up
 					t.Fatal(err)
 				}
-				config.MCPServer{}.HTTPTransport().(*http.Transport).CloseIdleConnections()
 				l.armed.Store(true)
-				res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
-				if err != nil || res.Text != "small" {
-					t.Errorf("got %+v, %v", res, err)
-				}
-				if l.cuts.Load() != 1 || ran.Load() != 1 {
-					t.Errorf("%d handshakes were cut and the tool ran %d times, want 1 and 1", l.cuts.Load(), ran.Load())
+				// The last answer's connection may not be idle yet, and then
+				// the call goes out on it: call until one needs a new one.
+				calls := int32(0)
+				waitFor(t, func() bool {
+					config.MCPServer{}.HTTPTransport().(*http.Transport).CloseIdleConnections()
+					res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
+					if err != nil || res.Text != "small" {
+						t.Errorf("got %+v, %v", res, err)
+					}
+					calls++
+					return l.cuts.Load() > 0
+				})
+				if l.cuts.Load() != 1 || ran.Load() != calls {
+					t.Errorf("%d handshakes were cut and the tool ran %d times for %d calls, want 1 cut and once a call", l.cuts.Load(), ran.Load(), calls)
 				}
 			})
 		}
@@ -1325,5 +1338,15 @@ func TestHTTPNetworkPolicy(t *testing.T) {
 	defer m.Close()
 	if _, err := m.Tools(t.Context(), "local"); err == nil || !strings.Contains(err.Error(), "network policy blocked") {
 		t.Fatalf("expected blocked MCP connection, got %v", err)
+	}
+}
+
+// waitFor calls ok until it is true.
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("waited 10 seconds")
+		}
 	}
 }
