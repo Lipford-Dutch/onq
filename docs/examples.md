@@ -2,6 +2,24 @@
 
 Eleven workflows to copy, from the [`examples` folder](https://github.com/Lipford-Dutch/onq/tree/main/examples) of the repository. Each file's header says what it does, what it needs and how to try it in one command. Recipes that connect OnQ to the other Lipford-Dutch apps are in [The Lipford-Dutch suite](SUITE.md).
 
+## Try a reply without sending a request
+
+The CLI archive contains the program. The workflow files and sample data
+come with the source. Run `onq version`, open [Releases](https://github.com/Lipford-Dutch/onq/releases)
+and choose **Source code (zip)** for that version. Unpack it and open a
+terminal in the folder containing `examples`. Use a local
+[data folder](INSTALL.md#first-run). This example uses the `echo` program
+on Linux or macOS.
+
+```sh
+onq run examples/sync-webhook.yaml --payload examples/payloads/sync-webhook.json
+```
+
+Look for `ok` beside **reply** and **audit**. Run the `onq show` command
+printed at the end. The reply contains `"challenge":"abc123"`. The audit
+says `sent=false` because this was a manual run. Running the file here
+leaves your workflows folder unchanged.
+
 ## Backup workflows
 
 `examples/backup-workflows.yaml`
