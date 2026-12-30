@@ -43,9 +43,11 @@ Fixed:
   effects.
 - Cancelling a run just after it starts always stops it. The cancel could be
   missed, and the run carried on.
-- Re-running a re-run that was interrupted while it waited, by stopping `onq
-  serve`, starts where that one was going to start. It used to start at the
-  beginning and do finished steps again.
+- A re-run that was waiting to start when `onq serve` was stopped or killed
+  keeps its place: re-running it starts where it was going to start. It used to
+  start at the beginning and do finished steps again. One interrupted under
+  0.6.0 or older still starts at the beginning. An older `onq` that opens this
+  history shows a waiting re-run's first step as `running`.
 
 ## 0.6.0 (2026-12-29)
 

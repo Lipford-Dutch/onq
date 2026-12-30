@@ -298,32 +298,38 @@ func reusedStep(st *workflow.Step, p StepResult, at time.Time) StepResult {
 }
 
 // KeepResume records where a rerun that ended before its first step was going
-// to start: the steps it was going to reuse, then the step it was going to
-// start at, cancelled or failed as res is, with no attempt. Without them a
-// rerun of this run would start at the beginning and do finished work again.
-// A run that was going to start at the beginning records nothing. The steps
-// carry the time res finished.
+// to start (ResumeSteps), its starting step cancelled or failed as res is.
+// The steps carry the time res finished.
 func KeepResume(wf *workflow.Workflow, res *Result, opts Options) {
-	if opts.FromStep == "" || ValidateResume(wf, opts.FromStep, opts.Prior) != nil {
-		return
-	}
 	_, rec, _ := opts.defaults()
-	emit := func(sr StepResult) {
+	for _, sr := range ResumeSteps(wf, opts.FromStep, opts.Prior, res.Finished, res.Status, res.Error) {
 		res.Steps = append(res.Steps, sr)
 		rec.StepFinished(res, sr)
 	}
+}
+
+// ResumeSteps are the steps that say where a rerun starts, before a step of
+// it ran: the steps it reuses, then the step it starts at, with this status
+// and error and no attempt. Without them a rerun of that rerun would start at
+// the beginning and do finished work again. A rerun that starts at the
+// beginning, or cannot resume, has none.
+func ResumeSteps(wf *workflow.Workflow, from string, prior []StepResult, at time.Time, status, errText string) []StepResult {
+	if from == "" || ValidateResume(wf, from, prior) != nil {
+		return nil
+	}
+	var all []StepResult
 	for i, st := range wf.Steps {
-		if st.Name != opts.FromStep {
-			emit(reusedStep(st, opts.Prior[i], res.Finished))
+		if st.Name != from {
+			all = append(all, reusedStep(st, prior[i], at))
 			continue
 		}
-		sr := StepResult{Name: st.Name, Kind: st.Kind, Status: res.Status, Started: res.Finished, Error: res.Error}
-		if i < len(opts.Prior) && forEachPriorOf(st, opts.Prior[i]) != nil {
-			sr.Input, sr.Output = opts.Prior[i].Input, keptItems(opts.Prior[i].Output)
+		sr := StepResult{Name: st.Name, Kind: st.Kind, Status: status, Started: at, Error: errText}
+		if i < len(prior) && forEachPriorOf(st, prior[i]) != nil {
+			sr.Input, sr.Output = prior[i].Input, keptItems(prior[i].Output)
 		}
-		emit(sr)
-		return
+		return append(all, sr)
 	}
+	return nil
 }
 
 // keptItems is the output of a for_each step that ended before any item of it

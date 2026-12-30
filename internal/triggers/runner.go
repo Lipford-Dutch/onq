@@ -203,8 +203,10 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		r.log.Log("skipped", "workflow", wf.Slug, "trigger", kind, "run", id, "reason", reason)
 		return Fired{ID: id, Status: out.Skipped}, nil
 	}
+	now := r.now()
+	rec.StartAt(engine.ResumeSteps(wf, meta.FromStep, meta.Prior, now, out.Running, ""), runRed)
 	if b.active > 0 && wf.Overlap == workflow.OverlapQueue {
-		id, err := rec.ReserveQueued(wf.Slug, stored, r.now())
+		id, err := rec.ReserveQueued(wf.Slug, stored, now)
 		if err != nil {
 			return Fired{}, err
 		}
@@ -214,7 +216,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
 		return Fired{ID: id, Status: Queued}, nil
 	}
-	id, err := rec.Reserve(wf.Slug, stored, r.now())
+	id, err := rec.Reserve(wf.Slug, stored, now)
 	if err != nil {
 		return Fired{}, err
 	}

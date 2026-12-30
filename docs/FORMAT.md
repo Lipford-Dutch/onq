@@ -822,10 +822,14 @@ run finished`, or `onq stopped before the run started` for one that was still
 `queued`. Nothing is started again: no step, no retry and no `on_failure`
 steps.
 
-A re-run that `onq serve` stops while it waits to start, when `serve` itself is
-stopped, is `failed` too. It lists the outputs it was going to reuse and, as
-`failed` with no attempt, the step it was going to start at, so re-running it
-starts there.
+A re-run that was still waiting to start, for its workflow or for a free slot,
+keeps its place whether `onq serve` was stopped or killed. It is `failed`, and
+lists the outputs it was going to reuse and, as `failed` with no attempt, the
+step it was going to start at, so re-running it starts there. Until it starts it
+shows no steps. A re-run interrupted under OnQ 0.6.0 or earlier did not keep
+this: re-running it starts at the beginning. An older `onq` that opens this
+history shows a waiting re-run's outputs to reuse, and the step it will start
+at as `running`.
 
 The rule: each run stores the id of the process running it and when that
 process started, and a run still `running` or `queued` whose process no
