@@ -101,8 +101,10 @@ ok         1  hello     2026-11-30 06:40:19   0.00s  manual
 `Try it: onq run hello`.) Without `ONQ_DATA` or `--data <dir>`, `onq` looks
 in `~/.local/share/onq` on Linux (`$XDG_DATA_HOME/onq` when that is set),
 `~/Library/Application Support/onq` on macOS, and `%LocalAppData%\onq` on
-Windows. OnQ keeps the [run history](FORMAT.md#run-history) by default.
-You can prune it yourself or set a retention limit.
+Windows. Both `onq init` and a new desktop workspace set `retention.max_age`
+to `90d` in the data folder's `config.yaml`. Check that file for your
+[history limits](FORMAT.md#run-history). Change the limits and restart
+OnQ to apply them. Without either limit, OnQ keeps history until you prune it.
 `onq show 1` prints its steps with their input and output, and
 `onq show 1 --json` the same for a program to read.
 
@@ -927,7 +929,10 @@ from your own machine: `ssh -L 8377:127.0.0.1:8377 yourserver`, then open
 
 ## Back up the data folder
 
-Everything OnQ keeps is in the data folder:
+Use the data folder of the OnQ instance you want to back up. Check
+**Settings** as an admin or [find the desktop folder](DESKTOP.md#where-your-data-lives).
+Keep a separate copy of any service settings, environment files and scripts
+outside that folder. Store backups somewhere private on another device.
 
 | What | Where | Back it up? |
 |---|---|---|
@@ -936,19 +941,107 @@ Everything OnQ keeps is in the data folder:
 | Secrets | `secrets` (mode `0600`) | Yes, somewhere private. Or keep them in your password manager and set them again. |
 | Accounts | `users.yaml` (mode `0600`) | Yes, somewhere private. It holds password hashes, never passwords. |
 | Run history and poll cursors | `onq.db` (and `onq.db-wal`, `onq.db-shm` while running) | If you want the past. Deleting it loses history, never a workflow, but a poll then starts again with a first poll. To delete only old runs, use [`onq runs prune` or `retention`](FORMAT.md#run-history). |
+| API tokens and account state | `tokens.yaml`, `.accounts-enabled` when present | Yes. Include hidden files. |
 | Locks | `serve.lock`, `users.yaml.lock` | No. |
 
-The database can be copied while OnQ runs only in a safe way: ask SQLite
-for a consistent copy, or stop `onq serve` and copy the files.
+### Partial copy while OnQ runs
 
-```text
-sqlite3 "$ONQ_DATA/onq.db" ".backup '/backups/onq-$(date +%F).db'"
-cp -R "$ONQ_DATA/workflows" "$ONQ_DATA/config.yaml" /backups/
+This copies only the database, workflows and settings. It needs SQLite's
+`sqlite3` command, an existing database and `config.yaml`. Set `ONQ_DATA`
+to your data folder first. Choose a new backup folder for each copy.
+Stop if any command fails.
+
+```sh
+(
+  umask 077
+  mkdir "$HOME/onq-partial" &&
+  sqlite3 "${ONQ_DATA:?Set ONQ_DATA first}/onq.db" ".backup '$HOME/onq-partial/onq.db'" &&
+  cp -R "$ONQ_DATA/workflows" "$ONQ_DATA/config.yaml" "$HOME/onq-partial/"
+)
 ```
 
-To restore, put the files back in an empty data folder, name the copy
-`onq.db`, and make `secrets` mode `0600`; `onq runs` shows the history.
-`examples/backup-workflows.yaml` packs the workflows and `config.yaml` each night.
+The [backup workflow](examples.md#backup-workflows) copies just the
+workflows and settings. Neither copy is a full backup.
+
+### Back up the whole folder
+
+Stop the service, quit the desktop app or press Ctrl-C in the terminal
+running `onq serve`. Wait for it to exit. Keep other writers stopped.
+The commands below use a new private folder outside `ONQ_DATA`.
+
+```sh
+(
+  umask 077
+  mkdir "$HOME/onq-backup" &&
+  tar -C "${ONQ_DATA:?Set ONQ_DATA first}" -czf "$HOME/onq-backup/data.tar.gz" . &&
+  tar -tzf "$HOME/onq-backup/data.tar.gz" >/dev/null
+)
+```
+
+### Check a restore
+
+Leave the original folder untouched. Pick a new name if `onq-restored`
+already exists. Use the same OnQ version and supply any external settings
+needed for validation. Restore only an archive you trust.
+
+```sh
+restored="$HOME/onq-restored"
+(
+  umask 077
+  mkdir "$restored" &&
+  tar -xzf "$HOME/onq-backup/data.tar.gz" -C "$restored" &&
+  onq --data "$restored" validate &&
+  onq --data "$restored" runs
+)
+```
+
+Check that your workflows pass and the run list includes the last run
+you expected. If either check fails, keep the original and check the archive
+and settings. To switch over, point your service or `ONQ_DATA` at the
+restored folder. For desktop, keep the app closed and move the original
+folder aside before putting the checked copy at the original path.
+Start only one copy. Check **Workflows** and **Runs** before retiring
+the old data.
+
+### Back up and restore a Docker volume
+
+Set `container` to the container name from Docker and `image` to the
+same OnQ image used to start it. For the Docker run example these are
+`onq` and `onq`. For Compose use the actual container name and `onq:local`.
+Keep the environment file separately. This stops OnQ and uses Alpine to
+read the mounted data without changing it.
+
+```sh
+docker stop "$container"
+(
+  umask 077
+  mkdir "$HOME/onq-volume-backup" &&
+  docker run --rm --volumes-from "$container:ro" alpine:3.22 tar -C /data -czf - . > "$HOME/onq-volume-backup/data.tar.gz" &&
+  tar -tzf "$HOME/onq-volume-backup/data.tar.gz" >/dev/null
+)
+```
+
+For a routine backup, restart the original container with
+`docker start "$container"`. To recover instead, leave it stopped.
+The next commands create an empty volume and print its name. Save that
+name. They leave the original volume attached to the stopped container.
+
+```sh
+restored_volume=$(docker volume create) &&
+printf '%s\n' "$restored_volume" &&
+docker run --rm -i -v "$restored_volume:/data" alpine:3.22 tar -C /data -xzf - < "$HOME/onq-volume-backup/data.tar.gz" &&
+docker run --rm -v "$restored_volume:/data" "$image" --data /data validate &&
+docker run --rm -v "$restored_volume:/data" "$image" --data /data runs
+```
+
+Check the workflow names and recent runs. If validation needs environment
+variables, supply the same environment file to both OnQ checks.
+To use the restored volume, start a replacement container with a new name,
+the same settings and the printed volume name in place of `onq-data`.
+For Compose, declare the volume as external and set its `name` to the
+printed name. Keep the old volume until you have checked the running
+replacement. If a check fails, stop the replacement before restarting the
+original.
 
 ## Upgrade
 
