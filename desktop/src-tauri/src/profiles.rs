@@ -363,6 +363,8 @@ impl ProfileStore {
             return Self::default();
         };
         let Ok(mut store) = serde_json::from_str::<Self>(&raw) else {
+            // Kept beside it: the next save would write over the saved servers.
+            let _ = fs::copy(path, path.with_extension("json.bad"));
             return Self::default();
         };
 
@@ -1249,6 +1251,45 @@ mod tests {
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir_all(parent);
         }
+    }
+
+    #[test]
+    fn an_unreadable_list_is_kept_beside_the_new_one() {
+        let path = temp_config_path("unreadable");
+        let kept = path.with_extension("json.bad");
+        let mut store = ProfileStore::default();
+        store
+            .add_remote("Team", "https://team.example.org")
+            .unwrap();
+        store.save(&path).unwrap();
+        let list = fs::read_to_string(&path).unwrap();
+
+        // A list the app can read stays as it is, with no copy.
+        assert_eq!(ProfileStore::load(&path).remote_profiles.len(), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), list);
+        assert!(!kept.exists());
+
+        // Cut short, not JSON, or JSON of another shape: the app starts with
+        // no saved servers. The copy is of the last list it could not read.
+        let half = &list[..list.len() / 2];
+        for unreadable in [half, "", "not a list", r#"{"remote_profiles": "none"}"#] {
+            fs::write(&path, unreadable).unwrap();
+            let mut started = ProfileStore::load(&path);
+            assert!(started.remote_profiles.is_empty(), "{unreadable:?}");
+            assert_eq!(started.active_profile_id, LOCAL_PROFILE_ID);
+            assert_eq!(fs::read_to_string(&path).unwrap(), unreadable);
+            assert_eq!(fs::read_to_string(&kept).unwrap(), unreadable);
+
+            // The next save writes a new list and leaves the copy alone.
+            started
+                .add_remote("New", "https://new.example.org")
+                .unwrap();
+            started.save(&path).unwrap();
+            assert_eq!(ProfileStore::load(&path).remote_profiles.len(), 1);
+            assert_eq!(fs::read_to_string(&kept).unwrap(), unreadable);
+        }
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

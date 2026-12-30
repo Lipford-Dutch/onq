@@ -15,6 +15,10 @@ a person running OnQ can now do.
   list and waits for you to choose. Every other saved server works as before.
   An address typed with another full stop, such as `。`, gets a hint to use a
   period.
+- When the desktop app cannot read its list of saved servers, it keeps a copy
+  as `server-profiles.json.bad`, beside the list, before it starts a new one.
+  Before, the next change to the list wrote over it. The copy is of the last
+  list it could not read.
 
 ## 0.7.0 (2026-12-29)
 
