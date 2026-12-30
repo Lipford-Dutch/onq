@@ -855,8 +855,11 @@ the data folder, since its process ids mean nothing outside it, unless the
 machine has rebooted since. A run left under the id a new `onq serve` gets (always 1 in
 a container) is failed when that `serve` starts.
 
-By default, OnQ keeps your run history. You can set limits for automatic
-cleanup or use `onq runs prune` to delete old runs and their steps.
+When `onq init` creates a data folder, it writes `retention.max_age: 90d`
+as a nested setting in `config.yaml`. The desktop app uses `onq init` too.
+Check the `retention` section in your data folder. Change it and restart
+OnQ to apply new limits. You can also use `onq runs prune` to delete old
+runs and their steps.
 Pruning leaves the workflow files in place.
 
 ```text
@@ -867,7 +870,7 @@ onq runs prune                     what retention in config.yaml says
 
 With both flags a run past either limit goes. To have `onq serve` do it,
 when it starts and then every hour, set `retention` in `config.yaml`; with
-neither key set, which is the default, it deletes nothing:
+neither key set, it deletes nothing:
 
 ```text
 retention:

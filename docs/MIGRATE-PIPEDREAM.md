@@ -205,12 +205,33 @@ on_failure:
    ```text
    onq validate
    ```
-4. **Dry-run with sample payloads** from your existing Pipedream event history:
-   ```text
-   onq run billing-webhook --payload sample-event.json
-   onq show 1
+4. **Preview the billing workflow.** Use a test data folder. Set
+   `billing_webhook_secret`, `enterprise_chat_webhook` and
+   `general_chat_webhook` for the example above. Use test destinations for
+   both chats. A webhook payload needs the headers and body the steps read.
+
+   ```sh
+   printf '%s\n' '{"headers":{"webhook-id":"test-42"},"body":{"tier":"enterprise","type":"invoice.paid"}}' > sample-event.json
+   onq run billing-webhook --dry-run --payload sample-event.json
    ```
-5. **Cut over webhook URLs** to `https://<your-onq-host>/hooks/<path>` once
+
+   Look for `run` beside `notify_enterprise` and `skip` beside
+   `notify_general`. The audit step may show an unresolved status because
+   the preview sent no request. There is no run ID or history entry.
+
+5. **Send one test message.** Check the destinations again. Only run this
+   command when you want to send a message to the test chat.
+
+   ```sh
+   onq run billing-webhook --payload sample-event.json
+   ```
+
+   Copy the `onq show` command printed at the end, including the run number.
+   Check that the enterprise step succeeded and the general step was skipped.
+   Confirm that one message arrived. This manual run skips the webhook
+   listener. Test a signed delivery from the sender before switching over.
+
+6. **Cut over webhook URLs** to `https://<your-onq-host>/hooks/<path>` once
    `onq serve` is running behind HTTPS.
 
 For the complete workflow specification, see [The workflow format](FORMAT.md).

@@ -73,5 +73,7 @@ care. A command runs as the user running OnQ. See [Accounts](INSTALL.md#accounts
 ## What happens to a run
 
 Open **Runs** and choose a run to see what each step received, what it
-returned and how long it took. OnQ keeps this history unless you
-[prune it or set a retention limit](FORMAT.md#run-history).
+returned and how long it took. New folders made by `onq init` or the desktop app
+start with a 90-day history limit. Check or change `retention` in the data
+folder's `config.yaml`, then restart OnQ. Without a limit there is no
+automatic cleanup. See [Run history](FORMAT.md#run-history).
