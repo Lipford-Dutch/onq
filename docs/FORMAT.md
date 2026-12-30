@@ -449,7 +449,8 @@ nesting. Inside the step's settings, `item` is the current element and
   keeps what the items did: `{count, results, failed_index, statuses}` (and
   `attempts` with `retry`). `results` holds each finished item's output and
   `null` for every other item. `failed_index` is the index of the item
-  whose error the step reports. `statuses` says how each item ended, in
+  whose error the step reports; in a re-run that ended before any item ran, it
+  is still the earlier run's. `statuses` says how each item ended, in
   input order, one of four:
   - `ok`: it finished.
   - `failed`: it ran and failed on its own.
@@ -726,7 +727,7 @@ A run ends with one of these statuses:
 |---|---|
 | `ok` | No step failed and at least one step that is not `stop` ran. |
 | `failed` | A step failed, or OnQ stopped before the run ended. `onq run` exits 5. |
-| `cancelled` | A person or a token cancelled the run (web UI, `POST /api/v1/runs/<id>/cancel`, MCP `cancel_run`, `onq cancel`) while it ran or waited. The step in flight is `cancelled` with the error `cancelled by keith` (or `token:<name>`); later steps are not reached. No `on_failure` step runs and `on.run: {status: failed}` does not fire. `onq run` exits 5. |
+| `cancelled` | A person or a token cancelled the run (web UI, `POST /api/v1/runs/<id>/cancel`, MCP `cancel_run`, `onq cancel`) while it ran or waited. The step in flight is `cancelled` with the error `cancelled by keith` (or `token:<name>`); later steps are not reached. A run cancelled before its first step records no step; a re-run cancelled that early lists the outputs it was going to reuse and, as `cancelled`, the step it was going to start at, so re-running it starts there. No `on_failure` step runs and `on.run: {status: failed}` does not fire. `onq run` exits 5. |
 | `skipped` | Nothing was done: every step was skipped by its `if`, or a `stop` step ended the run before any other step ran. |
 
 While a run waits for its turn it is `queued`, and while it goes

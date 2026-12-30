@@ -41,6 +41,8 @@ Fixed:
   says the call is not sent again: OnQ cannot see whether an answer had begun.
   Step retries can repeat calls too. Use an idempotency key for tools with side
   effects.
+- Cancelling a run just after it starts always stops it. The cancel could be
+  missed, and the run carried on.
 
 ## 0.6.0 (2026-12-29)
 

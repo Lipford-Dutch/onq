@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -199,6 +200,13 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 			starter.StepStarted(res, sr)
 		}
 	}
+	// A run cancelled by now runs no step, not even one its if would skip.
+	if c, ok := CancelCause(ctx); ok {
+		res.Status, res.Error, res.CancelledBy, res.Finished = out.Cancelled, c.Error(), c.By, clock.Now()
+		KeepResume(wf, res, opts, c)
+		rec.RunFinished(res)
+		return res
+	}
 	worked, failed := false, false
 	failedStep := ""
 	resuming := opts.FromStep != ""
@@ -208,10 +216,9 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		}
 		if resuming {
 			p := opts.Prior[i]
-			sr := StepResult{Name: st.Name, Kind: st.Kind, Status: out.Skipped, Started: clock.Now()}
+			sr := reusedStep(st, p, clock.Now())
 			vars.StepRan[st.Name] = p.Status != out.Skipped
 			if vars.StepRan[st.Name] {
-				sr.Status, sr.Output = out.Reused, p.Output
 				vars.Steps[st.Name] = p.Output
 			}
 			res.Steps = append(res.Steps, sr)
@@ -223,6 +230,10 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 			prev = forEachPriorOf(st, opts.Prior[i])
 		}
 		sr := runStep(ctx, st, vars, clock, onStart, prev, func(sr StepResult) {
+			if prev != nil && sr.Output == nil && (sr.Status == out.Failed || sr.Status == out.Cancelled) {
+				// It ended before its items: the finished ones still count.
+				sr.Input, sr.Output = opts.Prior[i].Input, keptItems(opts.Prior[i].Output)
+			}
 			res.Steps = append(res.Steps, sr)
 			rec.StepFinished(res, sr)
 		})
@@ -274,6 +285,70 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	res.Finished = clock.Now()
 	rec.RunFinished(res)
 	return res
+}
+
+// reusedStep is how a resumed run records st, which it does not run: p is
+// the step in the run it resumes.
+func reusedStep(st *workflow.Step, p StepResult, at time.Time) StepResult {
+	sr := StepResult{Name: st.Name, Kind: st.Kind, Status: out.Skipped, Started: at}
+	if p.Status != out.Skipped {
+		sr.Status, sr.Output = out.Reused, p.Output
+	}
+	return sr
+}
+
+// KeepResume records where a rerun cancelled by c before its first step was
+// going to start: the steps it was going to reuse, then the step it was
+// going to start at, as cancelled with no attempt. Without them a rerun of
+// this run would start at the beginning and do finished work again. A run
+// that was going to start at the beginning records nothing. The steps carry
+// the time res finished.
+func KeepResume(wf *workflow.Workflow, res *Result, opts Options, c Cancelled) {
+	if opts.FromStep == "" || ValidateResume(wf, opts.FromStep, opts.Prior) != nil {
+		return
+	}
+	_, rec, _ := opts.defaults()
+	emit := func(sr StepResult) {
+		res.Steps = append(res.Steps, sr)
+		rec.StepFinished(res, sr)
+	}
+	for i, st := range wf.Steps {
+		if st.Name != opts.FromStep {
+			emit(reusedStep(st, opts.Prior[i], res.Finished))
+			continue
+		}
+		sr := StepResult{Name: st.Name, Kind: st.Kind, Status: out.Cancelled, Started: res.Finished, Error: c.Error()}
+		if i < len(opts.Prior) && forEachPriorOf(st, opts.Prior[i]) != nil {
+			sr.Input, sr.Output = opts.Prior[i].Input, keptItems(opts.Prior[i].Output)
+		}
+		emit(sr)
+		return
+	}
+}
+
+// keptItems is the output of a for_each step that ended before any item of it
+// ran, from output, the step's in the run being resumed: the finished items
+// count, and in this run no item was tried or reached.
+func keptItems(output any) any {
+	prior, _ := output.(map[string]any)
+	results, _ := prior["results"].([]any)
+	o := maps.Clone(prior)
+	statuses := make([]any, len(results))
+	for i, r := range results {
+		statuses[i] = "not reached"
+		if r != nil {
+			statuses[i] = out.OK
+		}
+	}
+	o["statuses"] = statuses
+	if _, ok := prior["attempts"]; ok {
+		attempts := make([]any, len(results))
+		for i := range attempts {
+			attempts[i] = int64(0)
+		}
+		o["attempts"] = attempts
+	}
+	return o
 }
 
 // RunOnFailure runs a workflow's on_failure steps for a run that failed before

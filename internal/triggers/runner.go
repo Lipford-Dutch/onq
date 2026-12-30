@@ -260,26 +260,27 @@ func (r *Runner) Cancel(runID int64, by string) bool {
 	return false
 }
 
-// start runs f in its own goroutine. r.mu is held.
+// start runs f in its own goroutine. r.mu is held, and f can be cancelled
+// before it is released: a caller may cancel a run as soon as it has the id.
 func (r *Runner) start(f *firing) {
 	r.log.Log("fired", "workflow", f.wf.Slug, "trigger", f.kind, "run", f.id)
 	sec := r.sec
+	runCtx, runCancel := context.WithCancelCause(r.ctx)
+	r.cancels[f.id] = runCancel
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		r.execute(f, sec)
+		r.execute(runCtx, f, sec)
 		r.done(f.wf.Slug)
 	}()
 }
 
-// execute waits for a free slot, then runs f through the engine.
-func (r *Runner) execute(f *firing, sec secrets.Store) {
-	runCtx, runCancel := context.WithCancelCause(r.ctx)
-	r.mu.Lock()
-	r.cancels[f.id] = runCancel
-	r.mu.Unlock()
+// execute waits for a free slot, then runs f through the engine. A run
+// stopped before that runs no step.
+func (r *Runner) execute(runCtx context.Context, f *firing, sec secrets.Store) {
 	defer func() {
 		r.mu.Lock()
+		runCancel := r.cancels[f.id]
 		delete(r.cancels, f.id)
 		r.mu.Unlock()
 		runCancel(nil)
@@ -288,7 +289,10 @@ func (r *Runner) execute(f *firing, sec secrets.Store) {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
 	case <-runCtx.Done():
-		if c, ok := engine.CancelCause(runCtx); ok && r.ctx.Err() == nil {
+	}
+	if runCtx.Err() != nil {
+		// The first cause stands: a shutdown after a cancel does not undo it.
+		if c, ok := engine.CancelCause(runCtx); ok {
 			r.cancelQueued(f, sec, c.By)
 			return
 		}
@@ -378,10 +382,11 @@ func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) 
 }
 
 // cancelQueued records a firing that never started as cancelled by who.
-// It runs no on_failure steps.
+// It runs no on_failure steps. A rerun keeps where it was going to start.
 func (r *Runner) cancelQueued(f *firing, sec secrets.Store, by string) {
 	now := r.now()
-	reason := engine.Cancelled{By: by}.Error()
+	cause := engine.Cancelled{By: by}
+	reason := cause.Error()
 	res := &engine.Result{
 		ID:          f.id,
 		Workflow:    f.wf.Slug,
@@ -392,6 +397,7 @@ func (r *Runner) cancelQueued(f *firing, sec secrets.Store, by string) {
 		Error:       reason,
 		CancelledBy: by,
 	}
+	engine.KeepResume(f.wf, res, engine.Options{FromStep: f.meta.FromStep, Prior: f.meta.Prior, Recorder: f.rec, Clock: r.clock}, cause)
 	notify.Publish(r.ctx, sec, notify.Event{Type: "run.cancelled", Workflow: f.wf.Slug, RunID: f.id, Status: out.Cancelled, Error: reason, Started: now, Finished: &now})
 	if err := f.rec.Cancel(now, by); err != nil {
 		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
