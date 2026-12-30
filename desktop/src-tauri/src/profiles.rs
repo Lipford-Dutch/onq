@@ -359,10 +359,10 @@ fn normalize_profile_name(raw_name: &str, canonical_origin: &str) -> String {
 
 impl ProfileStore {
     pub fn load(path: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(path) else {
+        let Ok(raw) = fs::read(path) else {
             return Self::default();
         };
-        let Ok(mut store) = serde_json::from_str::<Self>(&raw) else {
+        let Ok(mut store) = serde_json::from_slice::<Self>(&raw) else {
             // Kept beside it: the next save would write over the saved servers.
             let _ = fs::copy(path, path.with_extension("json.bad"));
             return Self::default();
@@ -1269,16 +1269,20 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), list);
         assert!(!kept.exists());
 
-        // Cut short, not JSON, or JSON of another shape: the app starts with
-        // no saved servers. The copy is of the last list it could not read.
-        let half = &list[..list.len() / 2];
-        for unreadable in [half, "", "not a list", r#"{"remote_profiles": "none"}"#] {
+        // Cut short, not text, not JSON, or a value of the wrong kind: the app
+        // starts with no saved servers. The copy is of the last list it could
+        // not read, byte for byte.
+        let half = &list.as_bytes()[..list.len() / 2];
+        let mut damaged = list.clone().into_bytes();
+        damaged[list.find("Team").unwrap()] = 0xff; // no longer UTF-8
+        let wrong_kind = br#"{"remote_profiles": "none"}"#;
+        for unreadable in [half, &damaged, b"", b"not a list", wrong_kind] {
             fs::write(&path, unreadable).unwrap();
             let mut started = ProfileStore::load(&path);
             assert!(started.remote_profiles.is_empty(), "{unreadable:?}");
             assert_eq!(started.active_profile_id, LOCAL_PROFILE_ID);
-            assert_eq!(fs::read_to_string(&path).unwrap(), unreadable);
-            assert_eq!(fs::read_to_string(&kept).unwrap(), unreadable);
+            assert_eq!(fs::read(&path).unwrap(), unreadable);
+            assert_eq!(fs::read(&kept).unwrap(), unreadable);
 
             // The next save writes a new list and leaves the copy alone.
             started
@@ -1286,7 +1290,7 @@ mod tests {
                 .unwrap();
             started.save(&path).unwrap();
             assert_eq!(ProfileStore::load(&path).remote_profiles.len(), 1);
-            assert_eq!(fs::read_to_string(&kept).unwrap(), unreadable);
+            assert_eq!(fs::read(&kept).unwrap(), unreadable);
         }
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
