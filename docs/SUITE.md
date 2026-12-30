@@ -17,8 +17,10 @@ works; only the automations stop.
 Five recipes in
 [`examples/suite/`](https://github.com/Lipford-Dutch/onq/tree/main/examples/suite),
 each with a sample payload. Every one is validated by `scripts/accept.sh` and
-run in the tests against stand-ins for the apps, so they work with none of
-the apps installed.
+run in the tests against stand-ins for the apps. Those stand-ins are
+only for the tests. To run a recipe yourself, use the
+[matching source release](examples.md#try-a-reply-without-sending-a-request)
+and set up the apps and connections listed in its **Needs** comment.
 
 | Recipe | When | What it does |
 |---|---|---|
