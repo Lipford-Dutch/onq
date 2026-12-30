@@ -8,7 +8,7 @@ workflow file from a sentence. "Done" for v1 is every row marked v1 in
 `docs/PLAN.md` §3 passing `scripts/accept.sh` on Linux and macOS.
 
 ## Status
-The current release is v0.6.0 (2026-12-29). What each version added is in
+The current release is v0.7.0 (2026-12-29). What each version added is in
 `CHANGELOG.md`, and why is in the pull requests. This section says what is true
 now: replace a line here when it stops being true, never append to it.
 `scripts/accept.sh` holds this section to 25 lines.

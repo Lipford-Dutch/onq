@@ -3,7 +3,41 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
-## Unreleased
+## 0.7.0 (2026-12-29)
+
+Upgrading from 0.6.0. Do this:
+
+- Back up, replace the binary, restart OnQ and run `onq validate`, as for any
+  upgrade. The history database and `config.yaml` need no change.
+- Upgrade every machine that pushes workflows. Then pull each workflow again
+  before you edit it, so that OnQ records whether it is on at the server. Until
+  you do, a push can turn a workflow on or off there: an older `onq` sends your
+  copy's own state, and so does the first push from a sync file it wrote.
+- Add `--enable` to scripts that pull a workflow and expect it to run.
+- If an HTTP MCP server's `url` redirects to another host, scheme or port, put
+  the final URL in `config.yaml`. The redirect is refused now.
+- If an MCP tool must never run twice, make it safe to repeat or give it an
+  idempotency key. Add `retry` to its step only when a repeat is safe.
+- Take the same care with every step that must not run twice, such as a charge.
+  OnQ does not promise exactly-once. Re-running an interrupted run reuses the
+  results that were saved, unless you use `--all`, but the step that was running
+  when OnQ was killed starts again. The items of a `for_each` step are saved
+  only when the step ends, so items that finished during that run are done again.
+- If a re-run was interrupted under 0.6.0 or older before its first step, do not
+  re-run it: that starts at the beginning. Re-run the original run instead.
+
+What you will notice:
+
+- A workflow you pull arrives paused, and turning your copy on or off no longer
+  changes the server when you push.
+- A step that calls an HTTP MCP server can fail where OnQ used to send the call
+  again by itself. The error then says the call is not sent again.
+- Large ids keep every digit. One that an older version stored rounded stays
+  rounded in the history.
+- `onq rerun` and `--check` refuse a re-run that has not started yet. Wait for it,
+  cancel it, or use `--all`.
+- On Linux and macOS, a small `__mcp-guard` process shows beside each stdio MCP
+  server.
 
 Changed:
 
@@ -13,9 +47,6 @@ Changed:
 - `onq push` to the same slug restores the server state recorded at the last
   pull or push. Use remote `onq pause` or `onq resume` to change it. `--force`
   can undo a later server switch. Another slug gets your copy's state.
-- Upgrade every machine that pushes. Older clients send the local state. So does
-  the first push from a v0.6.0 or older sync record. Pull again after upgrading
-  and before editing to record the server state.
 - Without `--out`, `onq pull` rejects names containing `< > " | ? *` on every
   platform and refuses to replace another workflow's tracked file unless you
   pass `--force`.
@@ -43,16 +74,18 @@ Fixed:
   effects.
 - Cancelling a run just after it starts always stops it. The cancel could be
   missed, and the run carried on.
-- A re-run that was stopped or killed before its first step began keeps its
-  place: re-running it starts where it was going to start. It used to start at
-  the beginning and do finished steps again. One interrupted under 0.6.0 or
-  older still starts at the beginning. An older `onq` that opens this history
-  shows a waiting re-run's first step as `running`.
+- A run cancelled before its first step runs nothing, its `on_failure` steps
+  included, even when OnQ shuts down right after the cancel.
+- A re-run that was cancelled, stopped or killed before its first step began
+  keeps its place: re-running it starts where it was going to start. It used to
+  start at the beginning and do finished steps again. One interrupted under
+  0.6.0 or older still starts at the beginning. An older `onq` that opens this
+  history shows a waiting re-run's first step as `running`.
 - A re-run killed while it resumed a `for_each` step keeps the items that had
   finished before it. They used to run again.
-- Re-running a re-run that has not started yet is refused, with the step it
-  will start at. It used to start another run at the beginning. `--all` still
-  does.
+- Re-running or checking a re-run that has not started yet is refused, with the
+  step it will start at. It used to start another run at the beginning. `--all`
+  still does.
 
 ## 0.6.0 (2026-12-29)
 
