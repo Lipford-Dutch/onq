@@ -40,8 +40,10 @@ a self-hosted remote OnQ server:
    workspace…**), from the tray or menu bar icon, or by pressing `Cmd+Shift+S`
    on macOS (`Ctrl+Shift+S` on Windows and Linux).
 2. Click **Add remote server**.
-3. Enter a friendly name (for example, `Production Ops`) and the server's
-   origin URL (for example, `https://onq.example.org`).
+3. Enter a name and the full server address, such as
+   `https://onq.example.org` or `https://onq.example.org:8443`. Leave off
+   any path. If OnQ asks for a period, use a plain dot (`.`) between the
+   parts of the address.
 4. Click **Save and connect**.
 
 When a remote profile is active:
@@ -64,6 +66,22 @@ When a remote profile is active:
 You can switch back to **Local workspace** at any time from the switcher; OnQ
 starts the bundled local server again and navigates straight to your local
 workspace.
+
+### If a saved server will not open
+
+A server marked "OnQ no longer accepts this address. Edit or remove it."
+stays in the list. Choose **Edit**, enter the full address and choose
+**Save changes**. You can then choose **Connect**. To forget the server,
+choose **Remove** instead.
+
+If that server was in use, OnQ opens the list and waits for you to choose
+a workspace or server. Other saved servers still work.
+
+If the list itself is damaged, OnQ starts a new one. Look beside
+`server-profiles.json` in the app config folder for
+`server-profiles.json.bad`. This copy holds the last list OnQ could not
+read. Keep a separate copy before making changes. If you can still read
+names and addresses in it, use **Add remote server** to enter them again.
 
 ## Running in the tray
 
@@ -158,8 +176,10 @@ app bundle carries OnQ's `LICENSE` and the font and icon licences in
 - **Strict webview navigation:** The main window is created programmatically
   with a navigation guard before first load. It only navigates within the
   active profile's exact origin (plus OnQ's bundled launcher/switcher UI). Any
-  external `http(s)` link opens in your default system browser; non-HTTP
-  schemes and URLs containing credentials are blocked.
+  other address on the launcher's host stays closed, both in OnQ and
+  in your browser. OnQ accepts only the launcher address for your system.
+  Other external `http(s)` links open in your default browser. Non-HTTP
+  links and addresses containing credentials are blocked.
 - **No password or token storage:** The desktop app never stores raw passwords
   or API tokens. Sign in normally on each remote server's login page; the
   webview keeps standard per-origin session cookies.
