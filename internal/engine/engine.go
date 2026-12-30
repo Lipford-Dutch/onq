@@ -203,7 +203,7 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	// A run cancelled by now runs no step, not even one its if would skip.
 	if c, ok := CancelCause(ctx); ok {
 		res.Status, res.Error, res.CancelledBy, res.Finished = out.Cancelled, c.Error(), c.By, clock.Now()
-		KeepResume(wf, res, opts, c)
+		KeepResume(wf, res, opts)
 		rec.RunFinished(res)
 		return res
 	}
@@ -297,13 +297,13 @@ func reusedStep(st *workflow.Step, p StepResult, at time.Time) StepResult {
 	return sr
 }
 
-// KeepResume records where a rerun cancelled by c before its first step was
-// going to start: the steps it was going to reuse, then the step it was
-// going to start at, as cancelled with no attempt. Without them a rerun of
-// this run would start at the beginning and do finished work again. A run
-// that was going to start at the beginning records nothing. The steps carry
-// the time res finished.
-func KeepResume(wf *workflow.Workflow, res *Result, opts Options, c Cancelled) {
+// KeepResume records where a rerun that ended before its first step was going
+// to start: the steps it was going to reuse, then the step it was going to
+// start at, cancelled or failed as res is, with no attempt. Without them a
+// rerun of this run would start at the beginning and do finished work again.
+// A run that was going to start at the beginning records nothing. The steps
+// carry the time res finished.
+func KeepResume(wf *workflow.Workflow, res *Result, opts Options) {
 	if opts.FromStep == "" || ValidateResume(wf, opts.FromStep, opts.Prior) != nil {
 		return
 	}
@@ -317,7 +317,7 @@ func KeepResume(wf *workflow.Workflow, res *Result, opts Options, c Cancelled) {
 			emit(reusedStep(st, opts.Prior[i], res.Finished))
 			continue
 		}
-		sr := StepResult{Name: st.Name, Kind: st.Kind, Status: out.Cancelled, Started: res.Finished, Error: c.Error()}
+		sr := StepResult{Name: st.Name, Kind: st.Kind, Status: res.Status, Started: res.Finished, Error: res.Error}
 		if i < len(opts.Prior) && forEachPriorOf(st, opts.Prior[i]) != nil {
 			sr.Input, sr.Output = opts.Prior[i].Input, keptItems(opts.Prior[i].Output)
 		}

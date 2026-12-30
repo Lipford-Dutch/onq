@@ -822,6 +822,11 @@ run finished`, or `onq stopped before the run started` for one that was still
 `queued`. Nothing is started again: no step, no retry and no `on_failure`
 steps.
 
+A re-run that `onq serve` stops while it waits to start, when `serve` itself is
+stopped, is `failed` too. It lists the outputs it was going to reuse and, as
+`failed` with no attempt, the step it was going to start at, so re-running it
+starts there.
+
 The rule: each run stores the id of the process running it and when that
 process started, and a run still `running` or `queued` whose process no
 longer exists is failed. An id the system has since given to another program
