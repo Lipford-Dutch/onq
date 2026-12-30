@@ -94,6 +94,7 @@ nav:
       - Migrating from Pipedream: MIGRATE-PIPEDREAM.md
       - For agents: AGENTS-GUIDE.md
   - Reference:
+      - Commands, REST and MCP: reference/commands.md
       - The workflow format: FORMAT.md
       - License: reference/license.md
   - Running: running.md
