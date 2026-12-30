@@ -199,8 +199,9 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 			starter.StepStarted(res, sr)
 		}
 	}
-	// A run cancelled by now records no step, not even one its if would skip.
+	// A run cancelled by now runs no step, not even one its if would skip.
 	if c, ok := CancelCause(ctx); ok {
+		KeepResume(wf, res, opts, c)
 		res.Status, res.Error, res.CancelledBy, res.Finished = out.Cancelled, c.Error(), c.By, clock.Now()
 		rec.RunFinished(res)
 		return res
@@ -214,10 +215,9 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		}
 		if resuming {
 			p := opts.Prior[i]
-			sr := StepResult{Name: st.Name, Kind: st.Kind, Status: out.Skipped, Started: clock.Now()}
+			sr := reusedStep(st, p, clock)
 			vars.StepRan[st.Name] = p.Status != out.Skipped
 			if vars.StepRan[st.Name] {
-				sr.Status, sr.Output = out.Reused, p.Output
 				vars.Steps[st.Name] = p.Output
 			}
 			res.Steps = append(res.Steps, sr)
@@ -229,6 +229,10 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 			prev = forEachPriorOf(st, opts.Prior[i])
 		}
 		sr := runStep(ctx, st, vars, clock, onStart, prev, func(sr StepResult) {
+			if prev != nil && sr.Output == nil && (sr.Status == out.Failed || sr.Status == out.Cancelled) {
+				// It ended before its items: the finished ones still count.
+				sr.Input, sr.Output = opts.Prior[i].Input, opts.Prior[i].Output
+			}
 			res.Steps = append(res.Steps, sr)
 			rec.StepFinished(res, sr)
 		})
@@ -280,6 +284,44 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	res.Finished = clock.Now()
 	rec.RunFinished(res)
 	return res
+}
+
+// reusedStep is how a resumed run records st, which it does not run: p is
+// the step in the run it resumes.
+func reusedStep(st *workflow.Step, p StepResult, clock Clock) StepResult {
+	sr := StepResult{Name: st.Name, Kind: st.Kind, Status: out.Skipped, Started: clock.Now()}
+	if p.Status != out.Skipped {
+		sr.Status, sr.Output = out.Reused, p.Output
+	}
+	return sr
+}
+
+// KeepResume records where a rerun cancelled by c before its first step was
+// going to start: the steps it was going to reuse, then the step it was
+// going to start at, as cancelled with no attempt. Without them a rerun of
+// this run would start at the beginning and do finished work again. A run
+// that was going to start at the beginning records nothing.
+func KeepResume(wf *workflow.Workflow, res *Result, opts Options, c Cancelled) {
+	if opts.FromStep == "" || ValidateResume(wf, opts.FromStep, opts.Prior) != nil {
+		return
+	}
+	clock, rec, _ := opts.defaults()
+	emit := func(sr StepResult) {
+		res.Steps = append(res.Steps, sr)
+		rec.StepFinished(res, sr)
+	}
+	for i, st := range wf.Steps {
+		if st.Name != opts.FromStep {
+			emit(reusedStep(st, opts.Prior[i], clock))
+			continue
+		}
+		sr := StepResult{Name: st.Name, Kind: st.Kind, Status: out.Cancelled, Started: clock.Now(), Error: c.Error()}
+		if i < len(opts.Prior) && forEachPriorOf(st, opts.Prior[i]) != nil {
+			sr.Input, sr.Output = opts.Prior[i].Input, opts.Prior[i].Output
+		}
+		emit(sr)
+		return
+	}
 }
 
 // RunOnFailure runs a workflow's on_failure steps for a run that failed before

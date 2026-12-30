@@ -382,10 +382,11 @@ func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) 
 }
 
 // cancelQueued records a firing that never started as cancelled by who.
-// It runs no on_failure steps.
+// It runs no on_failure steps. A rerun keeps where it was going to start.
 func (r *Runner) cancelQueued(f *firing, sec secrets.Store, by string) {
 	now := r.now()
-	reason := engine.Cancelled{By: by}.Error()
+	cause := engine.Cancelled{By: by}
+	reason := cause.Error()
 	res := &engine.Result{
 		ID:          f.id,
 		Workflow:    f.wf.Slug,
@@ -396,6 +397,7 @@ func (r *Runner) cancelQueued(f *firing, sec secrets.Store, by string) {
 		Error:       reason,
 		CancelledBy: by,
 	}
+	engine.KeepResume(f.wf, res, engine.Options{FromStep: f.meta.FromStep, Prior: f.meta.Prior, Recorder: f.rec, Clock: r.clock}, cause)
 	notify.Publish(r.ctx, sec, notify.Event{Type: "run.cancelled", Workflow: f.wf.Slug, RunID: f.id, Status: out.Cancelled, Error: reason, Started: now, Finished: &now})
 	if err := f.rec.Cancel(now, by); err != nil {
 		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)
