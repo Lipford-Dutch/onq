@@ -48,4 +48,18 @@ onq serve
 
 Then open <http://127.0.0.1:8377/>.
 
---8<-- "README.md:about"
+## What starts a workflow
+
+A [trigger](FORMAT.md#triggers-on) can be a schedule, a webhook or a regular
+check for new items. A [step](FORMAT.md#steps) can call a web service, run
+a command or ask an MCP tool or an agent to do something. You can pass the
+result to the next step. You only need a model if you choose to use one.
+
+You run OnQ on your own machine. Choose who can change workflows with
+care. A command runs as the user running OnQ. See [Accounts](INSTALL.md#accounts).
+
+## What happens to a run
+
+Open **Runs** and choose a run to see what each step received, what it
+returned and how long it took. OnQ keeps this history unless you
+[prune it or set a retention limit](FORMAT.md#run-history).

@@ -25,9 +25,10 @@ On first launch, OnQ starts in **Local workspace** mode with zero setup:
 - Stops the local server cleanly when you quit or switch to a remote server
   (see [Quitting](#quitting)).
 
-The local server listens on a new loopback port at each launch, and it asks
-for no login from this machine. The port is not for bookmarks, and not for
-pointing an agent at: to connect an agent, use
+A new local workspace opens without a login. If you set up
+[accounts](INSTALL.md#accounts) or a shared password, sign in when prompted.
+The local server picks a new port each time you open OnQ. A bookmark to
+that address may stop working. To connect an agent, use
 `onq --data "<path>" mcp serve` (see [Where your data lives](#where-your-data-lives)).
 
 ### Remote server profiles
@@ -59,14 +60,6 @@ When a remote profile is active:
   offline or unreachable, OnQ shows a recovery screen with **Retry**,
   **Switch server…**, and **Use local workspace** instead of a dead webview
   error page.
-
-A saved server is refused when the app no longer accepts its address, for
-example one not written out in full (`https://127.1`). OnQ never opens it, but
-keeps it in the list with a note, so you can see which server it was and its
-name and address are not lost. Click **Edit** to correct the address, or
-**Remove** to forget it. If it was the server in use, OnQ opens on the list
-and starts nothing until you choose a server, even after you correct or remove
-the refused one.
 
 You can switch back to **Local workspace** at any time from the switcher; OnQ
 starts the bundled local server again and navigates straight to your local

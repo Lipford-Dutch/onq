@@ -739,7 +739,7 @@ While a run waits for its turn it is `queued`, and while it goes
 
 ### Run history
 
-Every run is kept in `onq.db` in the data folder (SQLite): the run, its
+OnQ records each run in `onq.db` in the data folder (SQLite): the run, its
 trigger payload, and each try of each step with its input, output,
 duration and error. Values are redacted before they are stored. A text
 longer than 64 KiB in a payload, input or output is cut there, and a whole
@@ -855,8 +855,9 @@ the data folder, since its process ids mean nothing outside it, unless the
 machine has rebooted since. A run left under the id a new `onq serve` gets (always 1 in
 a container) is failed when that `serve` starts.
 
-Every run is kept until you delete it. `onq runs prune` deletes runs, with
-their steps:
+By default, OnQ keeps your run history. You can set limits for automatic
+cleanup or use `onq runs prune` to delete old runs and their steps.
+Pruning leaves the workflow files in place.
 
 ```text
 onq runs prune --older-than 30d    runs that started over 30 days ago (or 12h, 90m)
@@ -874,9 +875,8 @@ retention:
   max_runs_per_workflow: 1000
 ```
 
-Three kinds of run are always kept, whatever the limits: one still
-`running`, the newest run of all, and each workflow's newest scheduled
-run, which `catch_up` counts from. The space is used again by later runs;
+OnQ always keeps queued and running work, the newest run of all, and each
+workflow's newest scheduled run, which `catch_up` counts from. The space is used again by later runs;
 the file itself does not shrink.
 
 In `--json`, times are RFC 3339 in UTC and durations are `duration_ms`;
