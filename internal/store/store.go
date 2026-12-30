@@ -238,8 +238,8 @@ func (d *DB) failRunning(now time.Time, gone func(pid int, start string) bool, d
 		return err
 	}
 	type deadRun struct {
-		id  int64
-		msg string
+		id          int64
+		msg, detail string
 	}
 	var dead []deadRun
 	for rows.Next() {
@@ -255,7 +255,8 @@ func (d *DB) failRunning(now time.Time, gone func(pid int, start string) bool, d
 			if status == out.Queued {
 				got = "started"
 			}
-			dead = append(dead, deadRun{id, fmt.Sprintf("onq stopped before the run %s (%s)", got, detail(pid))})
+			why := detail(pid)
+			dead = append(dead, deadRun{id, fmt.Sprintf("onq stopped before the run %s (%s)", got, why), why})
 		}
 	}
 	rows.Close()
@@ -263,12 +264,14 @@ func (d *DB) failRunning(now time.Time, gone func(pid int, start string) bool, d
 		return err
 	}
 	for _, r := range dead {
-		if _, err := d.db.Exec(`UPDATE runs SET status = 'failed', finished = ?, error = ? WHERE id = ? AND status IN ('running', 'queued')`,
-			formatTime(now), r.msg, r.id); err != nil {
+		// The steps first: a run still running is looked at again next time.
+		// A step with attempt 0 is where a waiting rerun was going to start.
+		if _, err := d.db.Exec(`UPDATE step_results SET status = 'failed', error = CASE WHEN attempt = 0 THEN ? ELSE ? END WHERE run_id = ? AND status = 'running'`,
+			"onq stopped before this step started ("+r.detail+")", r.msg, r.id); err != nil {
 			return err
 		}
-		if _, err := d.db.Exec(`UPDATE step_results SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'`,
-			r.msg, r.id); err != nil {
+		if _, err := d.db.Exec(`UPDATE runs SET status = 'failed', finished = ?, error = ? WHERE id = ? AND status IN ('running', 'queued')`,
+			formatTime(now), r.msg, r.id); err != nil {
 			return err
 		}
 	}

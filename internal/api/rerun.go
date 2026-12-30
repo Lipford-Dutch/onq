@@ -78,13 +78,22 @@ func (p *RerunPlan) Refusal(api bool) string {
 	return engine.ForRun(p.refused.Error(), p.RunID)
 }
 
+// RefusalWeb is Refusal in the run page's words: its buttons and its payload
+// editor.
+func (p *RerunPlan) RefusalWeb() string {
+	if p.refused == nil {
+		return ""
+	}
+	return engine.ForWeb(p.refused.Error())
+}
+
 // PlanFor plans a rerun of old with wf and payload (old's stored payload,
 // or the one the request gave). By default it resumes from the step that
 // failed or was cancelled, reusing the outputs of the steps before it; from
 // names another step to start at, and all runs every step. It refuses as
 // `onq rerun` does: for a changed step, a stored output that was redacted
-// or cut, or a step it can resolve whose input would hold a value the
-// history did not keep. ctx carries the secrets (secrets.WithStore), to tell
+// or cut, a step it can resolve whose input would hold a value the
+// history did not keep, or a rerun that has not started yet. ctx carries the secrets (secrets.WithStore), to tell
 // a redacted secret in the payload from text that only looks like one. The
 // caller sets the Meta's Trigger and FiredBy.
 func PlanFor(ctx context.Context, old *store.Run, wf *workflow.Workflow, from string, all bool, payload any) *RerunPlan {
@@ -92,6 +101,12 @@ func PlanFor(ctx context.Context, old *store.Run, wf *workflow.Workflow, from st
 	plan := &RerunPlan{RunID: old.ID, FromStep: meta.FromStep, Reused: []string{}, ReusedItems: []int{}, Meta: meta}
 	if all && from != "" {
 		plan.refused = ErrRerunOptions
+		return plan
+	}
+	if old.StartsAt != "" && !all {
+		// Its steps are not its own yet: from the beginning would repeat
+		// finished work, and from its start would do that step twice.
+		plan.refused = engine.NotStarted(old.StartsAt)
 		return plan
 	}
 	err := engine.ValidateResume(wf, meta.FromStep, meta.Prior)

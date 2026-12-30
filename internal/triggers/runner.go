@@ -203,8 +203,12 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		r.log.Log("skipped", "workflow", wf.Slug, "trigger", kind, "run", id, "reason", reason)
 		return Fired{ID: id, Status: out.Skipped}, nil
 	}
+	now := r.now()
+	rec.SetRedactor(runRed)
+	rec.StartAt(engine.ResumeSteps(wf, meta.FromStep, meta.Prior, now, out.Running, ""))
+	rec.SetRedactor(secRed)
 	if b.active > 0 && wf.Overlap == workflow.OverlapQueue {
-		id, err := rec.ReserveQueued(wf.Slug, stored, r.now())
+		id, err := rec.ReserveQueued(wf.Slug, stored, now)
 		if err != nil {
 			return Fired{}, err
 		}
@@ -214,7 +218,7 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		r.log.Log("queued", "workflow", wf.Slug, "trigger", kind, "run", id, "waiting", len(b.queue))
 		return Fired{ID: id, Status: Queued}, nil
 	}
-	id, err := rec.Reserve(wf.Slug, stored, r.now())
+	id, err := rec.Reserve(wf.Slug, stored, now)
 	if err != nil {
 		return Fired{}, err
 	}
@@ -352,6 +356,8 @@ func (r *Runner) abandon(f *firing) {
 	r.abandonWithReason(f, sec, "onq stopped before the run started")
 }
 
+// abandonWithReason is abandon with the reason the run failed. A rerun keeps
+// where it was going to start.
 func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) {
 	now := r.now()
 	res := &engine.Result{
@@ -363,14 +369,17 @@ func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) 
 		Finished: now,
 		Error:    reason,
 	}
+	engine.KeepResume(f.wf, res, engine.Options{FromStep: f.meta.FromStep, Prior: f.meta.Prior, Recorder: f.rec, Clock: r.clock})
 	if len(f.wf.OnFailure) > 0 {
 		failCtx := r.ctx
 		if f.responder != nil {
 			failCtx = steps.WithResponder(failCtx, f.responder)
 		}
 		engine.RunOnFailure(failCtx, f.wf, res, engine.Options{Secrets: sec, Recorder: f.rec, Clock: r.clock})
+		now = r.now()
+		res.Finished = now
 	}
-	notify.Publish(notify.WithRedactor(r.ctx, f.red), sec, notify.Event{Type: "run.failed", Workflow: f.wf.Slug, RunID: f.id, Status: out.Failed, Error: reason, Started: now, Finished: &now})
+	notify.Publish(notify.WithRedactor(r.ctx, f.red), sec, notify.Event{Type: "run.failed", Workflow: f.wf.Slug, RunID: f.id, Status: out.Failed, Error: reason, Started: res.Started, Finished: &now})
 	if err := f.rec.Abandon(now, reason); err != nil {
 		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", f.red.String(err.Error()))
 	}
@@ -385,8 +394,7 @@ func (r *Runner) abandonWithReason(f *firing, sec secrets.Store, reason string) 
 // It runs no on_failure steps. A rerun keeps where it was going to start.
 func (r *Runner) cancelQueued(f *firing, sec secrets.Store, by string) {
 	now := r.now()
-	cause := engine.Cancelled{By: by}
-	reason := cause.Error()
+	reason := engine.Cancelled{By: by}.Error()
 	res := &engine.Result{
 		ID:          f.id,
 		Workflow:    f.wf.Slug,
@@ -397,7 +405,7 @@ func (r *Runner) cancelQueued(f *firing, sec secrets.Store, by string) {
 		Error:       reason,
 		CancelledBy: by,
 	}
-	engine.KeepResume(f.wf, res, engine.Options{FromStep: f.meta.FromStep, Prior: f.meta.Prior, Recorder: f.rec, Clock: r.clock}, cause)
+	engine.KeepResume(f.wf, res, engine.Options{FromStep: f.meta.FromStep, Prior: f.meta.Prior, Recorder: f.rec, Clock: r.clock})
 	notify.Publish(r.ctx, sec, notify.Event{Type: "run.cancelled", Workflow: f.wf.Slug, RunID: f.id, Status: out.Cancelled, Error: reason, Started: now, Finished: &now})
 	if err := f.rec.Cancel(now, by); err != nil {
 		r.log.Log("history-failed", "workflow", f.wf.Slug, "run", f.id, "error", err)

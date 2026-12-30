@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,7 +56,15 @@ type Recorder interface {
 // StepStarter is an optional interface a Recorder may implement to be told
 // when a step attempt starts, so live views can show the active step as running.
 type StepStarter interface {
+	// A resumed for_each step's Output holds the items it keeps.
 	StepStarted(run *Result, step StepResult)
+}
+
+// ResumeKeeper is an optional interface a Recorder may implement to store
+// where a rerun starts together with the run, so it survives a kill. It is
+// told before RunStarted.
+type ResumeKeeper interface {
+	StartAt(steps []StepResult)
 }
 
 // Options are what a run needs besides the workflow and its payload.
@@ -164,6 +173,9 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		Payload:      payload,
 		Started:      clock.Now(),
 	}
+	if keeper, ok := rec.(ResumeKeeper); ok {
+		keeper.StartAt(ResumeSteps(wf, opts.FromStep, opts.Prior, res.Started, out.Running, ""))
+	}
 	rec.RunStarted(res)
 	event := notify.Event{Type: "run.started", Workflow: wf.Slug, RunID: res.ID, Status: out.Running, Started: res.Started}
 	notify.Publish(ctx, store, event)
@@ -203,7 +215,7 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 	// A run cancelled by now runs no step, not even one its if would skip.
 	if c, ok := CancelCause(ctx); ok {
 		res.Status, res.Error, res.CancelledBy, res.Finished = out.Cancelled, c.Error(), c.By, clock.Now()
-		KeepResume(wf, res, opts, c)
+		KeepResume(wf, res, opts)
 		rec.RunFinished(res)
 		return res
 	}
@@ -297,33 +309,39 @@ func reusedStep(st *workflow.Step, p StepResult, at time.Time) StepResult {
 	return sr
 }
 
-// KeepResume records where a rerun cancelled by c before its first step was
-// going to start: the steps it was going to reuse, then the step it was
-// going to start at, as cancelled with no attempt. Without them a rerun of
-// this run would start at the beginning and do finished work again. A run
-// that was going to start at the beginning records nothing. The steps carry
-// the time res finished.
-func KeepResume(wf *workflow.Workflow, res *Result, opts Options, c Cancelled) {
-	if opts.FromStep == "" || ValidateResume(wf, opts.FromStep, opts.Prior) != nil {
-		return
-	}
+// KeepResume records where a rerun that ended before its first step was going
+// to start (ResumeSteps), its starting step cancelled or failed as res is.
+// The steps carry the time res finished.
+func KeepResume(wf *workflow.Workflow, res *Result, opts Options) {
 	_, rec, _ := opts.defaults()
-	emit := func(sr StepResult) {
+	for _, sr := range ResumeSteps(wf, opts.FromStep, opts.Prior, res.Finished, res.Status, res.Error) {
 		res.Steps = append(res.Steps, sr)
 		rec.StepFinished(res, sr)
 	}
+}
+
+// ResumeSteps are the steps that say where a rerun starts, before a step of
+// it ran: the steps it reuses, then the step it starts at, with this status
+// and error and no attempt. Without them a rerun of that rerun would start at
+// the beginning and do finished work again. A rerun that starts at the
+// beginning, or cannot resume, has none.
+func ResumeSteps(wf *workflow.Workflow, from string, prior []StepResult, at time.Time, status, errText string) []StepResult {
+	if from == "" || ValidateResume(wf, from, prior) != nil {
+		return nil
+	}
+	var all []StepResult
 	for i, st := range wf.Steps {
-		if st.Name != opts.FromStep {
-			emit(reusedStep(st, opts.Prior[i], res.Finished))
+		if st.Name != from {
+			all = append(all, reusedStep(st, prior[i], at))
 			continue
 		}
-		sr := StepResult{Name: st.Name, Kind: st.Kind, Status: out.Cancelled, Started: res.Finished, Error: c.Error()}
-		if i < len(opts.Prior) && forEachPriorOf(st, opts.Prior[i]) != nil {
-			sr.Input, sr.Output = opts.Prior[i].Input, keptItems(opts.Prior[i].Output)
+		sr := StepResult{Name: st.Name, Kind: st.Kind, Status: status, Started: at, Error: errText}
+		if i < len(prior) && forEachPriorOf(st, prior[i]) != nil {
+			sr.Input, sr.Output = prior[i].Input, keptItems(prior[i].Output)
 		}
-		emit(sr)
-		return
+		return append(all, sr)
 	}
+	return nil
 }
 
 // keptItems is the output of a for_each step that ended before any item of it
@@ -592,8 +610,21 @@ func runForEachStep(
 		"for_each":     items,
 		"max_parallel": maxParallel,
 	}
+	results := make([]any, len(items))
+	done := make([]bool, len(items))
+	kept := false
+	for i, r := range prev.reuse(items) {
+		results[i], done[i] = r, r != nil
+		kept = kept || done[i]
+	}
 	if onStart != nil {
-		onStart(sr)
+		started := sr
+		if kept {
+			// Stored as the step starts, so a kill does not lose them. How
+			// the other items ended is not known until the step ends.
+			started.Output = map[string]any{"results": slices.Clone(results), "count": int64(len(items)), "failed_index": int64(firstNull(results))}
+		}
+		onStart(started)
 	}
 	if len(items) == 0 {
 		sr.Output = map[string]any{
@@ -601,11 +632,6 @@ func runForEachStep(
 			"count":   int64(0),
 		}
 		return finish(out.OK, nil)
-	}
-	results := make([]any, len(items))
-	done := make([]bool, len(items))
-	for i, r := range prev.reuse(items) {
-		results[i], done[i] = r, r != nil
 	}
 	// tries is how many attempts each item took in this run: 0 for one
 	// reused or not reached. Kept only when the step has a retry.

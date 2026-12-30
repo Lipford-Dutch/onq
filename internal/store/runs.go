@@ -32,6 +32,7 @@ type Run struct {
 	FiredBy      string    // the account that fired it by hand; "" for triggers and the CLI
 	CancelledBy  string    // who cancelled it: an account or token:<name>; filled by Get only
 	Steps        []Attempt // every attempt, in order; filled by Get only
+	StartsAt     string    // the step a rerun still waiting will start at (StartAt); filled by Get only
 }
 
 // Attempt is one stored attempt of one step (or a skipped step).
@@ -70,8 +71,16 @@ type Recorder struct {
 	mu        sync.Mutex
 	id        int64 // set by Reserve or ReserveQueued
 	seq       int
-	activeSeq int // non-zero while a step attempt row is in 'running' state
+	activeSeq int        // non-zero while a step attempt row is in 'running' state
+	start     []startRow // given by StartAt, until the run is stored
+	stored    int        // how many of them were stored with the run
 	err       error
+}
+
+// startRow is a step stored with a waiting rerun, encoded.
+type startRow struct {
+	engine.StepResult
+	input, output string
 }
 
 // Recorder returns a recorder for one run.
@@ -93,12 +102,42 @@ func (r *Recorder) Err() error {
 	return r.err
 }
 
+// StartAt gives the steps that say where a rerun starts (engine.ResumeSteps),
+// to be stored in one transaction with the run, when Reserve, ReserveQueued or
+// RunStarted stores it; later it does nothing. If onq is killed before the
+// rerun reached that step, they are what is left of its plan.
+// The last is the step it starts at, running with attempt 0, and while that
+// row stands the run shows no steps (stepsShown). The run's own steps then
+// take the places of these, in the same order.
+func (r *Recorder) StartAt(steps []engine.StepResult) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.id != 0 {
+		return
+	}
+	r.start = nil
+	for _, s := range steps {
+		row := startRow{StepResult: s, input: "null", output: "null"}
+		if s.Input != nil {
+			row.input = r.encode(s.Input)
+		}
+		if s.Output != nil {
+			row.output = r.encode(s.Output)
+		}
+		r.start = append(r.start, row)
+	}
+}
+
+// stepsShown is true for the step_results row sr unless its run still waits
+// to start at a stored step (StartAt).
+const stepsShown = `NOT EXISTS (SELECT 1 FROM step_results w WHERE w.run_id = sr.run_id AND w.status = 'running' AND w.attempt = 0)`
+
 // Reserve stores a run that has fired but not started yet, as running,
 // and returns its id; RunStarted then fills in that row.
 func (r *Recorder) Reserve(workflow string, payload any, fired time.Time) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	id, err := r.insert(workflow, out.Running, fired, time.Time{}, payload, "")
+	id, err := r.reserve(workflow, out.Running, fired, payload, r.meta.WorkflowHash, r.meta.WorkflowYAML)
 	r.id = id
 	return id, err
 }
@@ -108,7 +147,7 @@ func (r *Recorder) Reserve(workflow string, payload any, fired time.Time) (int64
 func (r *Recorder) ReserveQueued(workflow string, payload any, fired time.Time) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	id, err := r.insert(workflow, out.Queued, fired, time.Time{}, payload, "")
+	id, err := r.reserve(workflow, out.Queued, fired, payload, r.meta.WorkflowHash, r.meta.WorkflowYAML)
 	r.id = id
 	if err == nil {
 		_, _ = r.db.AppendEvent("run.queued", workflow, id, map[string]any{
@@ -183,12 +222,64 @@ func (r *Recorder) snapshotYAML(raw string) string {
 	return cut(r.red.String(raw), MaxValue)
 }
 
-// insert adds one run row; a zero finished leaves it null.
-func (r *Recorder) insert(workflow, status string, started, finished time.Time, payload any, reason string) (int64, error) {
-	return r.insertRun(workflow, status, started, finished, payload, reason, r.meta.WorkflowHash, r.meta.WorkflowYAML)
+// reserve adds one run row that has not finished, with the steps of StartAt.
+func (r *Recorder) reserve(workflow, status string, fired time.Time, payload any, hash, yaml string) (int64, error) {
+	tx, err := r.db.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("history: %v", err)
+	}
+	defer tx.Rollback()
+	id, err := r.insertRun(tx, workflow, status, fired, time.Time{}, payload, "", hash, yaml)
+	if err != nil {
+		return 0, err
+	}
+	for i, s := range r.start {
+		if err := r.putStep(tx, "INSERT", id, i+1, s.StepResult, s.input, s.output); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("history: %v", err)
+	}
+	r.stored, r.start = len(r.start), nil
+	return id, nil
 }
 
-func (r *Recorder) insertRun(workflow, status string, started, finished time.Time, payload any, reason, hash, yaml string) (int64, error) {
+// execer is a database or a transaction in it.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// putStep stores one row of step_results.
+func (r *Recorder) putStep(db execer, insert string, id int64, seq int, s engine.StepResult, input, output string) error {
+	_, err := db.Exec(insert+` INTO step_results
+		(run_id, seq, step, kind, status, attempt, attempts, stopped, started, duration_ns, input, output, error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, seq, s.Name, s.Kind, s.Status, s.Attempt, s.Attempts, s.Stopped,
+		formatTime(s.Started), int64(s.Duration), input, output, r.text(s.Error))
+	if err != nil {
+		return fmt.Errorf("history: %v", err)
+	}
+	return nil
+}
+
+// nextStep stores the run's next step, in the place of the one StartAt gave
+// for it if there is one. Any other row is never replaced.
+func (r *Recorder) nextStep(id int64, s engine.StepResult, input, output string) error {
+	r.seq++
+	insert := "INSERT"
+	if r.seq <= r.stored {
+		insert = "INSERT OR REPLACE"
+	}
+	return r.putStep(r.db.db, insert, id, r.seq, s, input, output)
+}
+
+// insert adds one run row; a zero finished leaves it null.
+func (r *Recorder) insert(workflow, status string, started, finished time.Time, payload any, reason string) (int64, error) {
+	return r.insertRun(r.db.db, workflow, status, started, finished, payload, reason, r.meta.WorkflowHash, r.meta.WorkflowYAML)
+}
+
+func (r *Recorder) insertRun(db execer, workflow, status string, started, finished time.Time, payload any, reason, hash, yaml string) (int64, error) {
 	var end any
 	if !finished.IsZero() {
 		end = formatTime(finished)
@@ -197,7 +288,7 @@ func (r *Recorder) insertRun(workflow, status string, started, finished time.Tim
 	if r.meta.RerunOf != 0 {
 		rerun = r.meta.RerunOf
 	}
-	res, err := r.db.db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, rerun_of, pid, pid_start, fired_by, workflow_hash, workflow_yaml)
+	res, err := db.Exec(`INSERT INTO runs (workflow, trigger, status, started, finished, payload, error, rerun_of, pid, pid_start, fired_by, workflow_hash, workflow_yaml)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		workflow, r.meta.Trigger, status, formatTime(started), end, r.encode(payload), r.text(reason), rerun, os.Getpid(), ownStart(), r.meta.FiredBy,
 		hash, r.snapshotYAML(yaml))
@@ -222,6 +313,13 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 	}
 	if r.id != 0 {
 		res.ID = r.id
+		if r.stored > 0 {
+			// The run's time moves to now, and no step may be before it.
+			if _, err := r.db.db.Exec(`UPDATE step_results SET started = ? WHERE run_id = ?`, formatTime(res.Started), r.id); err != nil {
+				r.err = fmt.Errorf("history: %v", err)
+				return
+			}
+		}
 		if wfHash != "" || wfYAML != "" {
 			if _, err := r.db.db.Exec(`UPDATE runs SET status = ?, started = ?, workflow_hash = CASE WHEN workflow_hash = '' THEN ? ELSE workflow_hash END, workflow_yaml = CASE WHEN workflow_yaml = '' THEN ? ELSE workflow_yaml END WHERE id = ?`,
 				out.Running, formatTime(res.Started), wfHash, r.snapshotYAML(wfYAML), r.id); err != nil {
@@ -235,7 +333,7 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 			}
 		}
 	} else {
-		id, err := r.insertRun(res.Workflow, out.Running, res.Started, time.Time{}, res.Payload, "", wfHash, wfYAML)
+		id, err := r.reserve(res.Workflow, out.Running, res.Started, res.Payload, wfHash, wfYAML)
 		if err != nil {
 			r.err = err
 			return
@@ -256,18 +354,16 @@ func (r *Recorder) StepStarted(res *engine.Result, s engine.StepResult) {
 	if r.err != nil || res.ID == 0 {
 		return
 	}
-	r.seq++
-	input := "null"
+	input, output := "null", "null"
 	if s.Input != nil {
 		input = r.encode(s.Input)
 	}
-	_, err := r.db.db.Exec(`INSERT INTO step_results
-		(run_id, seq, step, kind, status, attempt, attempts, stopped, started, duration_ns, input, output, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		res.ID, r.seq, s.Name, s.Kind, out.Running, s.Attempt, s.Attempts, false,
-		formatTime(s.Started), int64(0), input, "null", "")
-	if err != nil {
-		r.err = fmt.Errorf("history: %v", err)
+	if s.Output != nil {
+		output = r.encode(s.Output)
+	}
+	row := engine.StepResult{Name: s.Name, Kind: s.Kind, Status: out.Running, Attempt: s.Attempt, Attempts: s.Attempts, Started: s.Started}
+	if err := r.nextStep(res.ID, row, input, output); err != nil {
+		r.err = err
 		return
 	}
 	r.activeSeq = r.seq
@@ -299,15 +395,7 @@ func (r *Recorder) StepFinished(res *engine.Result, s engine.StepResult) {
 		}
 		return
 	}
-	r.seq++
-	_, err := r.db.db.Exec(`INSERT INTO step_results
-		(run_id, seq, step, kind, status, attempt, attempts, stopped, started, duration_ns, input, output, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		res.ID, r.seq, s.Name, s.Kind, s.Status, s.Attempt, s.Attempts, s.Stopped,
-		formatTime(s.Started), int64(s.Duration), input, output, r.text(s.Error))
-	if err != nil {
-		r.err = fmt.Errorf("history: %v", err)
-	}
+	r.err = r.nextStep(res.ID, s, input, output)
 }
 
 // RunFinished stores the run's status and end.
@@ -504,7 +592,7 @@ func (d *DB) List(f Filter) ([]Run, error) {
 	}
 	if query := strings.TrimSpace(f.Query); query != "" {
 		pat := escapeLike(query)
-		q += ` AND (workflow LIKE ? ESCAPE '\' OR error LIKE ? ESCAPE '\' OR payload LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM step_results sr WHERE sr.run_id = runs.id AND (sr.step LIKE ? ESCAPE '\' OR sr.kind LIKE ? ESCAPE '\' OR sr.error LIKE ? ESCAPE '\')))`
+		q += ` AND (workflow LIKE ? ESCAPE '\' OR error LIKE ? ESCAPE '\' OR payload LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM step_results sr WHERE sr.run_id = runs.id AND (sr.step LIKE ? ESCAPE '\' OR sr.kind LIKE ? ESCAPE '\' OR sr.error LIKE ? ESCAPE '\') AND ` + stepsShown + `))`
 		args = append(args, pat, pat, pat, pat, pat, pat)
 	}
 	if !f.From.IsZero() {
@@ -602,9 +690,15 @@ func (d *DB) Get(id int64) (*Run, error) {
 		if err := rows.Scan(&a.Name, &a.Kind, &a.Status, &a.Attempt, &a.Attempts, &a.Stopped, &started, &dur, &input, &output, &a.Error); err != nil {
 			return nil, err
 		}
+		if a.Status == out.Running && a.Attempt == 0 {
+			r.StartsAt = a.Name
+		}
 		a.Started, a.Duration = parseTime(started), time.Duration(dur)
 		a.Input, a.Output = decode(input), decode(output)
 		r.Steps = append(r.Steps, a)
+	}
+	if r.StartsAt != "" {
+		r.Steps = []Attempt{} // as stepsShown says
 	}
 	return &r, rows.Err()
 }
@@ -618,7 +712,7 @@ type StepStatus struct {
 // its last attempt. It reads no input or output, so a list of runs can show
 // every run's steps without loading megabytes it does not show.
 func (d *DB) Chain(id int64) ([]StepStatus, error) {
-	rows, err := d.db.Query(`SELECT step, kind, status, attempt FROM step_results WHERE run_id = ? ORDER BY seq`, id)
+	rows, err := d.db.Query(`SELECT step, kind, status, attempt FROM step_results sr WHERE run_id = ? AND `+stepsShown+` ORDER BY seq`, id)
 	if err != nil {
 		return nil, err
 	}
