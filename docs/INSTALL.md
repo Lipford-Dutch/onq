@@ -86,7 +86,8 @@ ok         1  hello     2026-11-30 06:40:19   0.00s  manual
 `Try it: onq run hello`.) Without `ONQ_DATA` or `--data <dir>`, `onq` looks
 in `~/.local/share/onq` on Linux (`$XDG_DATA_HOME/onq` when that is set),
 `~/Library/Application Support/onq` on macOS, and `%LocalAppData%\onq` on
-Windows. Every run is kept:
+Windows. OnQ keeps the [run history](FORMAT.md#run-history) by default.
+You can prune it yourself or set a retention limit.
 `onq show 1` prints its steps with their input and output, and
 `onq show 1 --json` the same for a program to read.
 
@@ -901,5 +902,5 @@ guard the data folder, `mcp_token` and whatever reaches OnQ's port as you
 would a shell. An account with the `editor` or `admin` role, and the shared
 `web_password` while there is no account, may fire and re-run workflows and
 create, edit and delete them in the browser (and so run any command): give those only to people you would
-give a shell, and keep passwords long and private. A `viewer` reads and runs
-nothing.
+give a shell, and keep passwords long and private. A `viewer` can read workflows
+and runs, but cannot start a run or change a workflow.
