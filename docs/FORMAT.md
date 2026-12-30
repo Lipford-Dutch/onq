@@ -449,7 +449,8 @@ nesting. Inside the step's settings, `item` is the current element and
   keeps what the items did: `{count, results, failed_index, statuses}` (and
   `attempts` with `retry`). `results` holds each finished item's output and
   `null` for every other item. `failed_index` is the index of the item
-  whose error the step reports. `statuses` says how each item ended, in
+  whose error the step reports; in a re-run that ended before any item ran, it
+  is still the earlier run's. `statuses` says how each item ended, in
   input order, one of four:
   - `ok`: it finished.
   - `failed`: it ran and failed on its own.

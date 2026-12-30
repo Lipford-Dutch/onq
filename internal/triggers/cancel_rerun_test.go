@@ -41,6 +41,17 @@ steps:
     for_each: ${["charged", "sent"]}
     command: {argv: [sh, -c, "test $0 = charged -o -e %[1]s/ready && echo $0 >> %[1]s/log", "${item}"]}
 `
+	const retried = `
+name: Job
+overlap: queue
+on:
+  webhook: {path: /hooks/job}
+steps:
+  - name: send
+    for_each: ${["charged", "again", "sent", "last"]}
+    retry: {attempts: 2, delay: 1ms}
+    command: {argv: [sh, -c, "test $0 = charged -o $0 = again -o -e %[1]s/ready && echo $0 >> %[1]s/log", "${item}"]}
+`
 	// Each way cancels a rerun fired with meta before a step of it runs, and
 	// returns its id.
 	type way struct {
@@ -104,10 +115,12 @@ steps:
 		name, src string
 		ways      []way
 		steps     string // of the cancelled rerun
+		log       string // what the steps did, each once
 	}{
-		{"steps", two, ways, "charge reused, send cancelled"},
+		{"steps", two, ways, "charge reused, send cancelled", "charged sent"},
 		// The step's own first Now, or the one that notes what is reused.
-		{"for_each", items, append([]way{{"as the step starts", at(3)}}, ways...), "send cancelled"},
+		{"for_each", items, append([]way{{"as the step starts", at(3)}}, ways...), "send cancelled", "charged sent"},
+		{"for_each with retry", retried, append([]way{{"as the step starts", at(3)}}, ways...), "send cancelled", "charged again sent last"},
 	} {
 		for _, w := range c.ways {
 			t.Run(c.name+"/"+w.name, func(t *testing.T) {
@@ -141,18 +154,35 @@ steps:
 					t.Fatal(err)
 				}
 
-				id := w.do(t, r, clock, wf, plan(f.ID))
-				r.Wait()
-				got, err := db.Get(id)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var steps []string
-				for _, s := range got.Steps {
-					steps = append(steps, s.Name+" "+s.Status)
-				}
-				if s := strings.Join(steps, ", "); got.Status != out.Cancelled || got.CancelledBy != "keith" || s != c.steps {
-					t.Errorf("the cancelled rerun is %s by %q with steps %q, want %q", got.Status, got.CancelledBy, s, c.steps)
+				// Twice, each time with the run before it gone from the history.
+				id := f.ID
+				for range 2 {
+					id = w.do(t, r, clock, wf, plan(id))
+					r.Wait()
+					if _, err := db.Prune(ctx, store.Limits{Keep: 1}); err != nil {
+						t.Fatal(err)
+					}
+					got, err := db.Get(id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var steps []string
+					for _, s := range got.Steps {
+						steps = append(steps, s.Name+" "+s.Status)
+						if s.Started.Before(got.Started) || s.Started.Add(s.Duration).After(got.Finished) {
+							t.Errorf("step %s started %v and took %v, outside its run, %v to %v", s.Name, s.Started, s.Duration, got.Started, got.Finished)
+						}
+					}
+					if s := strings.Join(steps, ", "); got.Status != out.Cancelled || got.CancelledBy != "keith" || s != c.steps {
+						t.Errorf("the cancelled rerun is %s by %q with steps %q, want %q", got.Status, got.CancelledBy, s, c.steps)
+					}
+					if c.src == retried {
+						// What ran in this run: nothing. What is finished: two items.
+						o, _ := got.Steps[0].Output.(map[string]any)
+						if a, s := fmt.Sprint(o["attempts"]), fmt.Sprint(o["statuses"]); a != "[0 0 0 0]" || s != "[ok ok not reached not reached]" {
+							t.Errorf("attempts %s, statuses %s", a, s)
+						}
+					}
 				}
 
 				last, err := r.FireMeta(wf, plan(id), nil)
@@ -164,7 +194,7 @@ steps:
 					t.Errorf("the last rerun: %+v, %v", got, err)
 				}
 				log, err := os.ReadFile(filepath.Join(dir, "log"))
-				if err != nil || string(log) != "charged\nsent\n" {
+				if err != nil || strings.Join(strings.Fields(string(log)), " ") != c.log {
 					t.Errorf("the steps did %q, %v; want each once", log, err)
 				}
 			})
