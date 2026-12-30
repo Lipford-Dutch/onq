@@ -32,6 +32,7 @@ type Run struct {
 	FiredBy      string    // the account that fired it by hand; "" for triggers and the CLI
 	CancelledBy  string    // who cancelled it: an account or token:<name>; filled by Get only
 	Steps        []Attempt // every attempt, in order; filled by Get only
+	StartsAt     string    // the step a rerun still waiting will start at (StartAt); filled by Get only
 }
 
 // Attempt is one stored attempt of one step (or a skipped step).
@@ -102,22 +103,26 @@ func (r *Recorder) Err() error {
 }
 
 // StartAt gives the steps that say where a rerun starts (engine.ResumeSteps),
-// to be stored with the run by Reserve or ReserveQueued, in one transaction:
-// if onq is killed while the rerun waits, they are what is left of its plan.
+// to be stored in one transaction with the run, when Reserve, ReserveQueued or
+// RunStarted stores it; later it does nothing. If onq is killed before the
+// rerun reached that step, they are what is left of its plan.
 // The last is the step it starts at, running with attempt 0, and while that
 // row stands the run shows no steps (stepsShown). The run's own steps then
-// take the places of these, in the same order. Every value goes through red.
-func (r *Recorder) StartAt(steps []engine.StepResult, red *secrets.Redactor) {
+// take the places of these, in the same order.
+func (r *Recorder) StartAt(steps []engine.StepResult) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.id != 0 {
+		return
+	}
 	r.start = nil
 	for _, s := range steps {
 		row := startRow{StepResult: s, input: "null", output: "null"}
 		if s.Input != nil {
-			row.input = encodeWith(red, s.Input)
+			row.input = r.encode(s.Input)
 		}
 		if s.Output != nil {
-			row.output = encodeWith(red, s.Output)
+			row.output = r.encode(s.Output)
 		}
 		r.start = append(r.start, row)
 	}
@@ -132,7 +137,7 @@ const stepsShown = `NOT EXISTS (SELECT 1 FROM step_results w WHERE w.run_id = sr
 func (r *Recorder) Reserve(workflow string, payload any, fired time.Time) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	id, err := r.reserve(workflow, out.Running, fired, payload)
+	id, err := r.reserve(workflow, out.Running, fired, payload, r.meta.WorkflowHash, r.meta.WorkflowYAML)
 	r.id = id
 	return id, err
 }
@@ -142,7 +147,7 @@ func (r *Recorder) Reserve(workflow string, payload any, fired time.Time) (int64
 func (r *Recorder) ReserveQueued(workflow string, payload any, fired time.Time) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	id, err := r.reserve(workflow, out.Queued, fired, payload)
+	id, err := r.reserve(workflow, out.Queued, fired, payload, r.meta.WorkflowHash, r.meta.WorkflowYAML)
 	r.id = id
 	if err == nil {
 		_, _ = r.db.AppendEvent("run.queued", workflow, id, map[string]any{
@@ -218,13 +223,13 @@ func (r *Recorder) snapshotYAML(raw string) string {
 }
 
 // reserve adds one run row that has not finished, with the steps of StartAt.
-func (r *Recorder) reserve(workflow, status string, fired time.Time, payload any) (int64, error) {
+func (r *Recorder) reserve(workflow, status string, fired time.Time, payload any, hash, yaml string) (int64, error) {
 	tx, err := r.db.db.Begin()
 	if err != nil {
 		return 0, fmt.Errorf("history: %v", err)
 	}
 	defer tx.Rollback()
-	id, err := r.insertRun(tx, workflow, status, fired, time.Time{}, payload, "", r.meta.WorkflowHash, r.meta.WorkflowYAML)
+	id, err := r.insertRun(tx, workflow, status, fired, time.Time{}, payload, "", hash, yaml)
 	if err != nil {
 		return 0, err
 	}
@@ -328,7 +333,7 @@ func (r *Recorder) RunStarted(res *engine.Result) {
 			}
 		}
 	} else {
-		id, err := r.insertRun(r.db.db, res.Workflow, out.Running, res.Started, time.Time{}, res.Payload, "", wfHash, wfYAML)
+		id, err := r.reserve(res.Workflow, out.Running, res.Started, res.Payload, wfHash, wfYAML)
 		if err != nil {
 			r.err = err
 			return
@@ -349,12 +354,15 @@ func (r *Recorder) StepStarted(res *engine.Result, s engine.StepResult) {
 	if r.err != nil || res.ID == 0 {
 		return
 	}
-	input := "null"
+	input, output := "null", "null"
 	if s.Input != nil {
 		input = r.encode(s.Input)
 	}
+	if s.Output != nil {
+		output = r.encode(s.Output)
+	}
 	row := engine.StepResult{Name: s.Name, Kind: s.Kind, Status: out.Running, Attempt: s.Attempt, Attempts: s.Attempts, Started: s.Started}
-	if err := r.nextStep(res.ID, row, input, "null"); err != nil {
+	if err := r.nextStep(res.ID, row, input, output); err != nil {
 		r.err = err
 		return
 	}
@@ -421,13 +429,11 @@ func (r *Recorder) RunFinished(res *engine.Result) {
 }
 
 // encode redacts v, truncates it and returns it as JSON.
-func (r *Recorder) encode(v any) string { return encodeWith(r.red, v) }
-
-func encodeWith(red *secrets.Redactor, v any) string {
-	v = shrink(red.Value(v))
+func (r *Recorder) encode(v any) string {
+	v = shrink(r.red.Value(v))
 	b, err := json.Marshal(v)
 	if err != nil {
-		b, _ = json.Marshal(red.String(fmt.Sprint(v)))
+		b, _ = json.Marshal(r.red.String(fmt.Sprint(v)))
 	}
 	if len(b) > MaxValue {
 		b, _ = json.Marshal(cut(string(b), MaxValue))
@@ -671,7 +677,7 @@ func (d *DB) Get(id int64) (*Run, error) {
 		}
 	}
 	rows, err := d.db.Query(`SELECT step, kind, status, attempt, attempts, stopped, started, duration_ns, input, output, error
-		FROM step_results sr WHERE run_id = ? AND `+stepsShown+` ORDER BY seq`, id)
+		FROM step_results WHERE run_id = ? ORDER BY seq`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -684,9 +690,15 @@ func (d *DB) Get(id int64) (*Run, error) {
 		if err := rows.Scan(&a.Name, &a.Kind, &a.Status, &a.Attempt, &a.Attempts, &a.Stopped, &started, &dur, &input, &output, &a.Error); err != nil {
 			return nil, err
 		}
+		if a.Status == out.Running && a.Attempt == 0 {
+			r.StartsAt = a.Name
+		}
 		a.Started, a.Duration = parseTime(started), time.Duration(dur)
 		a.Input, a.Output = decode(input), decode(output)
 		r.Steps = append(r.Steps, a)
+	}
+	if r.StartsAt != "" {
+		r.Steps = []Attempt{} // as stepsShown says
 	}
 	return &r, rows.Err()
 }

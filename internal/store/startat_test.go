@@ -35,7 +35,7 @@ func TestStartAtKilled(t *testing.T) {
 				return engine.StepResult{Name: name, Kind: "command", Status: out.Reused, Output: map[string]any{"text": "hunter2hunter2"}, Started: at}
 			}
 			rec := db.Recorder(red, Meta{Trigger: "manual"})
-			rec.StartAt([]engine.StepResult{reused("a", fired), reused("b", fired), {Name: "send", Kind: "command", Status: out.Running, Started: fired}}, red)
+			rec.StartAt([]engine.StepResult{reused("a", fired), reused("b", fired), {Name: "send", Kind: "command", Status: out.Running, Started: fired}})
 			id, err := rec.ReserveQueued("w", nil, fired)
 			if err != nil {
 				t.Fatal(err)
@@ -113,7 +113,7 @@ func TestStartAtReplaced(t *testing.T) {
 	red := secrets.NewRedactor(secrets.Map{})
 	now := time.Now()
 	rec := db.Recorder(red, Meta{Trigger: "manual"})
-	rec.StartAt([]engine.StepResult{{Name: "send", Kind: "command", Status: out.Running, Started: now}}, red)
+	rec.StartAt([]engine.StepResult{{Name: "send", Kind: "command", Status: out.Running, Started: now}})
 	id, err := rec.Reserve("w", nil, now)
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestStartAtReplaced(t *testing.T) {
 		rec.StepFinished(res, s)
 	}
 	// Given after the run is stored, it changes nothing.
-	rec.StartAt([]engine.StepResult{{Name: "late", Kind: "command", Status: out.Running, Started: now}}, red)
+	rec.StartAt([]engine.StepResult{{Name: "late", Kind: "command", Status: out.Running, Started: now}})
 	rec.StepFinished(res, engine.StepResult{Name: "next", Kind: "command", Status: out.OK, Attempt: 1, Attempts: 1, Started: now})
 	rec.RunFinished(res)
 	if err := rec.Err(); err != nil {

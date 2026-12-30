@@ -21,6 +21,9 @@ func TestMain(m *testing.M) {
 	if data := os.Getenv("ONQ_TEST_MCP_SERVE"); data != "" {
 		os.Exit(Run([]string{"--data", data, "mcp", "serve"}, Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Getenv: os.Getenv, Environ: os.Environ}))
 	}
+	if data := os.Getenv("ONQ_TEST_RERUN"); data != "" {
+		os.Exit(Run([]string{"--data", data, "rerun", "1"}, Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Getenv: os.Getenv, Environ: os.Environ}))
+	}
 	users.SetTestCost(1000) // logins in these tests need not be slow
 	dir, err := os.MkdirTemp("", "onq-cli-test")
 	if err != nil {

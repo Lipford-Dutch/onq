@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,7 +56,15 @@ type Recorder interface {
 // StepStarter is an optional interface a Recorder may implement to be told
 // when a step attempt starts, so live views can show the active step as running.
 type StepStarter interface {
+	// A resumed for_each step's Output holds the items it keeps.
 	StepStarted(run *Result, step StepResult)
+}
+
+// ResumeKeeper is an optional interface a Recorder may implement to store
+// where a rerun starts together with the run, so it survives a kill. It is
+// told before RunStarted.
+type ResumeKeeper interface {
+	StartAt(steps []StepResult)
 }
 
 // Options are what a run needs besides the workflow and its payload.
@@ -163,6 +172,9 @@ func Run(ctx context.Context, wf *workflow.Workflow, payload any, opts Options) 
 		Status:       out.Running,
 		Payload:      payload,
 		Started:      clock.Now(),
+	}
+	if keeper, ok := rec.(ResumeKeeper); ok {
+		keeper.StartAt(ResumeSteps(wf, opts.FromStep, opts.Prior, res.Started, out.Running, ""))
 	}
 	rec.RunStarted(res)
 	event := notify.Event{Type: "run.started", Workflow: wf.Slug, RunID: res.ID, Status: out.Running, Started: res.Started}
@@ -598,8 +610,21 @@ func runForEachStep(
 		"for_each":     items,
 		"max_parallel": maxParallel,
 	}
+	results := make([]any, len(items))
+	done := make([]bool, len(items))
+	kept := false
+	for i, r := range prev.reuse(items) {
+		results[i], done[i] = r, r != nil
+		kept = kept || done[i]
+	}
 	if onStart != nil {
-		onStart(sr)
+		started := sr
+		if kept {
+			// Stored as the step starts, so a kill does not lose them. How
+			// the other items ended is not known until the step ends.
+			started.Output = map[string]any{"results": slices.Clone(results), "count": int64(len(items)), "failed_index": int64(firstNull(results))}
+		}
+		onStart(started)
 	}
 	if len(items) == 0 {
 		sr.Output = map[string]any{
@@ -607,11 +632,6 @@ func runForEachStep(
 			"count":   int64(0),
 		}
 		return finish(out.OK, nil)
-	}
-	results := make([]any, len(items))
-	done := make([]bool, len(items))
-	for i, r := range prev.reuse(items) {
-		results[i], done[i] = r, r != nil
 	}
 	// tries is how many attempts each item took in this run: 0 for one
 	// reused or not reached. Kept only when the step has a retry.

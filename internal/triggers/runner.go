@@ -204,7 +204,9 @@ func (r *Runner) fireWithResponder(wf *workflow.Workflow, meta store.Meta, paylo
 		return Fired{ID: id, Status: out.Skipped}, nil
 	}
 	now := r.now()
-	rec.StartAt(engine.ResumeSteps(wf, meta.FromStep, meta.Prior, now, out.Running, ""), runRed)
+	rec.SetRedactor(runRed)
+	rec.StartAt(engine.ResumeSteps(wf, meta.FromStep, meta.Prior, now, out.Running, ""))
+	rec.SetRedactor(secRed)
 	if b.active > 0 && wf.Overlap == workflow.OverlapQueue {
 		id, err := rec.ReserveQueued(wf.Slug, stored, now)
 		if err != nil {

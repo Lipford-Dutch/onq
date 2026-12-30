@@ -459,6 +459,9 @@ nesting. Inside the step's settings, `item` is the current element and
     has no error of its own).
   - `not reached`: it never started.
 
+  A step that was killed while it ran, or still runs, has no `statuses`: only
+  the items kept from the earlier run are known.
+
   `onq show` prints one line per item: index, status, and with
   `retry` the attempts. A resume of the step
   (`onq rerun`) runs only the items whose result is `null` and keeps the
@@ -805,7 +808,8 @@ only the outputs that could still be reused are listed). It exits 0 when
 the rerun would start, 4 when it would be refused. REST and MCP plan a
 rerun the same way and answer a refusal in their own terms.
 
-Use `--all` to start over. Runs that did not fail and were not cancelled start over by default.
+Use `--all` to start over. Runs that did not fail and were not cancelled start over by default,
+except a re-run that has not started yet, which is refused.
 The new run records `rerun_of`. The REST endpoint
 `POST /api/v1/runs/42/rerun` and the MCP tool `rerun` accept the same
 options as JSON, for example `{"from_step":"send","payload":{"name":"Ada"}}`
@@ -822,14 +826,23 @@ run finished`, or `onq stopped before the run started` for one that was still
 `queued`. Nothing is started again: no step, no retry and no `on_failure`
 steps.
 
-A re-run that was still waiting to start, for its workflow or for a free slot,
-keeps its place whether `onq serve` was stopped or killed. It is `failed`, and
-lists the outputs it was going to reuse and, as `failed` with no attempt, the
-step it was going to start at, so re-running it starts there. Until it starts it
-shows no steps. A re-run interrupted under OnQ 0.6.0 or earlier did not keep
-this: re-running it starts at the beginning. An older `onq` that opens this
-history shows a waiting re-run's outputs to reuse, and the step it will start
-at as `running`.
+A re-run stores where it starts together with its run, so it keeps its place
+when `onq` is stopped or killed before that step begins, whether it was waiting
+for its workflow or a free slot or had just started. It is `failed`, and lists
+the outputs it was going to reuse and, as `failed` with no attempt, the step it
+was going to start at, so re-running it starts there. If it was killed while a
+`for_each` step ran, the items it had kept from the earlier run still count.
+Items that finished since are not known, and run again.
+
+A re-run shows no steps until the step it starts at begins, and `--query` does
+not find it by a step. Until then it cannot be resumed: `onq rerun` and
+`--check` say that it has not started yet and at which step it will. `--all`
+still works.
+
+A re-run interrupted under OnQ 0.6.0 or earlier did not keep its place:
+re-running it starts at the beginning. OnQ 0.6.0 or earlier, opening this
+history, shows a waiting re-run's outputs to reuse as `reused` and the step it
+will start at as `running`, and its `--query` finds the re-run by those steps.
 
 The rule: each run stores the id of the process running it and when that
 process started, and a run still `running` or `queued` whose process no

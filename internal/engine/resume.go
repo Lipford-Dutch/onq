@@ -104,9 +104,17 @@ func (e *ReuseError) Error() string { return e.msg }
 const (
 	cliAdvice     = "onq rerun <id> --all re-runs every step, and --from <step> re-runs from an earlier step"
 	apiAdvice     = "all: true re-runs every step, and from_step re-runs from an earlier step"
+	cliAllWay     = "onq rerun <id> --all re-runs every step"
+	apiAllWay     = "all: true re-runs every step"
 	cliPayloadWay = "(`--payload <file>`)"
 	apiPayloadWay = "(`payload`)"
 )
+
+// NotStarted refuses a resume of a rerun that waits to start at step: what
+// it would reuse is another run's until then, and both would do step.
+func NotStarted(step string) error {
+	return fmt.Errorf("cannot resume: this run is a re-run that has not started yet, and it will start at step %q; wait for it or cancel it first, or %s", step, cliAllWay)
+}
 
 // ForRun puts the run's id into a resume refusal's advice.
 func ForRun(msg string, id int64) string {
@@ -117,6 +125,7 @@ func ForRun(msg string, id int64) string {
 // buttons and its payload editor, never a CLI flag.
 func ForWeb(msg string) string {
 	msg = strings.ReplaceAll(msg, cliAdvice, "Re-run all steps re-runs every step")
+	msg = strings.ReplaceAll(msg, cliAllWay, "Re-run re-runs every step")
 	return strings.ReplaceAll(msg, cliPayloadWay, "(edit the trigger payload)")
 }
 
@@ -124,6 +133,7 @@ func ForWeb(msg string) string {
 // from_step and payload rather than the CLI's flags.
 func ForAPI(msg string) string {
 	msg = strings.ReplaceAll(msg, cliAdvice, apiAdvice)
+	msg = strings.ReplaceAll(msg, cliAllWay, apiAllWay)
 	return strings.ReplaceAll(msg, cliPayloadWay, apiPayloadWay)
 }
 
