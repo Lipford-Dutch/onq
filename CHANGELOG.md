@@ -5,9 +5,13 @@ a person running OnQ can now do.
 
 ## Unreleased
 
-- The install and update steps use the latest published release. The Docker
-  guide includes a first workflow that runs in the default image.
+## 0.7.1 (2026-12-30)
 
+- The install and update guides now use the latest published release and tell
+  you when your checkout is too new to switch. You can try a webhook in the
+  default Docker image and see the result in Runs. The guide also explains when
+  a local workspace asks you to sign in, what viewers can do and how long OnQ
+  keeps run history.
 - The desktop app accepts only its own launcher address for this system. Any
   other address on the launcher's host name is not opened, in the window or in
   the browser.
