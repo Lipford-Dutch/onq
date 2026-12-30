@@ -11,7 +11,7 @@ format is in [FORMAT.md](FORMAT.md); ready-made workflows are in
 
 ### Download a release
 
-Releases are on <https://github.com/Lipford-Dutch/onq/releases>, one archive
+Releases are on <https://github.com/Lipford-Dutch/onq/releases/latest>, one archive
 per system: `onq_<version>_<os>_<arch>.tar.gz` for `linux` and `darwin`
 (macOS), and `onq_<version>_windows_<arch>.zip` for Windows, on `amd64` and
 `arm64`. Each holds the binary, `LICENSE`, `README.md`
@@ -19,15 +19,19 @@ and `licenses/` with the texts for the fonts (`OFL-Geist.txt`) and icons
 (`ISC-Lucide.txt`) the web UI embeds. `checksums.txt` lists their SHA-256
 hashes.
 
+The first line asks GitHub for the latest release. Check that it prints a
+tag before continuing. Stop if a command fails or the checksum is wrong.
+
 ```text
-VERSION=0.7.0 OS=linux ARCH=amd64        # darwin for macOS; arm64 for Apple silicon and ARM servers
-BASE=https://github.com/Lipford-Dutch/onq/releases/download/v$VERSION
+release=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/Lipford-Dutch/onq/releases/latest | sed -n 's|^.*/releases/tag/\(v[0-9][0-9.]*\)$|\1|p') && printf '%s\n' "$release"
+VERSION=${release#v} OS=linux ARCH=amd64        # darwin for macOS; arm64 for Apple silicon and ARM servers
+BASE=https://github.com/Lipford-Dutch/onq/releases/download/v${VERSION:?No release found}
 curl -fsSLO $BASE/onq_${VERSION}_${OS}_${ARCH}.tar.gz
 curl -fsSLO $BASE/checksums.txt
 grep " onq_${VERSION}_${OS}_${ARCH}.tar.gz\$" checksums.txt | sha256sum -c -    # macOS: shasum -a 256 -c -
 tar -xzf onq_${VERSION}_${OS}_${ARCH}.tar.gz
 sudo install -m 0755 onq_${VERSION}_${OS}_${ARCH}/onq /usr/local/bin/onq
-onq version                              # onq 0.7.0
+onq version
 ```
 
 `sha256sum -c` must print `OK`. The binaries are not signed or notarized.
@@ -36,20 +40,31 @@ quarantine it, and `xattr -d com.apple.quarantine onq` clears it.
 
 ### Build from source
 
-You need Git and Go (the version in `go.mod`, 1.27 or later). Nothing else:
-OnQ is pure Go and builds without a C compiler.
+For a local build, use the Go version in `go.mod`. For [Docker](#docker),
+you only need the source files and Docker.
 
-```text
-git clone https://github.com/Lipford-Dutch/onq.git
+The first command asks GitHub which release is the latest. Git fetches
+that release. Its “detached HEAD” message is expected. On Windows, use
+Git Bash. Without Git, download **Source code (zip)** from the
+[latest release](https://github.com/Lipford-Dutch/onq/releases/latest)
+and unpack it. Rename the unpacked folder `onq` and open it in a terminal
+in place of these commands.
+
+```sh
+release=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/Lipford-Dutch/onq/releases/latest | sed -n 's|^.*/releases/tag/\(v[0-9][0-9.]*\)$|\1|p') && printf '%s\n' "$release"
+git clone --branch "${release:?No release found}" https://github.com/Lipford-Dutch/onq.git
 cd onq
-CGO_ENABLED=0 go build -o onq ./cmd/onq
-./onq version                            # onq dev+<commit>
 ```
 
-Copy `onq` somewhere on your `PATH`, or use `./onq` in what follows. To
-build a release the way the maintainers do, run
-`scripts/build-release.sh 0.7.0`. `go install github.com/Lipford-Dutch/onq/cmd/onq@latest`
-also works and puts `onq` in `$(go env GOPATH)/bin`.
+For a local build, run these commands in that folder.
+
+```sh
+CGO_ENABLED=0 go build -o onq ./cmd/onq
+./onq version
+```
+
+A build from a Git checkout reports `dev` and a short commit ID. Copy
+`onq` somewhere on your `PATH`, or use `./onq` in what follows.
 
 ### Desktop app
 
@@ -132,12 +147,20 @@ ok       greet         0.01s
 run hello-webhook: ok in 0.01s (onq show 2)
 
 $ onq serve
-time=2026-11-30T11:40:25.540Z event=listening addr=127.0.0.1:8377 version=0.1.0 workflows=2 invalid=0
+```
+
+Wait for `event=listening`. In the second terminal, point OnQ at the same
+data folder. Use the `run_id` from your reply in the last command.
+
+```text
+$ export ONQ_DATA=~/onq-data
 
 $ curl -X POST localhost:8377/hooks/hello -H 'Content-Type: application/json' -d '{"name": "Ada"}'
 {"run_id":3,"status":"running"}
 $ onq show 3
 ```
+
+Look for `ok` next to `greet` and the greeting in its output.
 
 `onq serve` keeps running; stop it with Ctrl-C. While it runs it reads the
 workflows folder every 2 seconds, so a file you add or edit takes effect
@@ -363,7 +386,7 @@ write, delete and run workflows and inspect runs:
 ```text
 $ printf '%s' 'choose-a-long-mcp-token' | onq secrets set mcp_token
 $ onq serve
-time=... event=listening addr=127.0.0.1:8377 version=0.1.0 workflows=2 invalid=0 web=open-loopback mcp=on
+time=... event=listening addr=127.0.0.1:8377 version=... workflows=2 invalid=0 web=open-loopback mcp=on
 ```
 
 `mcp_token` is read at start, like `web_password` (restart `onq serve` after
@@ -596,7 +619,7 @@ Password for keith:
 Again:
 account keith added as admin to /home/keith/.local/share/onq/users.yaml
 $ onq serve --listen 0.0.0.0:8377
-time=... event=listening addr=[::]:8377 version=0.7.0 workflows=2 invalid=0 web=accounts
+time=... event=listening addr=[::]:8377 version=... workflows=2 invalid=0 web=accounts
 ```
 
 A login lasts 30 days, until Log out, or until `serve` restarts. Wrong
@@ -695,10 +718,14 @@ the `onq` user, so they can read and write only what that user can.
 
 ### Docker
 
-The [`Dockerfile`](https://github.com/Lipford-Dutch/onq/blob/main/Dockerfile) builds `onq` and puts it on a minimal base
-(distroless, with CA certificates and time zone data) as a non-root user.
-The data folder is the volume `/data` (`ONQ_DATA=/data`), and the default
-command is `serve --listen 0.0.0.0:8377`.
+Start with the [released source files](#build-from-source). Run the
+commands from the `onq` folder. The default image runs as a non-root user
+and stores data in `/data`. It has no shell. Use the webhook below for
+your first run in this image.
+
+If you used a zip, set `release` to the tag printed on its release page,
+including the leading `v`. Choose either Docker or Compose. Replace the sample
+password before starting. Keep an existing environment file when upgrading.
 
 **The container listens beyond localhost, so the web UI needs a password
 or an account, and `onq` will not start with neither.** Put it in a file only you can read
@@ -707,11 +734,8 @@ and hand the file to Docker; it is never in the image or in a Compose file:
 ```text
 install -m 0600 /dev/null onq.env
 echo "ONQ_SECRET_WEB_PASSWORD=choose-a-long-password" >> onq.env
-docker build --build-arg VERSION="$(git describe --tags --always | sed 's/^v//')" -t onq .
+docker build --build-arg VERSION="${release#v}" -t onq .
 docker run -d --name onq --stop-timeout 45 -p 127.0.0.1:8377:8377 -v onq-data:/data --env-file onq.env onq
-docker cp my-workflow.yaml onq:/data/workflows/
-docker exec onq /onq runs
-printf '%s' "$VALUE" | docker exec -i onq /onq secrets set name
 ```
 
 `VERSION` is what `onq version` and `/healthz` report; without it the image
@@ -723,16 +747,61 @@ stores the password in the volume before the first start. For
 [accounts](#accounts) instead, add the first one to the volume the same way:
 `printf '%s\n' "$PASSWORD" | docker run --rm -i -v onq-data:/data onq users add keith`.
 
-With Compose, [`deploy/compose.yaml`](https://github.com/Lipford-Dutch/onq/blob/main/deploy/compose.yaml) does the same
+As an alternative, Compose uses `deploy/compose.yaml`
 with a named volume, a port bound to localhost and the password from
 `deploy/onq.env` (Git ignores it):
 
 ```text
 install -m 0600 /dev/null deploy/onq.env
 echo "ONQ_SECRET_WEB_PASSWORD=choose-a-long-password" >> deploy/onq.env
-docker compose -f deploy/compose.yaml up -d --build
-docker compose -f deploy/compose.yaml cp my-workflow.yaml onq:/data/workflows/
+ONQ_VERSION="${release#v}" docker compose -f deploy/compose.yaml up -d --build
 ```
+
+#### Try a webhook in the default image
+
+Save this as `answer.yaml` in the current folder. It sends the order number
+back to the caller without starting an external program.
+
+<!-- workflow -->
+```yaml
+name: Answer a webhook
+on:
+  webhook:
+    path: /hooks/answer
+    respond:
+      mode: sync
+steps:
+  - name: reply
+    respond:
+      json:
+        received: ${trigger.body.order}
+```
+
+Copy the file into the running container and check it.
+
+```sh
+docker cp answer.yaml onq:/data/workflows/
+docker exec onq /onq validate answer
+```
+
+With Compose, use these two commands instead.
+
+```sh
+docker compose -f deploy/compose.yaml cp answer.yaml onq:/data/workflows/
+docker compose -f deploy/compose.yaml exec onq /onq validate answer
+```
+
+After `answer.yaml: ok`, allow two seconds for OnQ to reload the folder.
+Send a request from the host.
+
+```sh
+curl -fsS -H 'Content-Type: application/json' -d '{"order":42}' http://127.0.0.1:8377/hooks/answer
+```
+
+You should see `{"received":42}`. Open <http://127.0.0.1:8377/>, sign in
+and choose **Runs**. The `answer` run should say **ok**.
+
+#### Workflows that need a shell
 
 **The default image has no shell and no programs, so `command` steps cannot
 run in it** (`exec: "echo": executable file not found`). `http` steps and
@@ -883,13 +952,58 @@ To restore, put the files back in an empty data folder, name the copy
 
 ## Upgrade
 
-1. Take a backup (above).
-2. Replace the binary with the new release's (or build the new source) and
-   restart: `sudo systemctl restart onq`, or
-   `docker compose -f deploy/compose.yaml up -d --build`.
-3. Run `onq validate`. The history database updates itself when it is first
-   opened, and an older `onq` may not open a newer database, so keep the
-   backup until you are sure.
+[Back up the data folder](#back-up-the-data-folder) first. If you installed
+a binary, [download the latest release](#download-a-release). Stop the
+service before replacing the binary. If you used a zip, unpack the new
+release separately and keep your existing data and settings.
+
+Skip the Git steps for a downloaded binary or zip. For a Git checkout,
+open the folder you originally cloned.
+
+If you used to update with `git pull`, your copy may be newer than the latest
+release. Check before switching so you never start an older version on
+updated data.
+
+```sh
+git fetch --tags
+release=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/Lipford-Dutch/onq/releases/latest | sed -n 's|^.*/releases/tag/\(v[0-9][0-9.]*\)$|\1|p') && printf '%s\n' "$release"
+git rev-list --count "refs/tags/$release..HEAD"
+```
+
+The second line prints the release name. If it prints nothing, check your
+connection and try again. Stop if any command reports an error.
+
+- **0**: go ahead with the update.
+- **Any higher number**: your copy has changes the release does not include,
+  so wait for the next release.
+
+Continue in the same terminal so Git uses the release you just checked.
+
+```sh
+git checkout "$release"
+```
+
+For a source build, repeat the [build and install steps](#build-from-source)
+in your existing checkout. For [Docker](#docker), skip the first-time setup. Keep the same data volume and environment
+file. With Compose, run this from the checkout.
+
+```sh
+ONQ_VERSION="${release#v}" docker compose -f deploy/compose.yaml up -d --build
+```
+
+If you used `docker run` above, rebuild the image first. Stop the old
+container with `docker stop onq` and rename it with
+`docker rename onq onq-previous` (choose an unused name). Repeat the
+`docker run` line with your existing volume and environment file.
+
+For systemd, run `sudo systemctl restart onq`. Run `onq validate` against
+the same data folder as the service. With Compose use
+`docker compose -f deploy/compose.yaml exec onq /onq validate`. The database
+updates when it opens. Keep the backup until you have checked your runs.
+
+If you push workflows to a server, upgrade every computer that pushes.
+Save any local edits separately, then [pull each workflow again](REMOTE.md#sync-workflows-with-pull-and-push)
+before editing so your next push preserves its state on the server.
 
 [CHANGELOG.md](reference/changelog.md) lists what each version changed.
 

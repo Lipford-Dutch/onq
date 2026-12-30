@@ -5,6 +5,9 @@ a person running OnQ can now do.
 
 ## Unreleased
 
+- The install and update steps use the latest published release. The Docker
+  guide includes a first workflow that runs in the default image.
+
 - The desktop app accepts only its own launcher address for this system. Any
   other address on the launcher's host name is not opened, in the window or in
   the browser.

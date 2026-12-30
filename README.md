@@ -23,12 +23,20 @@ and Re-run. Workflows are plain YAML files, editable on disk or in the browser.
 
 ## Try it
 
-You need Go (the version in `go.mod`) or a [release download](docs/INSTALL.md).
-Paste this into a terminal:
+[Download the latest release](docs/INSTALL.md#download-a-release) and put
+`onq` on your `PATH`. If you already have Go, you can install that same
+release from a terminal instead.
 
-```text
-go install github.com/Lipford-Dutch/onq/cmd/onq@latest
-export PATH="$PATH:$(go env GOPATH)/bin" ONQ_DATA="$HOME/onq-data"
+```sh
+release=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/Lipford-Dutch/onq/releases/latest | sed -n 's|^.*/releases/tag/\(v[0-9][0-9.]*\)$|\1|p') && printf '%s\n' "$release"
+go install "github.com/Lipford-Dutch/onq/cmd/onq@${release:?No release found}"
+export PATH="$PATH:$(go env GOPATH)/bin"
+```
+
+With either installation, start in a new data folder.
+
+```sh
+export ONQ_DATA="$HOME/onq-data"
 onq init "$ONQ_DATA"
 onq run hello
 
@@ -49,7 +57,7 @@ sleep 1; onq runs
 kill %1
 ```
 
-That installs `onq`, makes a data folder with a sample workflow, runs it,
+That makes a data folder with a sample workflow, runs it,
 adds a workflow that a webhook fires, starts `onq serve`, posts to it, and
 lists the runs. `onq show <run-id>` prints what each step got and gave.
 
