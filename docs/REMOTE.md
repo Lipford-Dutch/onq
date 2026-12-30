@@ -35,6 +35,83 @@ The client never follows HTTP redirects and requires `application/json` or
 server, a login page or a reverse proxy returning HTML fails with exit 1. With
 `--json`, errors are written as one JSON object on stderr.
 
+## Edit a test workflow on another machine
+
+Use a test server with the [answer webhook](INSTALL.md#try-a-webhook-in-the-default-image)
+already running. Start with a new, empty folder on your computer.
+Use the server's address and a [token](#manage-tokens) with `read`, `edit`
+and `run` for `answer`. Set `ONQ_URL` and `ONQ_TOKEN` as described above.
+
+### Check which copy you are changing
+
+```sh
+onq list
+```
+
+Check that the list shows `answer` and the trigger `/hooks/answer`. If it
+doesn't, stop and check the address and your access.
+
+```sh
+onq pull answer --out ./answer.yaml
+```
+
+Open `answer.yaml` in a text editor. The new copy says `enabled: false`.
+The server's webhook is still on. Change just the first line to
+`name: Order received` and save. Keep the hidden file beside it. OnQ
+uses it to notice if the server's copy changes.
+
+### Check the file, then send it back
+
+```sh
+onq --data . validate ./answer.yaml
+```
+
+The dot tells OnQ to use this folder for the local check, even with
+`ONQ_URL` set. Look for `answer.yaml: ok` before you continue.
+
+```sh
+onq push ./answer.yaml
+onq list
+```
+
+OnQ reports whether the server's copy is on or paused. Look for **Order
+received** on the `answer` row. To change the server's state deliberately,
+use `onq pause answer` or `onq resume answer` against that server.
+
+### Run it and check the result
+
+```sh
+printf '%s\n' '{"body":{"order":42}}' > order.json
+onq run answer --payload order.json
+onq runs answer --limit 1
+onq logs --workflow answer --limit 3
+```
+
+The run command prints a number. Look for that number and `run.finished`
+in the log. Use `onq show` followed by the number to inspect the reply.
+The output includes `"received":42`. A manual run has no waiting caller,
+so `sent` is false. A webhook request sends the reply to the caller.
+
+### If the server changed while you were editing
+
+If the push says the workflow changed since the last pull, keep your file.
+Pull the current version into a separate, empty folder.
+
+```sh
+mkdir current
+onq pull answer --out current/answer.yaml
+```
+
+Compare the two files and apply the edits you still want to
+`current/answer.yaml`. Check that copy and push from its new path.
+
+```sh
+onq --data . validate current/answer.yaml && onq push current/answer.yaml
+```
+
+Keep working from the new copy. Its hidden file records the latest push.
+Using `--force` on the older copy could overwrite someone else's work.
+
 ## Profiles
 
 Store named server connections in `~/.config/onq/config.yaml` (or
