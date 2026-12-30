@@ -740,6 +740,68 @@ func partialHeaders(stream uint32) []byte {
 	return append(binary.BigEndian.AppendUint32([]byte{0, 0, 1, 1, 0}, stream), 0x88)
 }
 
+// cutListener breaks the next TLS handshake once armed: it reads the client's
+// hello, answers with part of a record and closes.
+type cutListener struct {
+	net.Listener
+	armed atomic.Bool
+	cuts  atomic.Int32
+}
+
+func (l *cutListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil || !l.armed.CompareAndSwap(true, false) {
+			return c, err
+		}
+		head := make([]byte, 5) // a record's type, version and length
+		if _, err := io.ReadFull(c, head); err == nil {
+			io.CopyN(io.Discard, c, int64(binary.BigEndian.Uint16(head[3:])))
+		}
+		c.Write([]byte{22, 3, 3, 0, 99, 2, 0, 0}) // the start of a ServerHello
+		c.Close()
+		l.cuts.Add(1)
+	}
+}
+
+// TestBrokenHandshakeConnectsAgain checks a call whose connection broke
+// before the request went out is sent on a new one, once.
+func TestBrokenHandshakeConnectsAgain(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		for _, old := range []bool{false, true} {
+			t.Run(fmt.Sprintf("h2=%v/old=%v", h2, old), func(t *testing.T) {
+				var ran atomic.Int32
+				ts := httptest.NewUnstartedServer(toolHandler(t, old, func(w http.ResponseWriter, id, _ string) {
+					ran.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"small"}]}}`, id)
+				}))
+				l := &cutListener{Listener: ts.Listener}
+				ts.Listener = l
+				ts.EnableHTTP2 = h2
+				ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+				ts.StartTLS()
+				defer ts.Close()
+				trustServer(t, ts)
+				m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+				defer m.Close()
+				if _, err := m.Tools(context.Background(), "s"); err != nil { // the session is up
+					t.Fatal(err)
+				}
+				config.MCPServer{}.HTTPTransport().(*http.Transport).CloseIdleConnections()
+				l.armed.Store(true)
+				res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
+				if err != nil || res.Text != "small" {
+					t.Errorf("got %+v, %v", res, err)
+				}
+				if l.cuts.Load() != 1 || ran.Load() != 1 {
+					t.Errorf("%d handshakes were cut and the tool ran %d times, want 1 and 1", l.cuts.Load(), ran.Load())
+				}
+			})
+		}
+	}
+}
+
 // TestPostStateFollowsTheWire checks what decides is the protocol a request
 // went out on, also for HTTP/2 without TLS.
 func TestPostStateFollowsTheWire(t *testing.T) {
