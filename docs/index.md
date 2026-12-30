@@ -10,11 +10,11 @@ and Re-run. Workflows are plain YAML files, editable on disk or in the browser.
 
 ## Where to start
 
-- **Desktop app** — [Download OnQ](DESKTOP.md) and work without a terminal.
-- **Terminal** — [Install the command](INSTALL.md#download-a-release) and try
+- **Desktop app**: [Download OnQ](DESKTOP.md) and work without a terminal.
+- **Terminal**: [Install the command](INSTALL.md#download-a-release) and try
   the sample below.
-- **Docker** — [Start a container](INSTALL.md#docker) and send it an order.
-- **Existing server** — Open its address in your browser, add a
+- **Docker**: [Start a container](INSTALL.md#docker) and send it an order.
+- **Existing server**: Open its address in your browser, add a
   [desktop profile](DESKTOP.md#remote-server-profiles) or use the
   [remote CLI](REMOTE.md).
 
