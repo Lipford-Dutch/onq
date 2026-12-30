@@ -8,6 +8,13 @@ a person running OnQ can now do.
 - The desktop app accepts only its own launcher address for this system. Any
   other address on the launcher's host name is not opened, in the window or in
   the browser.
+- The desktop app takes a server address only written out in full, such as
+  `https://onq.example.org` or `https://onq.example.org:8443`. A saved
+  server whose address it no longer accepts stays in the list, marked to edit
+  or remove, and is not opened. If it was the one in use, the app opens on the
+  list and waits for you to choose. Every other saved server works as before.
+  An address typed with another full stop, such as `。`, gets a hint to use a
+  period.
 
 ## 0.7.0 (2026-12-29)
 

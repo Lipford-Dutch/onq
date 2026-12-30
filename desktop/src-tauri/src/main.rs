@@ -4,7 +4,7 @@ mod profiles;
 
 use profiles::{
     evaluate_navigation, may_open_in_browser, plan_switch, NavigationDecision, ProfileStore,
-    ServerMode, ServerProfile, SwitchPlan,
+    RemoteProfileRecord, ServerMode, ServerProfile, SwitchPlan,
 };
 use serde::Serialize;
 use std::ffi::OsStr;
@@ -90,6 +90,10 @@ struct AppState {
 #[derive(Debug, Clone, Serialize)]
 struct DesktopStateSnapshot {
     profiles: Vec<ServerProfile>,
+    /// Saved servers whose address is no longer accepted.
+    rejected_profiles: Vec<RemoteProfileRecord>,
+    /// The person has still to choose a server: show the list, open nothing.
+    choice_pending: bool,
     active_profile_id: String,
     active_profile: ServerProfile,
     active_origin: Option<String>,
@@ -108,6 +112,8 @@ impl AppState {
         let tray_notice_text = tray_close_notice_text(active_profile.mode, std::env::consts::OS);
         DesktopStateSnapshot {
             profiles: rt.store.all_profiles(),
+            rejected_profiles: rt.store.rejected_profiles.clone(),
+            choice_pending: rt.store.choice_pending,
             active_profile_id: active_profile.id.clone(),
             active_profile,
             active_origin: rt.active_origin.clone(),
@@ -144,7 +150,7 @@ impl AppState {
     fn update_tray_workspace_label(&self, profile: &ServerProfile) {
         if let Ok(rt) = self.runtime.lock() {
             if let Some(item) = &rt.tray_active_item {
-                let _ = item.set_text(tray_workspace_label(profile));
+                let _ = item.set_text(tray_workspace_label(Some(profile)));
             }
         }
     }
@@ -165,7 +171,11 @@ fn window_background_for_theme(theme: Theme) -> Color {
     }
 }
 
-fn tray_workspace_label(profile: &ServerProfile) -> String {
+/// The tray's line for the workspace in use, None while there is none to open.
+fn tray_workspace_label(profile: Option<&ServerProfile>) -> String {
+    let Some(profile) = profile else {
+        return "Active: none, choose a server or workspace".to_string();
+    };
     match profile.mode {
         ServerMode::Local => format!("Active: {}", profile.name),
         ServerMode::Remote => format!(
@@ -1502,7 +1512,7 @@ fn build_menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 fn setup_tray(
     handle: &AppHandle,
     state: &AppState,
-    active_profile: &ServerProfile,
+    active_profile: Option<&ServerProfile>,
 ) -> tauri::Result<MenuItem<tauri::Wry>> {
     let open_item = MenuItemBuilder::with_id(TRAY_OPEN_ONQ, "Open OnQ").build(handle)?;
     let active_item =
@@ -1599,10 +1609,14 @@ fn retry_active(handle: AppHandle, state: State<'_, AppState>) -> DesktopStateSn
         }
     }
     let target = {
-        let rt = state.runtime.lock().expect("runtime mutex poisoned");
-        rt.store.active_profile()
+        let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
+        // The folder is ready now, whether or not there is a server to open.
+        rt.last_error = None;
+        rt.store.startup_profile()
     };
-    activate_profile(handle, state.inner().clone(), target);
+    if let Some(target) = target {
+        activate_profile(handle, state.inner().clone(), target);
+    }
     state.snapshot()
 }
 
@@ -1677,7 +1691,10 @@ fn remove_remote_profile(
 fn return_to_active(handle: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let (origin, profile) = {
         let rt = state.runtime.lock().expect("runtime mutex poisoned");
-        (rt.active_origin.clone(), rt.store.active_profile())
+        (rt.active_origin.clone(), rt.store.startup_profile())
+    };
+    let Some(profile) = profile else {
+        return Ok(());
     };
     if let Some(origin) = origin {
         update_window_title(&handle, state.inner(), &profile);
@@ -1743,12 +1760,12 @@ fn main() {
             let folder_error = prepare_folder(&app_config_dir).err();
             let config_path = app_config_dir.join("server-profiles.json");
             let store = ProfileStore::load(&config_path);
-            let initial_profile = store.active_profile();
+            let startup_profile = store.startup_profile();
 
             let runtime = Arc::new(Mutex::new(RuntimeState {
                 store,
                 local_port: None,
-                allowed_origin: initial_profile.url.clone(),
+                allowed_origin: startup_profile.as_ref().and_then(|p| p.url.clone()),
                 active_origin: None,
                 generation: 0,
                 status_message: "Starting OnQ…".to_string(),
@@ -1767,7 +1784,7 @@ fn main() {
             };
 
             if detect_tray_available() {
-                if let Ok(active_item) = setup_tray(&handle, &state, &initial_profile) {
+                if let Ok(active_item) = setup_tray(&handle, &state, startup_profile.as_ref()) {
                     if let Ok(mut rt) = runtime.lock() {
                         rt.tray_active_item = Some(active_item);
                     }
@@ -1889,9 +1906,11 @@ fn main() {
                 _ => {}
             });
 
-            match folder_error {
-                Some(msg) => show_ui_error(&handle, &state, &msg),
-                None => activate_profile(handle, state, initial_profile),
+            // With the server in use refused, the person chooses what to open.
+            match (folder_error, startup_profile) {
+                (Some(msg), _) => show_ui_error(&handle, &state, &msg),
+                (None, Some(profile)) => activate_profile(handle, state, profile),
+                (None, None) => {}
             }
             Ok(())
         })
@@ -2095,9 +2114,16 @@ mod tests {
             url: Some("https://onq.example.org".to_string()),
         };
 
-        assert_eq!(tray_workspace_label(&local), "Active: Local workspace");
-        assert!(tray_workspace_label(&remote).contains("Production Ops"));
-        assert!(tray_workspace_label(&remote)
+        assert_eq!(
+            tray_workspace_label(Some(&local)),
+            "Active: Local workspace"
+        );
+        assert_eq!(
+            tray_workspace_label(None),
+            "Active: none, choose a server or workspace"
+        );
+        assert!(tray_workspace_label(Some(&remote)).contains("Production Ops"));
+        assert!(tray_workspace_label(Some(&remote))
             .contains("Local schedules stopped (remote server active)"));
 
         let local_win = tray_close_notice_text(ServerMode::Local, "windows");

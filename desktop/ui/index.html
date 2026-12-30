@@ -407,6 +407,13 @@
       font-family: var(--font-mono);
     }
 
+    .profile-note {
+      font-size: 12px;
+      color: var(--failed);
+      margin-top: 4px;
+      line-height: 1.4;
+    }
+
     .profile-actions {
       display: flex;
       align-items: center;
@@ -787,8 +794,12 @@
         renderTrayNotes();
         if (!state || !Array.isArray(state.profiles)) return;
 
-        state.profiles.forEach(function (profile) {
-          var isActive = profile.id === state.active_profile_id;
+        // Saved servers whose address the app no longer accepts: kept to edit
+        // or remove, with no way to connect.
+        var refused = state.rejected_profiles || [];
+        state.profiles.concat(refused).forEach(function (profile) {
+          var isRefused = refused.indexOf(profile) !== -1;
+          var isActive = !state.choice_pending && profile.id === state.active_profile_id;
           var item = document.createElement("div");
           item.className = "profile-item" + (isActive ? " active" : "");
 
@@ -827,19 +838,28 @@
               : profile.url || "";
           meta.appendChild(urlDiv);
 
+          if (isRefused) {
+            var note = document.createElement("div");
+            note.className = "profile-note";
+            note.textContent = "OnQ no longer accepts this address. Edit or remove it.";
+            meta.appendChild(note);
+          }
+
           var actions = document.createElement("div");
           actions.className = "profile-actions";
 
-          var connectBtn = document.createElement("button");
-          connectBtn.type = "button";
-          connectBtn.className = isActive ? "small" : "primary small";
-          connectBtn.textContent = isActive ? "Open" : "Connect";
-          connectBtn.addEventListener("click", function () {
-            connectProfile(profile.id);
-          });
-          actions.appendChild(connectBtn);
+          if (!isRefused) {
+            var connectBtn = document.createElement("button");
+            connectBtn.type = "button";
+            connectBtn.className = isActive ? "small" : "primary small";
+            connectBtn.textContent = isActive ? "Open" : "Connect";
+            connectBtn.addEventListener("click", function () {
+              connectProfile(profile.id);
+            });
+            actions.appendChild(connectBtn);
+          }
 
-          if (profile.mode === "remote") {
+          if (profile.mode === "remote" || isRefused) {
             var editBtn = document.createElement("button");
             editBtn.type = "button";
             editBtn.className = "small";
@@ -933,6 +953,12 @@
         setView("connecting");
         try {
           state = await invoke("retry_active");
+          if (state.choice_pending) {
+            if (state.last_error) return renderError(state.last_error);
+            renderProfiles();
+            setView("switcher");
+            return;
+          }
           renderConnecting();
         } catch (err) {
           renderError(String(err));
@@ -1107,6 +1133,8 @@
           setView("switcher");
         } else if (state && state.last_error) {
           renderError(state.last_error);
+        } else if (state && state.choice_pending) {
+          setView("switcher");
         } else {
           setView("connecting");
         }
