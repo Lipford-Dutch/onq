@@ -37,7 +37,16 @@ fi
 
 mkdir -p "$dist"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# The bash of macOS ends with 0 when a variable is not set and there is a trap,
+# so only a script that got to its last line has passed.
+finished=""
+cleanup() {
+  local status=$?
+  rm -rf "$work"
+  [ -n "$finished" ] || [ "$status" -ne 0 ] || status=1
+  exit "$status"
+}
+trap cleanup EXIT
 
 for target in "$@"; do
   os="${target%%/*}"
@@ -70,3 +79,4 @@ done
 (cd "$dist" && for f in onq_*.tar.gz onq_*.zip; do [ -f "$f" ] || continue; printf '%s  %s\n' "$(sha256 "$f")" "$f"; done) >"$dist/checksums.txt"
 echo "== $dist"
 ls "$dist"
+finished=yes

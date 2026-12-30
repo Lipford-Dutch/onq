@@ -6,10 +6,16 @@ set -eu
 cd "$(dirname "$0")/.."
 scratch="$(mktemp -d)"
 serve_pid=""
+# The bash of macOS ends with 0 when a variable is not set and there is a trap,
+# so only a script that got to its last line has passed.
+finished=""
 # Stop a serve the live checks started, even when a check fails.
 cleanup() {
+  local status=$?
   if [ -n "$serve_pid" ]; then kill "$serve_pid" 2>/dev/null || true; wait "$serve_pid" 2>/dev/null || true; fi
   rm -r "$scratch"
+  [ -n "$finished" ] || [ "$status" -ne 0 ] || status=1
+  exit "$status"
 }
 trap cleanup EXIT
 bin="$scratch/onq"
@@ -800,3 +806,4 @@ tar -xzf "$scratch/dist/$archive.tar.gz" -C "$scratch/unpacked"
 test "$("$scratch/unpacked/$archive/onq" version)" = "onq 9.9.9-accept"
 
 echo "accept: ok"
+finished=yes
