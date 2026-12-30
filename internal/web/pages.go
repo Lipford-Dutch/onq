@@ -1402,8 +1402,8 @@ func (s *server) rerun(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, http.StatusUnprocessableEntity, "Not started", why, nil)
 			return
 		}
-		if why := plan.Refusal(false); why != "" {
-			s.fail(w, r, http.StatusUnprocessableEntity, "Not started", s.clean(engine.ForWeb(plan.Refused())), nil)
+		if why := plan.RefusalWeb(); why != "" {
+			s.fail(w, r, http.StatusUnprocessableEntity, "Not started", s.clean(why), nil)
 			return
 		}
 		meta = plan.Meta

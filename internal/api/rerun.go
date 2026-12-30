@@ -78,6 +78,15 @@ func (p *RerunPlan) Refusal(api bool) string {
 	return engine.ForRun(p.refused.Error(), p.RunID)
 }
 
+// RefusalWeb is Refusal in the run page's words: its buttons and its payload
+// editor.
+func (p *RerunPlan) RefusalWeb() string {
+	if p.refused == nil {
+		return ""
+	}
+	return engine.ForWeb(p.refused.Error())
+}
+
 // PlanFor plans a rerun of old with wf and payload (old's stored payload,
 // or the one the request gave). By default it resumes from the step that
 // failed or was cancelled, reusing the outputs of the steps before it; from
@@ -94,13 +103,13 @@ func PlanFor(ctx context.Context, old *store.Run, wf *workflow.Workflow, from st
 		plan.refused = ErrRerunOptions
 		return plan
 	}
-	err := engine.ValidateResume(wf, meta.FromStep, meta.Prior)
-	if old.StartsAt != "" && !all && (from == "" || err != nil) {
+	if old.StartsAt != "" && !all {
 		// Its steps are not its own yet: from the beginning would repeat
 		// finished work, and from its start would do that step twice.
 		plan.refused = engine.NotStarted(old.StartsAt)
 		return plan
 	}
+	err := engine.ValidateResume(wf, meta.FromStep, meta.Prior)
 	var reuseErr *engine.ReuseError
 	if err != nil && !errors.As(err, &reuseErr) {
 		// A changed or missing step: nothing can be reused.

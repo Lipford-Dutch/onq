@@ -835,9 +835,9 @@ was going to start at, so re-running it starts there. If it was killed while a
 Items that finished since are not known, and run again.
 
 A re-run shows no steps until the step it starts at begins, and `--query` does
-not find it by a step. Until then it cannot be resumed: `onq rerun` and
-`--check` say that it has not started yet and at which step it will. `--all`
-still works.
+not find it by a step. Until then it cannot be resumed, not even with `--from`:
+`onq rerun` and `--check` say that it has not started yet and at which step it
+will. `--all` still works.
 
 A re-run interrupted under OnQ 0.6.0 or earlier did not keep its place:
 re-running it starts at the beginning. OnQ 0.6.0 or earlier, opening this
