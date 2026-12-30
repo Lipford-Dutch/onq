@@ -7,6 +7,12 @@ running server from another machine, see [REMOTE.md](REMOTE.md). The file
 format is in [FORMAT.md](FORMAT.md); ready-made workflows are in
 [`examples/`](https://github.com/Lipford-Dutch/onq/tree/main/examples).
 
+For a window instead of a terminal, [install the desktop app](DESKTOP.md).
+For a container, go to [Docker](#docker). If someone already runs OnQ,
+open their server in your browser or [connect remotely](REMOTE.md).
+Each server keeps its own workflows and runs. The desktop and CLI use
+[separate local folders](DESKTOP.md#where-your-data-lives) by default.
+
 ## Get `onq`
 
 ### Download a release
@@ -105,6 +111,19 @@ Windows. OnQ keeps the [run history](FORMAT.md#run-history) by default.
 You can prune it yourself or set a retention limit.
 `onq show 1` prints its steps with their input and output, and
 `onq show 1 --json` the same for a program to read.
+
+### Stop the sample schedule
+
+When `onq serve` runs, `hello` runs at 09:00 Monday to Friday in the
+server's time zone. To keep it for manual runs only, pause it. In each
+new terminal, set `ONQ_DATA` again so OnQ finds the same folder.
+
+```sh
+export ONQ_DATA=~/onq-data
+onq pause hello
+```
+
+Look for `Paused workflow hello.` You can still use `onq run hello`.
 
 ### A workflow fired by a webhook
 

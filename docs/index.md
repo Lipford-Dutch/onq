@@ -10,6 +10,18 @@ and Re-run. Workflows are plain YAML files, editable on disk or in the browser.
 
 ## Where to start
 
+- **Desktop app** — [Download OnQ](DESKTOP.md) and work without a terminal.
+- **Terminal** — [Install the command](INSTALL.md#download-a-release) and try
+  the sample below.
+- **Docker** — [Start a container](INSTALL.md#docker) and send it an order.
+- **Existing server** — Open its address in your browser, add a
+  [desktop profile](DESKTOP.md#remote-server-profiles) or use the
+  [remote CLI](REMOTE.md).
+
+The desktop app and the command use different local folders by default.
+Each has its own workflows and runs. Connecting to a server shows that
+server's work and leaves your local files in place.
+
 [Run a first workflow in the desktop app or browser](first-workflow.md)
 to try a sample order and check the reply.
 
@@ -58,7 +70,10 @@ onq run hello
 onq serve
 ```
 
-Then open <http://127.0.0.1:8377/>.
+Then open <http://127.0.0.1:8377/>. While the server runs, `hello` also
+runs at 09:00 each weekday in the server's time zone. To stop the schedule,
+open **Workflows**, select **Hello** and choose **Pause**. In a new terminal,
+set `ONQ_DATA` again before working with this folder.
 
 ## What starts a workflow
 
