@@ -4,6 +4,15 @@ The OnQ desktop app (macOS, Windows, and Linux, built with Tauri v2) runs
 locally by default with a bundled `onq` binary, and also connects to any
 self-hosted remote OnQ server (for example, `https://onq.example.org`).
 
+Choose the desktop installer from the [latest release](https://github.com/Lipford-Dutch/onq/releases/latest).
+Use the DMG on macOS, the setup executable on Windows or the AppImage or
+`.deb` on Linux. Open OnQ. The local workspace has its own workflows
+and history, separate from the terminal's default folder and any remote server.
+
+The sample **Hello** runs at 09:00 each weekday while the local server is
+running. To stop its schedule, open **Workflows**, select **Hello** and
+choose **Pause**.
+
 To try it without a terminal, [run a first workflow](first-workflow.md).
 
 ## Modes
