@@ -4,6 +4,44 @@ Use the `onq` command from a laptop, CI runner or agent against an `onq serve`
 instance running on another machine (OnQ 0.3 or later). Every `--json` shape
 and table matches local mode.
 
+## Try a connection
+
+The desktop switcher changes only the desktop app. The CLI needs its
+own server address and token.
+
+Start with the [answer workflow](INSTALL.md#try-a-webhook-in-the-default-image)
+on a test server. Ask its operator for a token limited to `answer`.
+To follow the editing example below, the operator can run this in the
+server's terminal with `ONQ_DATA` set to the server's data folder.
+
+```sh
+onq --data "$ONQ_DATA" tokens create answer-test --scopes read,edit,run --workflows answer --expires 1d
+```
+
+Save the token when it appears. The operator can pass it to you privately.
+In Bash on your computer, use the server's address below. Paste the
+token at the prompt and press Enter.
+
+```sh
+export ONQ_URL=https://onq.example.com
+read -rs -p 'OnQ token: ' ONQ_TOKEN
+echo
+export ONQ_TOKEN
+onq list
+```
+
+Look for `answer` and `/hooks/answer`. Keep this terminal open to
+[edit the test workflow](#edit-a-test-workflow-on-another-machine).
+
+To return to local work, clear the two variables and name your local
+folder explicitly. This example uses the folder from [Install](INSTALL.md#first-run).
+
+```sh
+unset ONQ_URL ONQ_TOKEN
+export ONQ_DATA="$HOME/onq-data"
+onq --data "$ONQ_DATA" list
+```
+
 ## Connect to a server
 
 Flags beat environment variables, and environment variables beat the profile
