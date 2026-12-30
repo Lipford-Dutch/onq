@@ -954,6 +954,7 @@
         try {
           state = await invoke("retry_active");
           if (state.choice_pending) {
+            if (state.last_error) return renderError(state.last_error);
             renderProfiles();
             setView("switcher");
             return;
@@ -1130,10 +1131,10 @@
         await refreshState();
         if (requestedView === "switcher") {
           setView("switcher");
-        } else if (state && state.choice_pending) {
-          setView("switcher");
         } else if (state && state.last_error) {
           renderError(state.last_error);
+        } else if (state && state.choice_pending) {
+          setView("switcher");
         } else {
           setView("connecting");
         }

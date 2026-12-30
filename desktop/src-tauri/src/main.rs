@@ -1609,7 +1609,9 @@ fn retry_active(handle: AppHandle, state: State<'_, AppState>) -> DesktopStateSn
         }
     }
     let target = {
-        let rt = state.runtime.lock().expect("runtime mutex poisoned");
+        let mut rt = state.runtime.lock().expect("runtime mutex poisoned");
+        // The folder is ready now, whether or not there is a server to open.
+        rt.last_error = None;
         rt.store.startup_profile()
     };
     if let Some(target) = target {
