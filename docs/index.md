@@ -10,6 +10,9 @@ and Re-run. Workflows are plain YAML files, editable on disk or in the browser.
 
 ## Where to start
 
+[Run a first workflow in the desktop app or browser](first-workflow.md)
+to try a sample order and check the reply.
+
 <div class="grid cards" markdown>
 
 - **Install it**

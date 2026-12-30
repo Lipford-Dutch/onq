@@ -87,6 +87,7 @@ nav:
       - Install: INSTALL.md
       - Desktop app: DESKTOP.md
   - Guide:
+      - Run a first workflow: first-workflow.md
       - Examples: examples.md
       - Remote CLI: REMOTE.md
       - The Lipford-Dutch suite: SUITE.md

@@ -4,6 +4,8 @@ The OnQ desktop app (macOS, Windows, and Linux, built with Tauri v2) runs
 locally by default with a bundled `onq` binary, and also connects to any
 self-hosted remote OnQ server (for example, `https://onq.example.org`).
 
+To try it without a terminal, [run a first workflow](first-workflow.md).
+
 ## Modes
 
 ### Local workspace (default)
