@@ -203,17 +203,36 @@ pub fn canonical_http_origin(url: &Url) -> Option<String> {
     })
 }
 
-/// Returns true if `url` is one of Tauri's built-in bundled UI origins,
-/// without credentials or a port.
+/// Returns true if `url` is the app's own page, at the address Tauri serves it
+/// on this system.
 pub fn is_bundled_ui_url(url: &Url) -> bool {
-    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
-        return false;
-    }
-    match url.scheme() {
-        "tauri" => url.host_str() == Some("localhost"),
-        "http" | "https" => url.host_str() == Some("tauri.localhost"),
-        _ => false,
-    }
+    is_launcher_on(cfg!(windows), url)
+}
+
+/// Whether `url` is where Tauri serves the launcher on Windows, or on every
+/// other system. That address never has a port or credentials.
+fn is_launcher_on(windows: bool, url: &Url) -> bool {
+    let launcher = if windows {
+        ("http", "tauri.localhost")
+    } else {
+        ("tauri", "localhost")
+    };
+    (url.scheme(), url.host_str().unwrap_or_default()) == launcher
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+/// Whether `url` has the host name Tauri keeps for the launcher, on any system.
+fn is_reserved_host(url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|host| host.trim_end_matches('.') == "tauri.localhost")
+}
+
+/// Whether `url` may open in the system browser: `http` or `https`, without a
+/// user name or password, and not on the launcher's host name.
+pub fn may_open_in_browser(url: &Url) -> bool {
+    canonical_http_origin(url).is_some() && !is_reserved_host(url)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,7 +244,8 @@ pub enum NavigationDecision {
 
 /// Decides whether the main webview may navigate to `target`.
 ///
-/// - Built-in Tauri UI origins are always allowed so the launcher/switcher works.
+/// - The launcher's address on this system is always allowed so the launcher/switcher works.
+///   Any other address on its host name is blocked.
 /// - `http`/`https` URLs without embedded credentials matching `allowed_app_origin`
 ///   stay inside the webview.
 /// - Other `http`/`https` URLs without embedded credentials open in the system browser.
@@ -234,6 +254,9 @@ pub enum NavigationDecision {
 pub fn evaluate_navigation(target: &Url, allowed_app_origin: Option<&str>) -> NavigationDecision {
     if is_bundled_ui_url(target) {
         return NavigationDecision::AllowInWebview;
+    }
+    if is_reserved_host(target) {
+        return NavigationDecision::Block;
     }
 
     let scheme = target.scheme();
@@ -741,10 +764,6 @@ mod tests {
                 "{input}"
             );
         }
-        assert_eq!(
-            evaluate_navigation(&Url::parse("http://tauri.localhost:8080/").unwrap(), None),
-            NavigationDecision::OpenExternal
-        );
     }
 
     #[cfg(unix)]
@@ -868,22 +887,78 @@ mod tests {
         }
     }
 
+    /// The app's own page, as Tauri serves it on this system.
+    const LAUNCHER_PAGE: &str = if cfg!(windows) {
+        "http://tauri.localhost/index.html?view=switcher"
+    } else {
+        "tauri://localhost/index.html?view=switcher"
+    };
+
+    #[test]
+    fn the_launcher_has_one_address_on_each_system() {
+        for (input, on_windows, elsewhere) in [
+            ("tauri://localhost/index.html", false, true),
+            ("http://tauri.localhost/index.html", true, false),
+            ("https://tauri.localhost/index.html", false, false),
+            ("http://tauri.localhost:8080/index.html", false, false),
+            ("https://tauri.localhost:8443/", false, false),
+            ("http://tauri.localhost./", false, false),
+            ("http://user@tauri.localhost/", false, false),
+            ("http://user:pw@tauri.localhost/", false, false),
+            ("tauri://localhost:1/", false, false),
+            ("tauri://user@localhost/", false, false),
+            ("tauri://tauri.localhost/", false, false),
+            ("http://localhost/", false, false),
+        ] {
+            let url = Url::parse(input).unwrap();
+            assert_eq!(is_launcher_on(true, &url), on_windows, "{input}");
+            assert_eq!(is_launcher_on(false, &url), elsewhere, "{input}");
+        }
+        assert!(is_bundled_ui_url(&Url::parse(LAUNCHER_PAGE).unwrap()));
+    }
+
+    #[test]
+    fn any_other_address_like_the_launchers_opens_nowhere() {
+        let other_system = if cfg!(windows) {
+            "tauri://localhost/x"
+        } else {
+            "http://tauri.localhost/x"
+        };
+        for input in [
+            other_system,
+            "https://tauri.localhost/x",
+            "http://tauri.localhost:8080/",
+            "https://TAURI.localhost./",
+        ] {
+            let url = Url::parse(input).unwrap();
+            let own_origin = canonical_http_origin(&url);
+            for active in [None, Some("https://app.example.org"), own_origin.as_deref()] {
+                assert_eq!(
+                    evaluate_navigation(&url, active),
+                    NavigationDecision::Block,
+                    "{input}"
+                );
+            }
+            assert!(!may_open_in_browser(&url), "{input}");
+        }
+        for (input, opens) in [
+            ("https://example.org/a?b=1", true),
+            ("http://127.0.0.1:4000/", true),
+            ("https://user@example.org/", false),
+            ("mailto:sam@example.org", false),
+            ("file:///etc/passwd", false),
+        ] {
+            let url = Url::parse(input).unwrap();
+            assert_eq!(may_open_in_browser(&url), opens, "{input}");
+        }
+    }
+
     #[test]
     fn navigation_policy_enforces_active_origin_and_opens_external() {
         let allowed = Some("https://onq.example.org");
 
         assert_eq!(
-            evaluate_navigation(
-                &Url::parse("tauri://localhost/index.html").unwrap(),
-                allowed
-            ),
-            NavigationDecision::AllowInWebview
-        );
-        assert_eq!(
-            evaluate_navigation(
-                &Url::parse("http://tauri.localhost/index.html").unwrap(),
-                allowed
-            ),
+            evaluate_navigation(&Url::parse(LAUNCHER_PAGE).unwrap(), allowed),
             NavigationDecision::AllowInWebview
         );
         assert_eq!(

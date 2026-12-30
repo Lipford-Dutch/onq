@@ -3,6 +3,12 @@
 Versions follow [Semantic Versioning](https://semver.org). Each entry says what
 a person running OnQ can now do.
 
+## Unreleased
+
+- The desktop app accepts only its own launcher address for this system. Any
+  other address on the launcher's host name is not opened, in the window or in
+  the browser.
+
 ## 0.7.0 (2026-12-29)
 
 Upgrading from 0.6.0. Do this:
