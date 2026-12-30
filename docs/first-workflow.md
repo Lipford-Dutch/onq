@@ -52,8 +52,31 @@ The webhook waits until you choose **Resume** before it accepts requests.
    expand **Edit trigger payload before re-running**, change `42` to `43`
    and choose **Re-run with this payload**. Check the new run's output.
 
-Leave this example paused. To see a real caller receive an answer, follow
-[Try a webhook in the default image](INSTALL.md#try-a-webhook-in-the-default-image).
+## Send one order from this computer
+
+Use a local test workspace for this part. On a shared server, leave the
+example paused. Keep the desktop app or `onq serve` running.
+
+1. Open **Settings** and find **Listen**. Check that it starts with
+   `127.0.0.1:`. The desktop app picks its own port each time it opens.
+2. Open **Workflows**, choose **First order** and choose **Resume**.
+   Wait two seconds for the file to reload.
+3. In a terminal on the same computer, replace `8377` below with the port
+   from **Listen**. Use this command on Linux or macOS.
+
+```sh
+curl -fsS -H 'Content-Type: application/json' -d '{"order":42}' http://127.0.0.1:8377/hooks/first-order
+```
+
+In Windows PowerShell, use the same port in this command.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8377/hooks/first-order' -ContentType 'application/json' -Body '{"order":42}'
+```
+
+Look for `{"received":42}` in the terminal or `42` under `received` in PowerShell. Open **Runs** and choose the
+new webhook run. This time the **reply** output says `"sent": true`.
+Return to **First order** and choose **Pause** when you finish.
 
 ## When a run fails
 
