@@ -556,10 +556,6 @@ type h2ConnKey struct{}
 // OnQ cannot see whether an answer had begun, nor over HTTP/1.1 when part of
 // a TLS record came. Over HTTP/1.1 a close with nothing sent still is.
 func TestCallOverTLSRunsOnce(t *testing.T) {
-	// headers is a HEADERS frame with ":status: 200" that says more will come.
-	headers := func(stream uint32) []byte {
-		return append(binary.BigEndian.AppendUint32([]byte{0, 0, 1, 1, 0}, stream), 0x88)
-	}
 	for _, c := range []struct {
 		name  string
 		h2    bool
@@ -567,9 +563,9 @@ func TestCallOverTLSRunsOnce(t *testing.T) {
 		sent  func(stream uint32) []byte
 		runs  int32
 	}{
-		{"h2 cut between header frames", true, false, headers, 1},
-		{"h2 cut in a frame", true, false, func(s uint32) []byte { return headers(s)[:9] }, 1},
-		{"h2 cut in a frame header", true, false, func(s uint32) []byte { return headers(s)[:4] }, 1},
+		{"h2 cut between header frames", true, false, partialHeaders, 1},
+		{"h2 cut in a frame", true, false, func(s uint32) []byte { return partialHeaders(s)[:9] }, 1},
+		{"h2 cut in a frame header", true, false, func(s uint32) []byte { return partialHeaders(s)[:4] }, 1},
 		{"h2 nothing sent", true, false, nil, 1},
 		{"h1 cut in a TLS record", false, true, func(uint32) []byte { return []byte{23, 3, 3, 0, 99, 1, 2, 3} }, 1},
 		{"h1 nothing sent", false, false, nil, 2},
@@ -629,6 +625,121 @@ func TestCallOverTLSRunsOnce(t *testing.T) {
 	}
 }
 
+// TestResetCallSaysItIsNotSentAgain checks a call whose connection was reset
+// after it went out runs once, and that its error says so, however much of an
+// answer came.
+func TestResetCallSaysItIsNotSentAgain(t *testing.T) {
+	const ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+	for _, c := range []struct {
+		name string
+		h2   bool
+		sent string
+	}{
+		{"h1 nothing sent", false, ""},
+		{"h1 in the status line", false, "H"},
+		{"h1 in the headers", false, ok},
+		{"h1 in the body", false, ok + "Content-Length: 99\r\n\r\n{"},
+		{"h1 in a stream", false, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: working\n\n"},
+		{"h2 nothing sent", true, ""},
+		{"h2 in the headers", true, "headers"},
+	} {
+		for _, old := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/old=%v", c.name, old), func(t *testing.T) {
+				var ran atomic.Int32
+				answer := toolHandler(t, old, func(w http.ResponseWriter, id, _ string) {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"small"}]}}`, id)
+				})
+				ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					conn := r.Context().Value(h2ConnKey{}).(*h2Conn)
+					n := conn.requests.Add(1)
+					b, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(b))
+					if !bytes.Contains(b, []byte(`"tools/call"`)) || ran.Add(1) != 1 {
+						answer.ServeHTTP(w, r)
+						return
+					}
+					sent := []byte(c.sent)
+					if c.h2 && c.sent != "" {
+						sent = partialHeaders(2*n - 1)
+					}
+					conn.Write(sent)
+					if len(sent) > 0 {
+						time.Sleep(50 * time.Millisecond) // for the client to read it before the reset
+					}
+					under := conn.Conn
+					if s, ok := under.(*tls.Conn); ok {
+						under = s.NetConn()
+					}
+					under.(*net.TCPConn).SetLinger(0)
+					under.Close()
+				}))
+				ts.EnableHTTP2 = c.h2
+				ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+				ts.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+					return context.WithValue(ctx, h2ConnKey{}, &h2Conn{Conn: conn})
+				}
+				if c.h2 {
+					ts.StartTLS()
+					trustServer(t, ts)
+				} else {
+					ts.Start()
+				}
+				defer ts.Close()
+				m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+				defer m.Close()
+				_, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
+				if n := ran.Load(); n != 1 {
+					t.Errorf("the tool ran %d times, want 1", n)
+				}
+				if err == nil || !strings.Contains(err.Error(), "not sent again") {
+					t.Errorf("got %v; want an error that says it is not sent again", err)
+				}
+				if res, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "b"}); err != nil || res.Text != "small" {
+					t.Errorf("the next call: %+v, %v", res, err)
+				}
+			})
+		}
+	}
+}
+
+// TestCompleteAnswerIsNotCalledBroken checks an error the server answered in
+// full, and a server that cannot be reached, are not reported as a call that
+// may have been carried out.
+func TestCompleteAnswerIsNotCalledBroken(t *testing.T) {
+	for _, old := range []bool{false, true} {
+		for _, stream := range []bool{false, true} {
+			ts := toolServer(t, old, func(w http.ResponseWriter, id, _ string) {
+				msg := `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32000,"message":"no such file"}}`
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					msg = "data: " + msg + "\n\n"
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				io.WriteString(w, msg)
+			})
+			m := NewManager(map[string]config.MCPServer{"s": {URL: ts.URL}}, nil)
+			_, err := m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"})
+			if err == nil || !strings.Contains(err.Error(), "no such file") || strings.Contains(err.Error(), "not sent again") {
+				t.Errorf("old=%v stream=%v: %v", old, stream, err)
+			}
+			ts.CloseClientConnections()
+			ts.Close()
+			if _, err = m.Call(context.Background(), "s", "echo", map[string]any{"text": "a"}); err == nil || strings.Contains(err.Error(), "not sent again") {
+				t.Errorf("old=%v stream=%v, server gone: %v", old, stream, err)
+			}
+			m.Close()
+		}
+	}
+}
+
+// partialHeaders is a HEADERS frame with ":status: 200" that says more will
+// come.
+func partialHeaders(stream uint32) []byte {
+	return append(binary.BigEndian.AppendUint32([]byte{0, 0, 1, 1, 0}, stream), 0x88)
+}
+
 // TestPostStateFollowsTheWire checks what decides is the protocol a request
 // went out on, also for HTTP/2 without TLS.
 func TestPostStateFollowsTheWire(t *testing.T) {
@@ -672,8 +783,8 @@ func TestPostStateFollowsTheWire(t *testing.T) {
 			t.Errorf("h2=%v: state %d, want %d", h2, got, want)
 		}
 		ts.Close()
-		if got := post(ts.URL); got != postDropped {
-			t.Errorf("h2=%v: a request that never went out has state %d, want %d", h2, got, postDropped)
+		if got := post(ts.URL); got != postNone {
+			t.Errorf("h2=%v: a request that never went out has state %d, want %d", h2, got, postNone)
 		}
 		base.CloseIdleConnections()
 	}
