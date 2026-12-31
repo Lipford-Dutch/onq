@@ -11,10 +11,13 @@ Choose one file by the end of its name. The app includes its own copy of OnQ.
 
 | Computer | Filename ends in | What to do |
 | --- | --- | --- |
-| Mac with Apple silicon | `macOS-arm64-signed.dmg` | Open the disk image and drag OnQ to Applications. |
+| Mac with Apple silicon and macOS 15 or newer | `macOS-arm64-signed.dmg` | Open the disk image and drag OnQ to Applications. |
 | Windows, x64 | `Windows-x64-setup.exe` | Run the installer and follow the prompts. |
-| Linux, x64 with Debian packages | `Linux-amd64.deb` | Open the package in your software installer and choose Install. |
-| Linux, x64 without a package install | `Linux-x86_64.AppImage` | Allow the file to run as a program in its properties, then open it. |
+| Linux, x64 with Debian 13 or Ubuntu 24.04 or newer | `Linux-amd64.deb` | Open the package in your software installer and choose Install. |
+| Linux, x64 with Ubuntu 26.04 or newer, without a package install | `Linux-x86_64.AppImage` | Allow the file to run as a program in its properties, then open it. |
+
+On Ubuntu 24.04 or Debian 12 and 13, use the `.deb`. The AppImage needs
+glibc 2.43 or newer.
 
 The archives that start with `onq_` are for
 the [command line](INSTALL.md#download-a-release). On an Intel Mac, for
@@ -24,9 +27,9 @@ with `OS=darwin` and `ARCH=amd64`.
 Open OnQ. The **Local workspace** has its own workflows and history,
 separate from the terminal's default folder and any remote server.
 
-The sample **Hello** runs at 09:00 each weekday while the local server is
-running. To stop its schedule, open **Workflows**, select **Hello** and
-choose **Pause**.
+While the local server is running, the sample **Hello** runs at 09:00 each
+weekday, in the time zone of the computer that runs OnQ. To stop its
+schedule, open **Workflows**, select **Hello** and choose **Pause**.
 
 To try it without a terminal, [run a first workflow](first-workflow.md).
 
