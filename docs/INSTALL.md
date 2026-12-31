@@ -69,7 +69,7 @@ sudo install -m 0755 onq_${VERSION}_${OS}_${ARCH}/onq /usr/local/bin/onq
 onq version
 ```
 
-`sha256sum -c` must print `OK`. The binaries are not signed or notarized.
+`sha256sum -c` must print `OK`. The CLI binaries are not signed or notarized.
 A file downloaded with a browser on macOS is quarantined; `curl` does not
 quarantine it, and `xattr -d com.apple.quarantine onq` clears it.
 
@@ -103,12 +103,10 @@ A build from a Git checkout reports `dev` and a short commit ID. Copy
 
 ### Desktop app
 
-The desktop app for macOS, Windows and Linux (a DMG, a Windows installer,
-and a `.deb` and an AppImage) is on the same releases page. It bundles
-`onq`, runs it for you on a loopback port with its own data folder, and can
-switch to a remote OnQ server instead. [DESKTOP.md](DESKTOP.md) covers where
-it keeps its data, how it stops, and remote profiles. The rest of this guide
-is about the `onq` command and `onq serve`, which the app runs for you.
+[Choose a desktop installer](DESKTOP.md#install-the-desktop-app) to run
+OnQ in a window. The app starts its own server and keeps its data in a
+separate folder. You can [run a first workflow](first-workflow.md) there
+without following the terminal instructions below.
 
 ## First run
 

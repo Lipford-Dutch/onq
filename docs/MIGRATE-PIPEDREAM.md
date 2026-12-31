@@ -193,8 +193,9 @@ on_failure:
    onq init ~/onq-data
    export ONQ_DATA=~/onq-data
    ```
-2. **Import your secrets** (values read from stdin so they stay out of shell
-   history):
+2. **Import your secrets**. Each value needs at least 8 characters. These
+   commands read the values from standard input to keep them out of shell
+   history.
    ```text
    printf '%s' "$BILLING_SECRET" | onq secrets set billing_webhook_secret
    printf '%s' "$ORDERS_TOKEN"   | onq secrets set orders_api_token
